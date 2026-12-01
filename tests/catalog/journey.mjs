@@ -16,8 +16,42 @@ try {
     await new Promise(resolve => setTimeout(resolve, 1000))
   }
   assert.ok(ready, 'catalog and inventory must both be ready')
-  async function find(page) {
-    await page.goto('/')
+  async function verifyStorefrontRoutes() {
+    const mobile = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+    try {
+      const routes = [
+        ['/', 'Shop the marketplace'],
+        ['/products/canvas-tote', 'Canvas Tote'],
+        ['/sign-in', 'Staff sign in'],
+        ['/admin', 'Admin'],
+        ['/seller', 'Seller offers'],
+      ]
+      for (const [path, heading] of routes) {
+        await mobile.goto(path)
+        for (let visit = 0; visit < 2; visit++) {
+          if (visit === 1) await mobile.reload()
+          await mobile.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
+          if (path === '/' || path.startsWith('/products/')) {
+            const photos = mobile.locator('.product-photo')
+            const expectedCount = path === '/' ? 3 : 1
+            await photos.nth(expectedCount - 1).waitFor()
+            assert.equal(await photos.count(), expectedCount)
+            for (const photo of await photos.all()) {
+              assert.ok(await photo.evaluate(async image => {
+                await image.decode()
+                return image.naturalWidth > 0
+              }))
+            }
+          }
+          assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), path + ' fits the mobile viewport')
+        }
+      }
+    } finally {
+      await mobile.close()
+    }
+  }
+  async function find(page, path = '/') {
+    await page.goto(path)
     await page.getByLabel('Search products').fill(name)
     const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
     await card.waitFor()
@@ -26,7 +60,7 @@ try {
   async function login(account) {
     const page = await browser.newPage({ baseURL })
     await page.goto('/')
-    await page.getByRole('button', { name: 'Staff sign in' }).click()
+    await page.getByRole('link', { name: 'Staff sign in' }).click()
     await page.getByLabel('Account', { exact: true }).fill(account)
     await page.getByLabel('Password').fill(process.env['MODA_' + account.toUpperCase() + '_PASSWORD'] || account + '-local')
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()
@@ -34,7 +68,7 @@ try {
     return page
   }
   async function saveOffer(page, amount, stock, button) {
-    const editor = (await find(page)).getByRole('form', { name: 'Edit offer for M', exact: true })
+    const editor = (await find(page, '/seller')).getByRole('form', { name: 'Edit offer for M', exact: true })
     await editor.getByLabel('Price (TRY)').fill(amount)
     await editor.getByLabel('Stock').fill(stock)
     const response = page.waitForResponse(r => r.url().includes('/seller/offers') && r.request().method() !== 'GET')
@@ -42,6 +76,7 @@ try {
     assert.ok((await response).ok())
   }
   if (process.argv[2] !== 'verify-restart') {
+    await verifyStorefrontRoutes()
     const admin = await login('admin')
     await admin.getByLabel('Product name').fill(name)
     await admin.getByLabel('URL slug').fill(slug)
@@ -65,8 +100,9 @@ try {
     assert.equal((await first.request.put(path, { headers, data: update })).status(), 409)
   }
   const card = await find(customer)
-  await card.getByRole('heading', { name: 'L', exact: true }).waitFor()
-  const medium = card.getByRole('region', { name: 'M', exact: true })
+  await card.getByRole('link', { name, exact: true }).click()
+  await customer.getByRole('heading', { name: 'L', exact: true }).waitFor()
+  const medium = customer.getByRole('region', { name: 'M', exact: true })
   const rows = medium.getByRole('listitem')
   assert.equal(await rows.count(), 2)
   for (const [seller, amount, stock] of [['Atelier Deniz', 750, 3], ['Kıyı Studio', 795, 4]]) {

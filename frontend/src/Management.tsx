@@ -20,9 +20,9 @@ function useSubmission() {
   return { busy, message, submit }
 }
 
-export function Account({ session, change }: { session: Session; change: (session: Session) => void }) {
+export function Account({ session, change, expanded = false }: { session: Session; change: (session: Session) => void; expanded?: boolean }) {
   const { busy, message, submit } = useSubmission()
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(expanded)
   if (session.id) return <form className="account" onSubmit={e => submit(e, async () => {
     await request('session', 'DELETE')
     change(visitor)
