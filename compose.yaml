@@ -1,0 +1,85 @@
+services:
+  catalog-test:
+    profiles: [test]
+    build:
+      context: .
+      dockerfile: tests/catalog/Dockerfile
+    environment:
+      - MODA_TEST_SLUG
+      - MODA_ADMIN_PASSWORD
+      - MODA_DENIZ_PASSWORD
+      - MODA_KIYI_PASSWORD
+
+  storefront:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "127.0.0.1:${STOREFRONT_PORT:-5173}:80"
+    depends_on:
+      - api
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Moda.Api/Dockerfile
+    ports:
+      - "127.0.0.1:${CATALOG_PORT:-5080}:8080"
+
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Store: Host=db;Database=moda;Username=moda;Password=${POSTGRES_PASSWORD:-moda-local}
+      InventoryUrl: http://inventory:8080/
+      InventoryKey: ${INVENTORY_KEY:-local-inventory-key}
+      DemoPasswords__admin: ${MODA_ADMIN_PASSWORD:-admin-local}
+      DemoPasswords__deniz: ${MODA_DENIZ_PASSWORD:-deniz-local}
+      DemoPasswords__kiyi: ${MODA_KIYI_PASSWORD:-kiyi-local}
+      DemoPasswords__adim: ${MODA_ADIM_PASSWORD:-adim-local}
+    depends_on:
+      db:
+        condition: service_healthy
+      inventory:
+        condition: service_started
+
+  inventory:
+    build:
+      context: .
+      dockerfile: backend/Moda.Inventory/Dockerfile
+    environment:
+      ConnectionStrings__Store: Host=inventory-db;Database=inventory;Username=inventory;Password=${INVENTORY_PASSWORD:-inventory-local}
+      InventoryKey: ${INVENTORY_KEY:-local-inventory-key}
+    depends_on:
+      inventory-db:
+        condition: service_healthy
+
+  inventory-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: inventory
+      POSTGRES_USER: inventory
+      POSTGRES_PASSWORD: ${INVENTORY_PASSWORD:-inventory-local}
+    volumes:
+      - inventory-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "inventory", "-d", "inventory"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: moda
+      POSTGRES_USER: moda
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-moda-local}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "moda", "-d", "moda"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  inventory-data:
+  postgres-data:

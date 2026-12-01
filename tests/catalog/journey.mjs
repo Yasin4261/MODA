@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+
+const baseURL = 'http://storefront'
+const slug = process.env.MODA_TEST_SLUG
+assert.ok(slug && /^[a-z0-9-]+$/.test(slug), 'Set MODA_TEST_SLUG to a unique run identifier')
+const name = 'Linen jacket ' + slug
+const browser = await chromium.launch()
+const headers = { 'X-Moda-Request': '1' }
+try {
+  const customer = await browser.newPage({ baseURL })
+  let ready = false
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const response = await customer.request.get('/api/v1/products').catch(() => null)
+    if (response?.ok()) { ready = true; break }
+    await new Promise(resolve => setTimeout(resolve, 1000))
+  }
+  assert.ok(ready, 'catalog and inventory must both be ready')
+  async function find(page) {
+    await page.goto('/')
+    await page.getByLabel('Search products').fill(name)
+    const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
+    await card.waitFor()
+    return card
+  }
+  async function login(account) {
+    const page = await browser.newPage({ baseURL })
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Staff sign in' }).click()
+    await page.getByLabel('Account', { exact: true }).fill(account)
+    await page.getByLabel('Password').fill(process.env['MODA_' + account.toUpperCase() + '_PASSWORD'] || account + '-local')
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await page.getByRole('button', { name: 'Sign out' }).waitFor()
+    return page
+  }
+  async function saveOffer(page, amount, stock, button) {
+    const editor = (await find(page)).getByRole('form', { name: 'Edit offer for M', exact: true })
+    await editor.getByLabel('Price (TRY)').fill(amount)
+    await editor.getByLabel('Stock').fill(stock)
+    const response = page.waitForResponse(r => r.url().includes('/seller/offers') && r.request().method() !== 'GET')
+    await editor.getByRole('button', { name: button }).click()
+    assert.ok((await response).ok())
+  }
+  if (process.argv[2] !== 'verify-restart') {
+    const admin = await login('admin')
+    await admin.getByLabel('Product name').fill(name)
+    await admin.getByLabel('URL slug').fill(slug)
+    await admin.getByLabel('Category').fill('Clothing')
+    await admin.getByLabel('Sizes, separated by commas').fill('M, L')
+    const publication = admin.waitForResponse(r => r.url().endsWith('/admin/products'))
+    await admin.getByRole('button', { name: 'Publish', exact: true }).click()
+    assert.equal((await publication).status(), 201)
+    const first = await login('deniz')
+    const second = await login('kiyi')
+    await saveOffer(first, '750', '8', 'Add offer')
+    await saveOffer(second, '795', '4', 'Add offer')
+    const product = await (await customer.request.get('/api/catalog/products/' + slug)).json()
+    const original = product.variants.find(v => v.label === 'M').offers.find(o => o.sellerId === 'deniz')
+    const update = { terms: { priceMinor: 100, stock: 90 }, version: original.version }
+    const path = '/api/v1/seller/offers/' + original.id
+    assert.equal((await second.request.put(path, { headers, data: update })).status(), 409)
+    assert.equal((await customer.request.put(path, { headers, data: update })).status(), 401)
+    assert.equal((await second.request.post('/api/v1/admin/products', { headers, data: {} })).status(), 403)
+    await saveOffer(first, '750', '3', 'Update offer')
+    assert.equal((await first.request.put(path, { headers, data: update })).status(), 409)
+  }
+  const card = await find(customer)
+  await card.getByRole('heading', { name: 'L', exact: true }).waitFor()
+  const medium = card.getByRole('region', { name: 'M', exact: true })
+  const rows = medium.getByRole('listitem')
+  assert.equal(await rows.count(), 2)
+  for (const [seller, amount, stock] of [['Atelier Deniz', 750, 3], ['Kıyı Studio', 795, 4]]) {
+    const row = rows.filter({ hasText: seller })
+    await row.getByText(new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(amount), { exact: true }).waitFor()
+    await row.getByText(stock + ' available', { exact: true }).waitFor()
+  }
+  console.log('Verified boutique catalog journey:', slug, process.argv[2] || 'write and compare')
+} finally {
+  await browser.close()
+}
