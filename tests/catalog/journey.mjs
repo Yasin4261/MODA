@@ -9,6 +9,12 @@ const browser = await chromium.launch()
 const headers = { 'X-Moda-Request': '1' }
 try {
   const customer = await browser.newPage({ baseURL })
+  async function chooseEnglish(page) {
+    await page.goto('/')
+    await page.getByRole('heading', { name: 'Ürün kataloğu' }).waitFor()
+    await page.getByRole('button', { name: 'English' }).click()
+    await page.getByRole('heading', { name: 'Product catalog' }).waitFor()
+  }
   let ready = false
   for (let attempt = 0; attempt < 30; attempt++) {
     const response = await customer.request.get('/api/v1/products').catch(() => null)
@@ -19,8 +25,9 @@ try {
   async function verifyStorefrontRoutes() {
     const mobile = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
     try {
+      await chooseEnglish(mobile)
       const routes = [
-        ['/', 'Shop the marketplace'],
+        ['/', 'Product catalog'],
         ['/products/canvas-tote', 'Canvas Tote'],
         ['/sign-in', 'Staff sign in'],
         ['/admin', 'Admin'],
@@ -59,7 +66,7 @@ try {
   }
   async function login(account) {
     const page = await browser.newPage({ baseURL })
-    await page.goto('/')
+    await chooseEnglish(page)
     await page.getByRole('link', { name: 'Staff sign in' }).click()
     await page.getByLabel('Account', { exact: true }).fill(account)
     await page.getByLabel('Password').fill(process.env['MODA_' + account.toUpperCase() + '_PASSWORD'] || account + '-local')
@@ -68,7 +75,10 @@ try {
     return page
   }
   async function saveOffer(page, amount, stock, button) {
-    const editor = (await find(page, '/seller')).getByRole('form', { name: 'Edit offer for M', exact: true })
+    await page.goto('/seller')
+    await page.getByRole('button', { name: button === 'Add offer' ? 'Find products' : 'My offers' }).click()
+    await page.getByLabel('Search products').fill(name)
+    const editor = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) }).getByRole('form', { name: 'Edit offer for M', exact: true })
     await editor.getByLabel('Price (TRY)').fill(amount)
     await editor.getByLabel('Stock').fill(stock)
     const response = page.waitForResponse(r => r.url().includes('/seller/offers') && r.request().method() !== 'GET')
@@ -99,9 +109,12 @@ try {
     await saveOffer(first, '750', '3', 'Update offer')
     assert.equal((await first.request.put(path, { headers, data: update })).status(), 409)
   }
+  await chooseEnglish(customer)
   const card = await find(customer)
   await card.getByRole('link', { name, exact: true }).click()
+  await customer.getByRole('button', { name: 'L', exact: true }).click()
   await customer.getByRole('heading', { name: 'L', exact: true }).waitFor()
+  await customer.getByRole('button', { name: 'M', exact: true }).click()
   const medium = customer.getByRole('region', { name: 'M', exact: true })
   const rows = medium.getByRole('listitem')
   assert.equal(await rows.count(), 2)

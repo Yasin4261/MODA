@@ -9,7 +9,7 @@ Use the [project brief](project-brief.md) and [open decisions](decisions.md) to 
 | System design and integrations | [Software architecture](architecture.md) |
 | Schema, transactions and migrations | [Database design](database.md) |
 | Identity, seller isolation and payment security | [Security plan](security.md) |
-| Customer, seller and admin experience | [UI and UX plan](ui-ux.md) |
+| Customer, seller and admin experience | [UI and UX plan](ui-ux.md) and [responsive design guidance](ui/responsive-design.md) |
 | Issues, branching, pull requests and releases | [GitHub workflow](github-workflow.md) |
 | Testing, release and operations | [Delivery and verification](delivery.md) |
 | Implementation order and acceptance | [Roadmap](roadmap.md) |

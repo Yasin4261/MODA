@@ -12,6 +12,7 @@ MODA is a multi-seller marketplace. The ASP.NET Core API lives in `backend/Moda.
 - Use Docker Compose from the repository root for integrated development. Start with `docker compose up --build -d` and inspect service status with `docker compose ps`.
 - A storefront feature that consumes API data should be checked through the Nginx proxy at `http://localhost:5173`. The API also exposes `/health` directly on port 5080.
 - Keep product variants, seller offers, and seller orders distinct. Treat the README schema plan as proposed until the relevant migrations exist.
+- Make customer, seller, and admin interfaces responsive. Follow the [UI and UX guidance](docs/ai/ui/responsive-design.md) and verify affected flows at mobile, tablet, and desktop widths.
 - Update both sides of an API contract when a feature changes it. Keep the React storefront build and the local Compose workflow usable.
 
 ## Repository skills
