@@ -1,3 +1,16 @@
+x-http-healthcheck: &http-healthcheck
+  test:
+    - CMD
+    - /bin/bash
+    - -ec
+    - >-
+      exec 3<>/dev/tcp/127.0.0.1/8080 &&
+      printf 'GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+      read -r result <&3 && [[ $$result == *' 200 '* ]]
+  interval: 3s
+  timeout: 3s
+  retries: 15
+
 services:
   catalog-test:
     profiles: [test]
@@ -9,6 +22,7 @@ services:
       - MODA_ADMIN_PASSWORD
       - MODA_DENIZ_PASSWORD
       - MODA_KIYI_PASSWORD
+      - INVENTORY_KEY=${INVENTORY_KEY:-local-inventory-key}
 
   storefront:
     build:
@@ -17,7 +31,8 @@ services:
     ports:
       - "127.0.0.1:${STOREFRONT_PORT:-5173}:80"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
   api:
     build:
@@ -27,19 +42,113 @@ services:
       - "127.0.0.1:${CATALOG_PORT:-5080}:8080"
 
     environment:
-      ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__Store: Host=db;Database=moda;Username=moda;Password=${POSTGRES_PASSWORD:-moda-local}
       InventoryUrl: http://inventory:8080/
       InventoryKey: ${INVENTORY_KEY:-local-inventory-key}
-      DemoPasswords__admin: ${MODA_ADMIN_PASSWORD:-admin-local}
-      DemoPasswords__deniz: ${MODA_DENIZ_PASSWORD:-deniz-local}
-      DemoPasswords__kiyi: ${MODA_KIYI_PASSWORD:-kiyi-local}
-      DemoPasswords__adim: ${MODA_ADIM_PASSWORD:-adim-local}
+      IdentityUrl: http://identity:8080/
+      IdentityKey: ${IDENTITY_KEY:-local-identity-key}
+      CheckoutUrl: http://checkout:8080/
+      CheckoutKey: ${CHECKOUT_KEY:-local-checkout-key}
     depends_on:
       db:
         condition: service_healthy
       inventory:
-        condition: service_started
+        condition: service_healthy
+      identity:
+        condition: service_healthy
+      checkout:
+        condition: service_healthy
+    healthcheck: *http-healthcheck
+
+  checkout:
+    build:
+      context: .
+      dockerfile: backend/Moda.Checkout/Dockerfile
+    environment:
+      ConnectionStrings__Store: Host=checkout-db;Database=checkout;Username=checkout;Password=${CHECKOUT_PASSWORD:-checkout-local}
+      ServiceKey: ${CHECKOUT_KEY:-local-checkout-key}
+      InventoryUrl: http://inventory:8080/
+      InventoryKey: ${INVENTORY_KEY:-local-inventory-key}
+      CatalogUrl: http://api:8080/
+      IdentityUrl: http://identity:8080/
+      IdentityKey: ${IDENTITY_KEY:-local-identity-key}
+      QuoteTtlSeconds: ${MODA_QUOTE_TTL_SECONDS:-300}
+    depends_on:
+      checkout-db:
+        condition: service_healthy
+      identity:
+        condition: service_healthy
+      inventory:
+        condition: service_healthy
+    healthcheck: *http-healthcheck
+
+  checkout-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: checkout
+      POSTGRES_USER: checkout
+      POSTGRES_PASSWORD: ${CHECKOUT_PASSWORD:-checkout-local}
+    volumes:
+      - checkout-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "checkout", "-d", "checkout"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  identity:
+    build:
+      context: .
+      dockerfile: backend/Moda.Identity/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${MODA_IDENTITY_ENVIRONMENT:-Development}
+      ConnectionStrings__Store: Host=identity-db;Database=identity;Username=identity;Password=${IDENTITY_PASSWORD:-identity-local}
+      ServiceKey: ${IDENTITY_KEY:-local-identity-key}
+      Session__CookieName: moda.session
+      Session__SecureCookie: ${MODA_SESSION_SECURE_COOKIE:-false}
+      DataProtection__KeyPath: /app/keys
+      AuthRateLimit__PermitLimit: ${MODA_AUTH_RATE_LIMIT:-20}
+      Email__Provider: Smtp
+      Email__PublicBaseUrl: ${MODA_PUBLIC_BASE_URL:-http://localhost:5173}
+      Email__FromAddress: ${MODA_EMAIL_FROM_ADDRESS:-accounts@moda.local}
+      Email__FromName: MODA
+      Email__Smtp__Host: ${MODA_SMTP_HOST:-mailpit}
+      Email__Smtp__Port: ${MODA_SMTP_PORT:-1025}
+      Email__Smtp__UseSsl: ${MODA_SMTP_USE_SSL:-false}
+      Email__Smtp__Username: ${MODA_SMTP_USERNAME:-}
+      Email__Smtp__Password: ${MODA_SMTP_PASSWORD:-}
+      BootstrapAdmin__Email: ${MODA_BOOTSTRAP_ADMIN_EMAIL:-}
+      BootstrapAdmin__Password: ${MODA_BOOTSTRAP_ADMIN_PASSWORD:-}
+      BootstrapAdmin__DisplayName: ${MODA_BOOTSTRAP_ADMIN_NAME:-MODA Admin}
+      DemoPasswords__admin: ${MODA_ADMIN_PASSWORD:-admin-local}
+      DemoPasswords__deniz: ${MODA_DENIZ_PASSWORD:-deniz-local}
+      DemoPasswords__kiyi: ${MODA_KIYI_PASSWORD:-kiyi-local}
+      DemoPasswords__adim: ${MODA_ADIM_PASSWORD:-adim-local}
+    volumes:
+      - identity-keys:/app/keys
+    healthcheck: *http-healthcheck
+    depends_on:
+      identity-db:
+        condition: service_healthy
+
+  mailpit:
+    image: axllent/mailpit:v1.27.4
+    ports:
+      - "127.0.0.1:${MODA_MAIL_PORT:-8025}:8025"
+
+  identity-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: identity
+      POSTGRES_USER: identity
+      POSTGRES_PASSWORD: ${IDENTITY_PASSWORD:-identity-local}
+    volumes:
+      - identity-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "identity", "-d", "identity"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
 
   inventory:
     build:
@@ -48,9 +157,11 @@ services:
     environment:
       ConnectionStrings__Store: Host=inventory-db;Database=inventory;Username=inventory;Password=${INVENTORY_PASSWORD:-inventory-local}
       InventoryKey: ${INVENTORY_KEY:-local-inventory-key}
+      ReservationTtlSeconds: ${MODA_RESERVATION_TTL_SECONDS:-900}
     depends_on:
       inventory-db:
         condition: service_healthy
+    healthcheck: *http-healthcheck
 
   inventory-db:
     image: postgres:17-alpine
@@ -81,5 +192,8 @@ services:
       retries: 10
 
 volumes:
+  checkout-data:
+  identity-data:
+  identity-keys:
   inventory-data:
   postgres-data:

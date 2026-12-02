@@ -2,6 +2,10 @@
 
 MODA is a multi-seller marketplace. The ASP.NET Core API lives in `backend/Moda.Api`, and the React and TypeScript storefront lives in `frontend`. Read the [README](README.md) for the Docker workflow and PostgreSQL schema plan.
 
+## AI agent preferences
+
+Follow the model and delegation preferences in [MODA AI memory](docs/ai/memory.md).
+
 ## Development workflow
 
 - Follow the [hexagonal microservice plan](docs/ai/architecture.md) for new backend features. Keep service data ownership and port boundaries explicit.

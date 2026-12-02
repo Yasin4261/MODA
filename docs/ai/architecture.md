@@ -26,6 +26,14 @@ Each service owns its PostgreSQL database, migrations and credentials. Local Doc
 
 Catalog serves the browser edge in Compose and requests current offers for matching variants in one synchronous Inventory call. Inventory is internal and accepts requests with a service credential. Catalog derives seller identity from a signed session. Inventory enforces ownership and optimistic concurrency in the write statement. An unavailable Inventory response fails the combined read. The database adapter and inventory HTTP adapter implement service ports. Identity and seller approval use local fixtures for this milestone.
 
+## Managed accounts and checkout
+
+Identity owns account credentials, verification, boutique applications, memberships, and revocable sessions in its own PostgreSQL store. Catalog relays public account requests and validates the session with Identity before evaluating a protected Catalog or Checkout route. Public catalog reads include offers only from approved active boutiques.
+
+Catalog serves localized published products and active variants. Admins stage edits, photos, and variant changes in a persisted draft before publishing them. Variant IDs survive label changes and archiving so Inventory can retain its offer references.
+
+Checkout and Orders owns carts, quotes, order snapshots and the reservation command worker in a separate PostgreSQL store. The gateway passes the verified Customer ID with an internal service credential. Checkout reads offer terms from Inventory, labels from Catalog, and active boutique status from Identity. Inventory owns held quantities, contention and expiry. Checkout reconciles order status from Inventory's reservation result. [Checkout contract](checkout-milestone.md)
+
 ## Checkout coordination
 
 1. Checkout and Orders records a pending order, seller orders and purchase snapshots under a customer-scoped idempotency key. It requests stock reservation with a durable order identifier.

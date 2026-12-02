@@ -5,19 +5,55 @@ using Npgsql;
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSingleton(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Store")!));
 builder.Services.AddSingleton<IOffers, PostgresOffers>();
+builder.Services.AddSingleton(ReservationOptions.From(builder.Configuration));
+builder.Services.AddSingleton<IReservations, PostgresReservations>();
+builder.Services.AddHostedService<ReservationExpiryWorker>();
+builder.Services.AddHealthChecks();
 var secret = Encoding.UTF8.GetBytes(builder.Configuration["InventoryKey"] ?? throw new InvalidOperationException("Missing InventoryKey"));
 var app = builder.Build();
 await Migrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
 app.Use(async (context, next) =>
 {
-    if (!CryptographicOperations.FixedTimeEquals(secret, Encoding.UTF8.GetBytes(context.Request.Headers["X-Service-Key"].ToString())))
+    if (context.Request.Path != "/health" &&
+        !CryptographicOperations.FixedTimeEquals(secret, Encoding.UTF8.GetBytes(context.Request.Headers["X-Service-Key"].ToString())))
     {
         context.Response.StatusCode = 401;
         return;
     }
     await next();
 });
+app.MapHealthChecks("/health");
 app.MapPost("/offers/query", (Guid[] variants, IOffers offers) => offers.Read(variants));
+app.MapPost("/internal/v1/offers/lookup", async (OfferLookupRequest input, IReservations reservations) =>
+{
+    if (input.OfferIds is null || input.OfferIds.Length > 100 || input.OfferIds.Any(id => id == Guid.Empty))
+        return Results.BadRequest(new { code = "invalid_offer_ids" });
+    return Results.Ok(await reservations.Lookup(input.OfferIds));
+});
+app.MapPost("/internal/v1/reservations", async (ReservationCommand input, IReservations reservations) =>
+{
+    try
+    {
+        var result = await reservations.Reserve(input);
+        return result.Status == "rejected" || result.Code == "idempotency_key_reused"
+            ? Results.Conflict(result)
+            : Results.Ok(result);
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { code = "invalid_reservation", detail = exception.Message });
+    }
+    catch (PostgresException exception) when (exception.SqlState == "23505")
+    {
+        return Results.Conflict(new { code = "reservation_conflict", orderId = input.OrderId });
+    }
+});
+app.MapGet("/internal/v1/reservations/by-order/{orderId:guid}", async (Guid orderId, IReservations reservations) =>
+{
+    if (orderId == Guid.Empty) return Results.BadRequest(new { code = "invalid_order_id" });
+    var reservation = await reservations.GetByOrder(orderId);
+    return reservation is null ? Results.NotFound(new { code = "reservation_not_found", orderId }) : Results.Ok(reservation);
+});
 app.MapPost("/offers", async (CreateOffer input, IOffers offers) =>
 {
     if (input.Terms is not { PriceMinor: > 0, Stock: >= 0 }) return Results.BadRequest();

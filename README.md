@@ -1,6 +1,6 @@
 # MODA
 
-MODA is a multi-seller marketplace starter with ASP.NET Core 10 catalog and inventory services, separate PostgreSQL stores, and a React storefront. Customers search published products and compare offers in TRY by size.
+MODA is a multi-seller marketplace starter with ASP.NET Core 10 Catalog, Inventory, Identity, and Checkout services, separate PostgreSQL stores, and a React storefront. Customers search published products and compare offers in TRY by size.
 
 ## Run with Docker
 
@@ -14,31 +14,61 @@ docker compose ps
 - Storefront at http://localhost:5173
 - Catalog API at http://localhost:5080/api/catalog/products
 - API health at http://localhost:5080/health
+- Local verification and recovery inbox at http://localhost:8025
 
-Nginx forwards same-origin API requests to Catalog. Catalog reads matching published products and fetches offers for their variant IDs from Inventory in one internal request. Inventory owns offer prices, stock, versions and seller ownership checks. If Inventory is unavailable, browsing returns HTTP 503 and the storefront offers a retry.
+Nginx forwards same-origin API requests to Catalog. Catalog reads matching published products, fetches offers for their variant IDs from Inventory, and checks which boutiques are active with Identity. Inventory owns offer prices, stock, versions and seller ownership checks. If a dependency needed for browsing is unavailable, the storefront receives HTTP 503 and offers a retry.
 
 ### Try the boutique workflow
 
-Browse as a visitor or select **Staff sign in**. Compose enables development-only staff accounts. Use `admin` with `admin-local` to publish a product with comma-separated sizes. Use `deniz` with `deniz-local` and `kiyi` with `kiyi-local` to list the same size from separate boutiques. Sign out and search by product name to compare both offers. Sellers can update their own prices and stock. A stale version or mismatched owner returns a conflict and preserves the stored offer.
+Browse as a visitor or select **Sign in**. Compose enables development-only staff accounts. Use `admin` with `admin-local` to publish a product with comma-separated sizes. Use `deniz` with `deniz-local` and `kiyi` with `kiyi-local` to list the same size from separate boutiques. Sign out and search by product name to compare both offers. Sellers can update their own prices and stock. A stale version or mismatched owner returns a conflict and preserves the stored offer.
 
-Each service applies numbered SQL migrations at startup with Npgsql. The initial migrations preserve the three starter products. The Catalog and Inventory data volumes persist across `docker compose down`. Configure database passwords and the internal service key in the Compose environment. The sample staff accounts are pre-approved local fixtures. Production identity, account approval and MFA are separate increments.
+Each service applies numbered SQL migrations at startup. The initial migrations preserve the three starter products. The service databases persist across `docker compose down`.
+
+### Managed accounts
+
+Choose **Create a customer account** or **Apply as a boutique** on the sign-in page. Open the verification email in the local Mailpit inbox, follow the link, and sign in with the registered email address. Boutique applicants can sign in to check their status. An admin approves the boutique from **Boutique applications** before it can manage offers.
+
+Suspending a boutique hides its offers from browsing, revokes its current sessions, and prevents sign-in and offer writes while suspended. Reactivation restores access through a new sign-in. Password reset revokes existing account sessions. Follow the recovery email link to choose a new password.
+
+For staging, set `MODA_IDENTITY_ENVIRONMENT=Staging`, `MODA_SESSION_SECURE_COOKIE=true`, `MODA_PUBLIC_BASE_URL` to the storefront HTTPS origin, and configure `MODA_EMAIL_FROM_ADDRESS`, `MODA_SMTP_HOST`, `MODA_SMTP_PORT`, `MODA_SMTP_USE_SSL`, and any SMTP credentials. Supply separate values for `POSTGRES_PASSWORD`, `INVENTORY_PASSWORD`, `IDENTITY_PASSWORD`, `CHECKOUT_PASSWORD`, `INVENTORY_KEY`, `IDENTITY_KEY`, and `CHECKOUT_KEY` through deployment secrets. Bring up `storefront` and its dependencies, with the staging SMTP service configured. Use the local Mailpit service for development. Production seller and admin MFA remains a launch requirement in the [security plan](docs/ai/security.md).
+
+Provision the first staging admin with `MODA_BOOTSTRAP_ADMIN_EMAIL` and `MODA_BOOTSTRAP_ADMIN_PASSWORD`. Identity creates the admin on startup if that email is unused. Remove the bootstrap password from the deployment environment after confirming access. Existing administrator passwords are managed through account recovery.
+
+### Bilingual catalog
+
+Admins enter Turkish and English product names and categories when publishing. The Admin product list can update either locale, variants, and photo metadata later. Saving a draft keeps the current public product unchanged; preview shows the draft, and publish replaces the public content. Archiving hides the product from customer and seller browse while retaining its variant IDs and offers. Catalog reads accept `lang=tr` or `lang=en` and return the selected text in the existing `name` and `category` fields; omitting `lang` keeps the Turkish default. Search matches either language. A missing translation falls back to Turkish, then to existing `products.name` and `products.category` values, so earlier products stay visible.
+
+Catalog stores product image metadata. Admins can save same-origin `/catalog/...` paths or HTTPS image URLs with alternative text. The storefront uses the first ordered photo and shows a placeholder when a photo is missing or fails to load.
+
+For API clients, `GET /api/v1/products?q=keten&lang=en` searches all catalog text and returns English display fields where present. Admin clients can `POST /api/v1/admin/products` with `translations: { tr: { name, category }, en: { name, category } }` and update entries with `PUT /api/v1/admin/products/{id}` using the same `translations` object. The previous `name` and `category` fields remain accepted by the publish endpoint as a legacy fallback.
+
+The staged Admin API accepts `POST /api/v1/admin/products/drafts`, `PUT /api/v1/admin/products/{id}/draft`, and `GET /api/v1/admin/products/{id}/preview?lang=en`. Publish and archive with `POST /api/v1/admin/products/{id}/publish` and `/archive`. Draft variants carry IDs from published variants; deactivating a variant keeps its ID attached to existing boutique offers.
+
+### Cart and reservations
+
+Sign in as a customer, open a product, and add an available boutique offer to the cart. The cart groups offers by boutique. **Review quote** rechecks current prices and available stock. **Reserve stock** opens an order with one seller order per boutique and the hold deadline once Inventory accepts it. Expiry releases stock for another customer. The local quote lasts five minutes and the stock hold defaults to fifteen minutes. See the [checkout contract](docs/ai/checkout-milestone.md) for state transitions and configuration.
 
 ### Browser verification
 
 Run against an isolated Compose project with fresh volumes. These checks create a product and offers.
 
 ```sh
-export COMPOSE_PROJECT_NAME=moda-verify STOREFRONT_PORT=15173 CATALOG_PORT=15080
+export COMPOSE_PROJECT_NAME=moda-verify STOREFRONT_PORT=15173 CATALOG_PORT=15080 MODA_MAIL_PORT=18025
+export MODA_RESERVATION_TTL_SECONDS=8 MODA_AUTH_RATE_LIMIT=100
 export MODA_TEST_SLUG="catalog-check-$(date +%s)"
 docker compose up --build -d --wait
 docker compose build catalog-test
 docker compose run --rm catalog-test
 docker compose restart inventory api
 docker compose run --rm catalog-test verify-restart
-docker compose down
+docker compose run --rm --entrypoint node catalog-test identity.mjs
+docker compose run --rm --entrypoint node catalog-test management.mjs
+docker compose run --rm --entrypoint node catalog-test inventory.mjs
+docker compose run --rm --entrypoint node catalog-test checkout.mjs
+docker compose down --volumes
 ```
 
-The Chromium test uses the UI to publish two sizes, add and update boutique offers, and compare them through customer search. It also verifies anonymous, cross-boutique and stale writes, then checks persisted results after restart. See the [end-to-end plan](docs/ai/README.md) for subsequent releases.
+The checks cover bilingual publishing, Admin drafts and photo previews, responsive browse and detail, offer updates, account recovery, boutique approval, and customer checkout. They verify restart persistence, checkout idempotency, stock contention, and expiry. See the [end-to-end plan](docs/ai/README.md) for subsequent releases.
 
 ## PostgreSQL database plan
 
@@ -47,7 +77,7 @@ Give each service its own PostgreSQL database and version its schema with servic
 | Area | Proposed tables and relationships |
 | --- | --- |
 | Accounts | ASP.NET Core Identity users and roles. `customer_addresses` belong to users. `sellers` own offers, and `seller_members` link staff accounts to sellers with a role. |
-| Catalog | `brands` and hierarchical `categories` organize `products`. Each product has `product_variants` and `product_images`, with optional variant-specific images. Define category attributes and allowed values for searchable filters. |
+| Catalog | `brands` and hierarchical `categories` organize `products`. `product_translations` stores Turkish and English names and categories; legacy `products.name` and `products.category` remain the fallback. The starter uses `variants`, `product_images`, and persisted `product_drafts` for unpublished content; variant IDs stay stable as labels change or a variant is deactivated. Define category attributes and allowed values for searchable filters. |
 | Offers and inventory | `seller_offers` link sellers to variants and hold seller SKU, price, currency, and listing status. `inventory` stores on-hand and reserved quantities per offer. `inventory_reservations` record quantity, order line, expiry, and status. |
 | Shopping cart | `carts` belong to customers. `cart_items` reference offers and store quantities. Revalidate prices and stock at checkout. |
 | Orders | `orders` represent customer checkouts and hold delivery and billing snapshots. `seller_orders` split each checkout by seller. `order_items` belong to seller orders and retain purchased SKU, product name, variant, unit price, taxes, discounts, and commission snapshots. |

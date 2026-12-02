@@ -13,6 +13,10 @@ jobs:
     name: Compose build and smoke tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      MODA_RESERVATION_TTL_SECONDS: '8'
+      MODA_AUTH_RATE_LIMIT: '100'
+      MODA_TEST_SLUG: ci-boutique-jacket
     steps:
       - uses: actions/checkout@v6
         with:
@@ -32,15 +36,21 @@ jobs:
           test "$status" = 404
           database=$(docker compose exec -T db psql -U moda -d moda -v ON_ERROR_STOP=1 -Atc 'select current_database()')
           test "$database" = moda
-      - name: Exercise the Admin, Seller and Customer browser journey
-        env:
-          MODA_TEST_SLUG: ci-boutique-jacket
+      - name: Verify the boutique catalog and restart persistence
         run: |
           docker compose build catalog-test
           docker compose run --rm catalog-test
           docker compose restart inventory api
           docker compose up -d --wait
           docker compose run --rm catalog-test verify-restart
+      - name: Verify managed accounts and Admin catalog editing
+        run: |
+          docker compose run --rm --entrypoint node catalog-test identity.mjs
+          docker compose run --rm --entrypoint node catalog-test management.mjs
+      - name: Verify Inventory reservations and customer checkout
+        run: |
+          docker compose run --rm --entrypoint node catalog-test inventory.mjs
+          docker compose run --rm --entrypoint node catalog-test checkout.mjs
       - name: Show service logs on failure
         if: failure()
         run: docker compose logs --no-color

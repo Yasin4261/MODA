@@ -5,6 +5,8 @@ const baseURL = 'http://storefront'
 const slug = process.env.MODA_TEST_SLUG
 assert.ok(slug && /^[a-z0-9-]+$/.test(slug), 'Set MODA_TEST_SLUG to a unique run identifier')
 const name = 'Linen jacket ' + slug
+const turkishName = 'Keten ceket ' + slug
+const turkishCategory = 'Giyim'
 const browser = await chromium.launch()
 const headers = { 'X-Moda-Request': '1' }
 try {
@@ -23,38 +25,62 @@ try {
   }
   assert.ok(ready, 'catalog and inventory must both be ready')
   async function verifyStorefrontRoutes() {
-    const mobile = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
-    try {
-      await chooseEnglish(mobile)
-      const routes = [
-        ['/', 'Product catalog'],
-        ['/products/canvas-tote', 'Canvas Tote'],
-        ['/sign-in', 'Staff sign in'],
-        ['/admin', 'Admin'],
-        ['/seller', 'Seller offers'],
-      ]
-      for (const [path, heading] of routes) {
-        await mobile.goto(path)
-        for (let visit = 0; visit < 2; visit++) {
-          if (visit === 1) await mobile.reload()
-          await mobile.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
-          if (path === '/' || path.startsWith('/products/')) {
-            const photos = mobile.locator('.product-photo')
-            const expectedCount = path === '/' ? 3 : 1
-            await photos.nth(expectedCount - 1).waitFor()
-            assert.equal(await photos.count(), expectedCount)
-            for (const photo of await photos.all()) {
-              assert.ok(await photo.evaluate(async image => {
-                await image.decode()
-                return image.naturalWidth > 0
-              }))
+    const viewports = [
+      { name: 'narrow mobile', width: 320, height: 844, isMobile: true, hasTouch: true },
+      { name: 'mobile', width: 390, height: 844, isMobile: true, hasTouch: true },
+      { name: 'tablet', width: 768, height: 1024 },
+      { name: 'desktop', width: 1280, height: 900 },
+    ]
+    const routes = [
+      ['/', 'Product catalog'],
+      ['/products/canvas-tote', 'Canvas Tote'],
+      ['/sign-in', 'Sign in'],
+      ['/register', 'Create a customer account'],
+      ['/register/boutique', 'Apply as a boutique'],
+      ['/recover', 'Recover your account'],
+      ['/verify-email', 'Verify your email'],
+      ['/verify-email/resend', 'Resend verification email'],
+      ['/reset-password', 'Reset your password'],
+      ['/cart', 'Cart'],
+      ['/orders/00000000-0000-0000-0000-000000000001', 'Order'],
+      ['/admin', 'Admin'],
+      ['/seller', 'Seller offers'],
+    ]
+    for (const viewport of viewports) {
+      const page = await browser.newPage({
+        baseURL,
+        viewport: { width: viewport.width, height: viewport.height },
+        isMobile: viewport.isMobile,
+        hasTouch: viewport.hasTouch,
+      })
+      try {
+        await chooseEnglish(page)
+        for (const [path, heading] of routes) {
+          await page.goto(path)
+          for (let visit = 0; visit < 2; visit++) {
+            if (visit === 1) await page.reload()
+            await page.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
+            if (path === '/' || path.startsWith('/products/')) {
+              const photos = page.locator('.product-photo')
+              const expectedCount = path === '/' ? 3 : 1
+              await photos.nth(expectedCount - 1).waitFor()
+              assert.equal(await photos.count(), expectedCount, path + ' photo count at ' + viewport.name)
+              for (const photo of await photos.all()) {
+                assert.ok(await photo.evaluate(async image => {
+                  await image.decode()
+                  return image.naturalWidth > 0
+                }), path + ' photo loads at ' + viewport.name)
+                assert.ok(await photo.evaluate(image => getComputedStyle(image).filter.includes('grayscale(1)')),
+                  path + ' photos use grayscale styling at ' + viewport.name)
+              }
             }
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+              path + ' fits ' + viewport.name + ' (' + viewport.width + 'px)')
           }
-          assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), path + ' fits the mobile viewport')
         }
+      } finally {
+        await page.close()
       }
-    } finally {
-      await mobile.close()
     }
   }
   async function find(page, path = '/') {
@@ -64,10 +90,41 @@ try {
     await card.waitFor()
     return card
   }
+  async function verifyCatalogLanguages() {
+    const page = await browser.newPage({ baseURL })
+    try {
+      await chooseEnglish(page)
+      await page.getByLabel('Search products').fill(turkishName)
+      const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
+      await card.getByText('Clothing', { exact: true }).waitFor()
+
+      await page.getByRole('button', { name: 'Türkçe' }).click()
+      await page.getByRole('heading', { name: turkishName, exact: true }).waitFor()
+      await page.getByRole('link', { name: turkishName, exact: true }).click()
+      await page.getByRole('heading', { level: 1, name: turkishName, exact: true }).waitFor()
+      await page.getByText(turkishCategory, { exact: true }).waitFor()
+
+      const response = await page.request.get('/api/v1/products', { params: { q: name, lang: 'tr' } })
+      assert.equal(response.status(), 200)
+      const { items } = await response.json()
+      assert.deepEqual(items.map(({ slug: itemSlug, name: itemName, category }) => [itemSlug, itemName, category]),
+        [[slug, turkishName, turkishCategory]])
+
+      for (const lang of ['tr', 'en']) {
+        const legacy = await page.request.get('/api/catalog/products/' + slug + '-legacy', { params: { lang } })
+        assert.equal(legacy.status(), 200)
+        const { name: legacyName, category: legacyCategory } = await legacy.json()
+        assert.equal(legacyName, 'Legacy ' + slug)
+        assert.equal(legacyCategory, 'Accessories')
+      }
+    } finally {
+      await page.close()
+    }
+  }
   async function login(account) {
     const page = await browser.newPage({ baseURL })
     await chooseEnglish(page)
-    await page.getByRole('link', { name: 'Staff sign in' }).click()
+    await page.getByRole('link', { name: 'Sign in', exact: true }).click()
     await page.getByLabel('Account', { exact: true }).fill(account)
     await page.getByLabel('Password').fill(process.env['MODA_' + account.toUpperCase() + '_PASSWORD'] || account + '-local')
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()
@@ -76,8 +133,8 @@ try {
   }
   async function saveOffer(page, amount, stock, button) {
     await page.goto('/seller')
-    await page.getByRole('button', { name: button === 'Add offer' ? 'Find products' : 'My offers' }).click()
-    await page.getByLabel('Search products').fill(name)
+    const offerView = button === 'Add offer' ? 'Find products' : 'My offers'
+    await page.getByRole('button', { name: offerView }).click()
     const editor = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) }).getByRole('form', { name: 'Edit offer for M', exact: true })
     await editor.getByLabel('Price (TRY)').fill(amount)
     await editor.getByLabel('Stock').fill(stock)
@@ -88,13 +145,19 @@ try {
   if (process.argv[2] !== 'verify-restart') {
     await verifyStorefrontRoutes()
     const admin = await login('admin')
-    await admin.getByLabel('Product name').fill(name)
+    await admin.getByLabel('Product name (Turkish)').fill(turkishName)
+    await admin.getByLabel('Category (Turkish)').fill(turkishCategory)
+    await admin.getByLabel('Product name (English)').fill(name)
+    await admin.getByLabel('Category (English)').fill('Clothing')
     await admin.getByLabel('URL slug').fill(slug)
-    await admin.getByLabel('Category').fill('Clothing')
     await admin.getByLabel('Sizes, separated by commas').fill('M, L')
     const publication = admin.waitForResponse(r => r.url().endsWith('/admin/products'))
     await admin.getByRole('button', { name: 'Publish', exact: true }).click()
     assert.equal((await publication).status(), 201)
+    const legacy = await admin.request.post('/api/v1/admin/products', { headers, data: {
+      slug: slug + '-legacy', name: 'Legacy ' + slug, category: 'Accessories', sizes: ['One size'],
+    } })
+    assert.equal(legacy.status(), 201)
     const first = await login('deniz')
     const second = await login('kiyi')
     await saveOffer(first, '750', '8', 'Add offer')
@@ -106,9 +169,27 @@ try {
     assert.equal((await second.request.put(path, { headers, data: update })).status(), 409)
     assert.equal((await customer.request.put(path, { headers, data: update })).status(), 401)
     assert.equal((await second.request.post('/api/v1/admin/products', { headers, data: {} })).status(), 403)
+    const concurrentUpdates = [
+      { terms: { priceMinor: 76000, stock: 6 }, version: original.version },
+      { terms: { priceMinor: 77000, stock: 7 }, version: original.version },
+    ]
+    const concurrentResponses = await Promise.all(concurrentUpdates.map(change =>
+      first.request.put(path, { headers, data: change })))
+    const concurrentStatuses = concurrentResponses.map(response => response.status())
+    assert.equal(concurrentStatuses.filter(status => status === 204).length, 1, 'one same-owner edit succeeds')
+    assert.equal(concurrentStatuses.filter(status => status === 409).length, 1, 'the stale same-owner edit is rejected')
+    const winningUpdate = concurrentUpdates[concurrentStatuses.indexOf(204)]
+    const afterConcurrentUpdate = await (await customer.request.get('/api/catalog/products/' + slug)).json()
+    const persistedWinner = afterConcurrentUpdate.variants.find(v => v.label === 'M').offers.find(o => o.id === original.id)
+    assert.deepEqual(
+      { priceMinor: persistedWinner.priceMinor, stock: persistedWinner.stock, version: persistedWinner.version },
+      { ...winningUpdate.terms, version: original.version + 1 },
+      'persisted offer matches the successful concurrent update',
+    )
     await saveOffer(first, '750', '3', 'Update offer')
     assert.equal((await first.request.put(path, { headers, data: update })).status(), 409)
   }
+  await verifyCatalogLanguages()
   await chooseEnglish(customer)
   const card = await find(customer)
   await card.getByRole('link', { name, exact: true }).click()

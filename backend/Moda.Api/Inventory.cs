@@ -1,6 +1,8 @@
 using System.Net.Http.Json;
+using System.Text.Json.Serialization;
 
-record Offer(Guid Id, Guid VariantId, string SellerId, string Seller, int PriceMinor, int Stock, long Version, string Currency);
+record Offer(Guid Id, Guid VariantId, string SellerId, string Seller, int PriceMinor, int Stock, long Version, string Currency,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? OnHand = null);
 record StockTerms(int PriceMinor, int Stock);
 record NewOffer(Guid VariantId, StockTerms Terms);
 record OfferChange(StockTerms Terms, long Version);
