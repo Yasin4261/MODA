@@ -313,7 +313,10 @@ try {
   const rejectedCart = await getCart(rejectedOrders[0].page)
   assert.equal(winnerCart.lines.length, 0, 'a successful reservation removes its cart line')
   assert.equal(rejectedCart.lines.length, 1, 'a stock rejection preserves the customer cart')
-  const finalDenizOffer = fixtureOffers(await readProduct(seller)).deniz
+  const finalProduct = await readProduct(seller)
+  const finalMediumVariant = finalProduct.variants.find(variant => variant.label === 'M')
+  const finalDenizOffer = finalMediumVariant?.offers.find(offer => offer.sellerId === 'deniz')
+  assert.ok(finalDenizOffer, 'the reserved fixture offer remains visible to its seller')
   assert.equal(finalDenizOffer.stock, 0, 'the final unit is reserved exactly once')
 
   console.log('Verified multi-seller checkout, idempotency, reservation expiry and competing customers:', slug)
