@@ -13,7 +13,6 @@ try {
   const customer = await browser.newPage({ baseURL })
   async function chooseEnglish(page) {
     await page.goto('/')
-    await page.getByRole('heading', { name: 'Ürün kataloğu' }).waitFor()
     await page.getByRole('button', { name: 'English' }).click()
     await page.getByRole('heading', { name: 'Product catalog' }).waitFor()
   }
@@ -93,6 +92,8 @@ try {
   async function verifyCatalogLanguages() {
     const page = await browser.newPage({ baseURL })
     try {
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Türkçe', pressed: true }).waitFor()
       await chooseEnglish(page)
       await page.getByLabel('Search products').fill(turkishName)
       const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })

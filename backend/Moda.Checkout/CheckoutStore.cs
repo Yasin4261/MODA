@@ -515,13 +515,14 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         }
         await using (var update = new NpgsqlCommand("""
             UPDATE checkout_orders
-            SET status=$2,reservation_id=$3,reservation_expires_at=$4,failure_code=$5,updated_at=clock_timestamp()
-            WHERE id=$1 AND status='reservation_pending'
+            SET status=@status,reservation_id=@reservation_id,reservation_expires_at=@reservation_expires_at,
+                failure_code=@failure_code,updated_at=clock_timestamp()
+            WHERE id=@order_id AND status='reservation_pending'
             """, connection, transaction))
         {
-            update.Parameters.AddWithValue(orderId);
-            update.Parameters.AddWithValue(orderStatus);
-            update.Parameters.AddWithValue(result.ReservationId);
+            update.Parameters.AddWithValue("order_id", orderId);
+            update.Parameters.AddWithValue("status", orderStatus);
+            update.Parameters.AddWithValue("reservation_id", result.ReservationId);
             var expiresAt = update.Parameters.Add("reservation_expires_at", NpgsqlDbType.TimestampTz);
             expiresAt.Value = result.ExpiresAt is null ? DBNull.Value : result.ExpiresAt.Value.UtcDateTime;
             var failure = update.Parameters.Add("failure_code", NpgsqlDbType.Varchar);
