@@ -1,0 +1,759 @@
+using System.Data;
+using System.Text.Json;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Moda.Checkout;
+
+public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
+{
+    private const int MaximumCartLines = 100;
+
+    public async Task<CartSnapshot> GetCartAsync(string customerId, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await EnsureCartAsync(connection, null, customerId, cancellationToken);
+        using var command = new NpgsqlCommand("""
+            SELECT c.id,c.version,c.locked_order_id,i.id,i.offer_id,i.quantity,i.version
+            FROM carts c
+            LEFT JOIN cart_items i ON i.cart_id=c.id
+            WHERE c.customer_id=$1 AND c.is_active
+            ORDER BY i.id
+            """, connection);
+        command.Parameters.AddWithValue(customerId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+            throw new InvalidOperationException("The active cart could not be created.");
+
+        var cartId = reader.GetGuid(0);
+        var version = reader.GetInt64(1);
+        Guid? lockedOrderId = reader.IsDBNull(2) ? null : reader.GetGuid(2);
+        var lines = new List<CartLineRow>();
+        do
+        {
+            if (reader.IsDBNull(3)) continue;
+            lines.Add(new CartLineRow(reader.GetGuid(3), reader.GetGuid(4), reader.GetInt32(5), reader.GetInt64(6)));
+        } while (await reader.ReadAsync(cancellationToken));
+        return new CartSnapshot(cartId, version, lockedOrderId, lines);
+    }
+
+    public async Task SetCartItemAsync(string customerId, Guid offerId, int quantity, CancellationToken cancellationToken)
+    {
+        if (offerId == Guid.Empty) throw new CheckoutFailure(400, "invalid_offer_id", "An offer ID is required.");
+        if (quantity < 1) throw new CheckoutFailure(400, "invalid_quantity", "Quantity must be a positive integer.");
+
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await EnsureCartAsync(connection, transaction, customerId, cancellationToken);
+        var cart = await LockActiveCartAsync(connection, transaction, customerId, cancellationToken);
+        if (cart.LockedOrderId is not null)
+            throw new CheckoutFailure(409, "cart_locked", "The cart is being reserved for an order.");
+
+        var exists = await ItemExistsAsync(connection, transaction, cart.Id, offerId, cancellationToken);
+        if (!exists && await CountCartItemsAsync(connection, transaction, cart.Id, cancellationToken) >= MaximumCartLines)
+            throw new CheckoutFailure(409, "cart_item_limit", $"A cart can contain at most {MaximumCartLines} offers.");
+
+        await using (var upsert = new NpgsqlCommand("""
+            INSERT INTO cart_items(id,cart_id,offer_id,quantity)
+            VALUES($1,$2,$3,$4)
+            ON CONFLICT (cart_id,offer_id) DO UPDATE
+              SET quantity=EXCLUDED.quantity,version=cart_items.version+1,updated_at=clock_timestamp()
+            """, connection, transaction))
+        {
+            upsert.Parameters.AddWithValue(Guid.NewGuid());
+            upsert.Parameters.AddWithValue(cart.Id);
+            upsert.Parameters.AddWithValue(offerId);
+            upsert.Parameters.AddWithValue(quantity);
+            await upsert.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await using (var bump = new NpgsqlCommand("UPDATE carts SET version=version+1,updated_at=clock_timestamp() WHERE id=$1", connection, transaction))
+        {
+            bump.Parameters.AddWithValue(cart.Id);
+            await bump.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task RemoveCartItemAsync(string customerId, Guid offerId, CancellationToken cancellationToken)
+    {
+        if (offerId == Guid.Empty) throw new CheckoutFailure(400, "invalid_offer_id", "An offer ID is required.");
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await EnsureCartAsync(connection, transaction, customerId, cancellationToken);
+        var cart = await LockActiveCartAsync(connection, transaction, customerId, cancellationToken);
+        if (cart.LockedOrderId is not null)
+            throw new CheckoutFailure(409, "cart_locked", "The cart is being reserved for an order.");
+
+        await using var delete = new NpgsqlCommand("DELETE FROM cart_items WHERE cart_id=$1 AND offer_id=$2", connection, transaction);
+        delete.Parameters.AddWithValue(cart.Id);
+        delete.Parameters.AddWithValue(offerId);
+        if (await delete.ExecuteNonQueryAsync(cancellationToken) > 0)
+        {
+            await using var bump = new NpgsqlCommand("UPDATE carts SET version=version+1,updated_at=clock_timestamp() WHERE id=$1", connection, transaction);
+            bump.Parameters.AddWithValue(cart.Id);
+            await bump.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<QuoteCreated> CreateQuoteAsync(QuoteToCreate input, CancellationToken cancellationToken)
+    {
+        if (input.Lines.Count == 0) throw new CheckoutFailure(409, "cart_empty", "Add an offer before requesting a quote.");
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var cart = await LockActiveCartAsync(connection, transaction, input.CustomerId, cancellationToken);
+        if (cart.Id != input.CartId || cart.LockedOrderId is not null)
+            throw new CheckoutFailure(409, cart.LockedOrderId is null ? "cart_changed" : "cart_locked", "The cart changed while the quote was prepared.");
+        if (cart.Version != input.CartVersion)
+            throw new CheckoutFailure(409, "cart_changed", "The cart changed while the quote was prepared.");
+
+        DateTimeOffset issuedAt;
+        DateTimeOffset expiresAt;
+        await using (var insert = new NpgsqlCommand("""
+            INSERT INTO checkout_quotes(id,customer_id,cart_id,cart_version,currency,merchandise_subtotal_minor,issued_at,expires_at)
+            VALUES($1,$2,$3,$4,'TRY',$5,clock_timestamp(),clock_timestamp()+make_interval(secs=>$6))
+            RETURNING issued_at,expires_at
+            """, connection, transaction))
+        {
+            insert.Parameters.AddWithValue(input.Id);
+            insert.Parameters.AddWithValue(input.CustomerId);
+            insert.Parameters.AddWithValue(input.CartId);
+            insert.Parameters.AddWithValue(input.CartVersion);
+            insert.Parameters.AddWithValue(input.MerchandiseSubtotalMinor);
+            insert.Parameters.AddWithValue(input.TtlSeconds);
+            await using var reader = await insert.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken)) throw new InvalidOperationException("Quote insert returned no timestamp.");
+            issuedAt = ReadInstant(reader, 0);
+            expiresAt = ReadInstant(reader, 1);
+        }
+
+        foreach (var line in input.Lines)
+        {
+            await using var insertLine = new NpgsqlCommand("""
+                INSERT INTO checkout_quote_lines
+                    (id,quote_id,offer_id,variant_id,seller_id,seller_name,product_name,variant_label,quantity,unit_price_minor,currency,line_subtotal_minor)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+                """, connection, transaction);
+            insertLine.Parameters.AddWithValue(Guid.NewGuid());
+            insertLine.Parameters.AddWithValue(input.Id);
+            insertLine.Parameters.AddWithValue(line.OfferId);
+            insertLine.Parameters.AddWithValue(line.VariantId);
+            insertLine.Parameters.AddWithValue(line.SellerId);
+            insertLine.Parameters.AddWithValue(line.SellerName);
+            insertLine.Parameters.AddWithValue(line.ProductName);
+            insertLine.Parameters.AddWithValue(line.VariantLabel);
+            insertLine.Parameters.AddWithValue(line.Quantity);
+            insertLine.Parameters.AddWithValue(line.UnitPriceMinor);
+            insertLine.Parameters.AddWithValue(line.Currency);
+            insertLine.Parameters.AddWithValue(line.LineSubtotalMinor);
+            await insertLine.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return new QuoteCreated(input.Id, input.CartVersion, issuedAt, expiresAt, input.MerchandiseSubtotalMinor, input.Lines);
+    }
+
+    public async Task<OrderAccepted> CreateOrderAsync(
+        string customerId, string idempotencyKey, string fingerprint, Guid quoteId, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        var existing = await FindOrderByKeyAsync(connection, transaction, customerId, idempotencyKey, cancellationToken);
+        if (existing is not null)
+        {
+            if (!string.Equals(existing.Value.Fingerprint, fingerprint, StringComparison.Ordinal))
+                throw new CheckoutFailure(409, "idempotency_key_reused", "This idempotency key was already used for a different request.");
+            await transaction.CommitAsync(cancellationToken);
+            var replay = await GetOrderAsync(customerId, existing.Value.OrderId, cancellationToken)
+                ?? throw new InvalidOperationException("The order for a valid idempotency key is missing.");
+            return new OrderAccepted(replay, true);
+        }
+
+        var quote = await ReadQuoteForOrderAsync(connection, transaction, customerId, quoteId, cancellationToken);
+        if (quote is null) throw new CheckoutFailure(404, "quote_not_found", "The quote does not exist.");
+
+        var cart = await LockCartByIdAsync(connection, transaction, quote.Value.CartId, cancellationToken);
+        // A concurrent request using the same key may have committed while this request
+        // waited on the cart row. Check again before treating the cart as locked.
+        existing = await FindOrderByKeyAsync(connection, transaction, customerId, idempotencyKey, cancellationToken);
+        if (existing is not null)
+        {
+            if (!string.Equals(existing.Value.Fingerprint, fingerprint, StringComparison.Ordinal))
+                throw new CheckoutFailure(409, "idempotency_key_reused", "This idempotency key was already used for a different request.");
+            await transaction.CommitAsync(cancellationToken);
+            var replay = await GetOrderAsync(customerId, existing.Value.OrderId, cancellationToken)
+                ?? throw new InvalidOperationException("The order for a valid idempotency key is missing.");
+            return new OrderAccepted(replay, true);
+        }
+
+        if (quote.Value.Expired)
+            throw new CheckoutFailure(409, "quote_expired", "The quote has expired. Request a new quote.");
+        if (cart.CustomerId != customerId || !cart.IsActive)
+            throw new CheckoutFailure(409, "cart_changed", "The cart is no longer active.");
+        if (cart.LockedOrderId is not null)
+            throw new CheckoutFailure(409, "cart_locked", "The cart is being reserved for another order.");
+        if (cart.Version != quote.Value.CartVersion)
+            throw new CheckoutFailure(409, "cart_changed", "The cart changed after this quote was issued.");
+
+        var priorOrder = await FindOrderByQuoteAsync(connection, transaction, quoteId, cancellationToken);
+        if (priorOrder is not null)
+            throw new CheckoutFailure(409, "quote_already_used", "This quote has already been used for an order.");
+
+        var lines = await ReadQuoteLinesAsync(connection, transaction, quoteId, cancellationToken);
+        if (lines.Count == 0) throw new CheckoutFailure(409, "quote_empty", "The quote contains no order lines.");
+        var orderId = Guid.NewGuid();
+        await using (var insert = new NpgsqlCommand("""
+            INSERT INTO checkout_orders
+                (id,customer_id,idempotency_key,request_fingerprint,quote_id,cart_id,cart_version,status,currency,merchandise_subtotal_minor)
+            VALUES($1,$2,$3,$4,$5,$6,$7,'reservation_pending','TRY',$8)
+            """, connection, transaction))
+        {
+            insert.Parameters.AddWithValue(orderId);
+            insert.Parameters.AddWithValue(customerId);
+            insert.Parameters.AddWithValue(idempotencyKey);
+            insert.Parameters.AddWithValue(fingerprint);
+            insert.Parameters.AddWithValue(quoteId);
+            insert.Parameters.AddWithValue(cart.Id);
+            insert.Parameters.AddWithValue(quote.Value.CartVersion);
+            insert.Parameters.AddWithValue(quote.Value.SubtotalMinor);
+            await insert.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        var reservationLines = new List<ReservationLineRequest>(lines.Count);
+        foreach (var sellerGroup in lines.GroupBy(x => x.SellerId, StringComparer.Ordinal).OrderBy(group => group.Key, StringComparer.Ordinal))
+        {
+            var sellerName = sellerGroup.First().SellerName;
+            if (sellerGroup.Any(line => !string.Equals(line.SellerName, sellerName, StringComparison.Ordinal)))
+                throw new InvalidOperationException("A seller snapshot changed between quote lines.");
+            var sellerSubtotal = sellerGroup.Aggregate(0L, (total, line) => checked(total + line.LineSubtotalMinor));
+            var sellerOrderId = Guid.NewGuid();
+            await using (var insertSellerOrder = new NpgsqlCommand("""
+                INSERT INTO seller_orders(id,order_id,seller_id,seller_name,status,merchandise_subtotal_minor)
+                VALUES($1,$2,$3,$4,'reservation_pending',$5)
+                """, connection, transaction))
+            {
+                insertSellerOrder.Parameters.AddWithValue(sellerOrderId);
+                insertSellerOrder.Parameters.AddWithValue(orderId);
+                insertSellerOrder.Parameters.AddWithValue(sellerGroup.Key);
+                insertSellerOrder.Parameters.AddWithValue(sellerName);
+                insertSellerOrder.Parameters.AddWithValue(sellerSubtotal);
+                await insertSellerOrder.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            foreach (var line in sellerGroup.OrderBy(line => line.OfferId))
+            {
+                var orderItemId = Guid.NewGuid();
+                await using var insertItem = new NpgsqlCommand("""
+                    INSERT INTO checkout_order_items
+                        (id,seller_order_id,offer_id,variant_id,product_name,variant_label,quantity,unit_price_minor,currency,line_subtotal_minor)
+                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+                    """, connection, transaction);
+                insertItem.Parameters.AddWithValue(orderItemId);
+                insertItem.Parameters.AddWithValue(sellerOrderId);
+                insertItem.Parameters.AddWithValue(line.OfferId);
+                insertItem.Parameters.AddWithValue(line.VariantId);
+                insertItem.Parameters.AddWithValue(line.ProductName);
+                insertItem.Parameters.AddWithValue(line.VariantLabel);
+                insertItem.Parameters.AddWithValue(line.Quantity);
+                insertItem.Parameters.AddWithValue(line.UnitPriceMinor);
+                insertItem.Parameters.AddWithValue(line.Currency);
+                insertItem.Parameters.AddWithValue(line.LineSubtotalMinor);
+                await insertItem.ExecuteNonQueryAsync(cancellationToken);
+                reservationLines.Add(new ReservationLineRequest(orderItemId, line.OfferId, line.Quantity, line.UnitPriceMinor, line.Currency));
+            }
+        }
+
+        var command = new ReservationCommand(orderId, reservationLines.OrderBy(line => line.OfferId).ToArray());
+        await using (var insertCommand = new NpgsqlCommand("INSERT INTO reservation_commands(order_id,command) VALUES($1,$2::jsonb)", connection, transaction))
+        {
+            insertCommand.Parameters.AddWithValue(orderId);
+            insertCommand.Parameters.AddWithValue(JsonSerializer.Serialize(command, CheckoutSerialization.Web));
+            await insertCommand.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using (var lockCart = new NpgsqlCommand("""
+            UPDATE carts SET locked_order_id=$1,updated_at=clock_timestamp()
+            WHERE id=$2 AND locked_order_id IS NULL AND version=$3
+            """, connection, transaction))
+        {
+            lockCart.Parameters.AddWithValue(orderId);
+            lockCart.Parameters.AddWithValue(cart.Id);
+            lockCart.Parameters.AddWithValue(quote.Value.CartVersion);
+            if (await lockCart.ExecuteNonQueryAsync(cancellationToken) != 1)
+                throw new CheckoutFailure(409, "cart_changed", "The cart changed while the order was created.");
+        }
+        await using (var expiryCheck = new NpgsqlCommand(
+            "SELECT expires_at>clock_timestamp() FROM checkout_quotes WHERE id=$1", connection, transaction))
+        {
+            expiryCheck.Parameters.AddWithValue(quoteId);
+            if (await expiryCheck.ExecuteScalarAsync(cancellationToken) is not true)
+                throw new CheckoutFailure(409, "quote_expired", "The quote expired while the order was being created.");
+        }
+        await transaction.CommitAsync(cancellationToken);
+
+        var created = await GetOrderAsync(customerId, orderId, cancellationToken)
+            ?? throw new InvalidOperationException("The newly created order could not be read.");
+        return new OrderAccepted(created, false);
+    }
+
+    public async Task<OrderView?> GetOrderAsync(string customerId, Guid orderId, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        Guid id;
+        string status;
+        string currency;
+        long subtotal;
+        DateTimeOffset? reservationExpiresAt;
+        string? failureCode;
+        await using (var command = new NpgsqlCommand("""
+            SELECT id,status,currency,merchandise_subtotal_minor,reservation_expires_at,failure_code
+            FROM checkout_orders WHERE id=$1 AND customer_id=$2
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue(orderId);
+            command.Parameters.AddWithValue(customerId);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                await reader.CloseAsync();
+                await transaction.CommitAsync(cancellationToken);
+                return null;
+            }
+            id = reader.GetGuid(0);
+            status = reader.GetString(1);
+            currency = reader.GetString(2);
+            subtotal = reader.GetInt64(3);
+            reservationExpiresAt = reader.IsDBNull(4) ? null : ReadInstant(reader, 4);
+            failureCode = reader.IsDBNull(5) ? null : reader.GetString(5);
+        }
+
+        var sellerOrders = new List<SellerOrderBuilder>();
+        await using (var command = new NpgsqlCommand("""
+            SELECT so.id,so.seller_id,so.seller_name,so.status,so.merchandise_subtotal_minor,
+                   i.id,i.offer_id,i.variant_id,i.product_name,i.variant_label,i.quantity,i.unit_price_minor,i.currency,i.line_subtotal_minor
+            FROM seller_orders so
+            LEFT JOIN checkout_order_items i ON i.seller_order_id=so.id
+            WHERE so.order_id=$1
+            ORDER BY so.seller_id,i.id
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue(orderId);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            var byId = new Dictionary<Guid, SellerOrderBuilder>();
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var sellerOrderId = reader.GetGuid(0);
+                if (!byId.TryGetValue(sellerOrderId, out var sellerOrder))
+                {
+                    sellerOrder = new SellerOrderBuilder(sellerOrderId, reader.GetString(1), reader.GetString(2),
+                        reader.GetString(3), reader.GetInt64(4));
+                    byId.Add(sellerOrderId, sellerOrder);
+                    sellerOrders.Add(sellerOrder);
+                }
+                if (!reader.IsDBNull(5))
+                    sellerOrder.Lines.Add(new OrderLineView(reader.GetGuid(5), reader.GetGuid(6), reader.GetGuid(7),
+                        reader.GetString(8), reader.GetString(9), reader.GetInt32(10), reader.GetInt64(11),
+                        reader.GetString(12), reader.GetInt64(13)));
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return new OrderView(id, status, currency, subtotal, reservationExpiresAt, failureCode,
+            sellerOrders.Select(x => new SellerOrderView(x.Id, x.SellerId, x.SellerName, x.Status, x.Subtotal, x.Lines)).ToArray());
+    }
+
+    public async Task<PendingReservationWork?> ClaimReservationAsync(int leaseSeconds, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        Guid orderId;
+        int attempts;
+        ReservationCommand command;
+        await using (var claim = new NpgsqlCommand("""
+            WITH candidate AS (
+                SELECT order_id FROM reservation_commands
+                WHERE completed_at IS NULL
+                  AND next_attempt_at<=clock_timestamp()
+                  AND (lease_until IS NULL OR lease_until<=clock_timestamp())
+                ORDER BY next_attempt_at,created_at
+                LIMIT 1 FOR UPDATE SKIP LOCKED
+            )
+            UPDATE reservation_commands AS queued
+            SET lease_until=clock_timestamp()+make_interval(secs=>$1),attempt_count=attempt_count+1
+            FROM candidate
+            WHERE queued.order_id=candidate.order_id
+            RETURNING queued.order_id,queued.attempt_count,queued.command::text
+            """, connection, transaction))
+        {
+            claim.Parameters.AddWithValue(leaseSeconds);
+            await using var reader = await claim.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                await reader.CloseAsync();
+                await transaction.CommitAsync(cancellationToken);
+                return null;
+            }
+            orderId = reader.GetGuid(0);
+            attempts = reader.GetInt32(1);
+            command = JsonSerializer.Deserialize<ReservationCommand>(reader.GetString(2), CheckoutSerialization.Web)
+                ?? throw new InvalidOperationException("Reservation outbox command is empty.");
+        }
+
+        string customerId;
+        Guid cartId;
+        await using (var order = new NpgsqlCommand("SELECT customer_id,cart_id FROM checkout_orders WHERE id=$1 AND status='reservation_pending'", connection, transaction))
+        {
+            order.Parameters.AddWithValue(orderId);
+            await using var reader = await order.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                await reader.CloseAsync();
+                await MarkCommandCompleteAsync(connection, transaction, orderId, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return null;
+            }
+            customerId = reader.GetString(0);
+            cartId = reader.GetGuid(1);
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return new PendingReservationWork(orderId, customerId, cartId, command, attempts);
+    }
+
+    public async Task RetryReservationAsync(Guid orderId, string errorCode, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand("""
+            UPDATE reservation_commands
+            SET lease_until=NULL,
+                next_attempt_at=clock_timestamp()+make_interval(secs=>LEAST(120,power(2,LEAST(attempt_count,7))::integer)),
+                last_error_code=$2
+            WHERE order_id=$1 AND completed_at IS NULL
+            """, connection);
+        command.Parameters.AddWithValue(orderId);
+        command.Parameters.AddWithValue(errorCode.Length > 80 ? errorCode[..80] : errorCode);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task FailReservationAsync(Guid orderId, string failureCode, CancellationToken cancellationToken)
+    {
+        var stableCode = failureCode is "quote_changed" or "offer_inactive" or "insufficient_stock" or
+            "invalid_reservation" or "reservation_conflict"
+            ? failureCode
+            : "reservation_unavailable";
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var order = await LockOrderAsync(connection, transaction, orderId, cancellationToken);
+        if (order is null || order.Value.Status != "reservation_pending")
+        {
+            await MarkCommandCompleteAsync(connection, transaction, orderId, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+        await using (var update = new NpgsqlCommand("""
+            UPDATE checkout_orders
+            SET status='reservation_failed',failure_code=$2,updated_at=clock_timestamp()
+            WHERE id=$1 AND status='reservation_pending'
+            """, connection, transaction))
+        {
+            update.Parameters.AddWithValue(orderId);
+            update.Parameters.AddWithValue(stableCode);
+            await update.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await using (var sellers = new NpgsqlCommand("UPDATE seller_orders SET status='reservation_failed' WHERE order_id=$1", connection, transaction))
+        {
+            sellers.Parameters.AddWithValue(orderId);
+            await sellers.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await using (var unlock = new NpgsqlCommand("""
+            UPDATE carts SET locked_order_id=NULL,updated_at=clock_timestamp()
+            WHERE id=$1 AND locked_order_id=$2
+            """, connection, transaction))
+        {
+            unlock.Parameters.AddWithValue(order.Value.CartId);
+            unlock.Parameters.AddWithValue(orderId);
+            await unlock.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await MarkCommandCompleteAsync(connection, transaction, orderId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task CompleteReservationAsync(Guid orderId, ReservationResult result, CancellationToken cancellationToken)
+    {
+        var status = result.Status.ToLowerInvariant();
+        if (status is not ("active" or "rejected" or "expired"))
+            throw new InvalidOperationException("Inventory returned an unsupported reservation status.");
+        if (result.ReservationId == Guid.Empty)
+            throw new InvalidOperationException("Inventory returned an invalid reservation ID.");
+        if (status == "active" && result.ExpiresAt is null)
+            throw new InvalidOperationException("Inventory returned an active reservation without expiry.");
+
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var order = await LockOrderAsync(connection, transaction, orderId, cancellationToken);
+        if (order is null)
+        {
+            await MarkCommandCompleteAsync(connection, transaction, orderId, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+        if (order.Value.Status != "reservation_pending")
+        {
+            await MarkCommandCompleteAsync(connection, transaction, orderId, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+
+        string orderStatus;
+        string? failureCode = null;
+        if (status == "active") orderStatus = "awaiting_payment";
+        else if (status == "expired") orderStatus = "expired";
+        else
+        {
+            orderStatus = "reservation_failed";
+            failureCode = StableFailureCode(result.Code);
+        }
+        await using (var update = new NpgsqlCommand("""
+            UPDATE checkout_orders
+            SET status=@status,reservation_id=@reservation_id,reservation_expires_at=@reservation_expires_at,
+                failure_code=@failure_code,updated_at=clock_timestamp()
+            WHERE id=@order_id AND status='reservation_pending'
+            """, connection, transaction))
+        {
+            update.Parameters.AddWithValue("order_id", orderId);
+            update.Parameters.AddWithValue("status", orderStatus);
+            update.Parameters.AddWithValue("reservation_id", result.ReservationId);
+            var expiresAt = update.Parameters.Add("reservation_expires_at", NpgsqlDbType.TimestampTz);
+            expiresAt.Value = result.ExpiresAt is null ? DBNull.Value : result.ExpiresAt.Value.UtcDateTime;
+            var failure = update.Parameters.Add("failure_code", NpgsqlDbType.Varchar);
+            failure.Value = failureCode is null ? DBNull.Value : failureCode;
+            await update.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await using (var updateSellers = new NpgsqlCommand("UPDATE seller_orders SET status=$2 WHERE order_id=$1", connection, transaction))
+        {
+            updateSellers.Parameters.AddWithValue(orderId);
+            updateSellers.Parameters.AddWithValue(orderStatus);
+            await updateSellers.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (status is "active" or "expired")
+        {
+            await using var removeReservedLines = new NpgsqlCommand("""
+                DELETE FROM cart_items item
+                USING checkout_order_items order_item,seller_orders seller_order
+                WHERE item.cart_id=$1 AND seller_order.order_id=$2
+                  AND order_item.seller_order_id=seller_order.id AND item.offer_id=order_item.offer_id
+                """, connection, transaction);
+            removeReservedLines.Parameters.AddWithValue(order.Value.CartId);
+            removeReservedLines.Parameters.AddWithValue(orderId);
+            await removeReservedLines.ExecuteNonQueryAsync(cancellationToken);
+            await using var unlock = new NpgsqlCommand("""
+                UPDATE carts SET locked_order_id=NULL,version=version+1,updated_at=clock_timestamp()
+                WHERE id=$1 AND locked_order_id=$2
+                """, connection, transaction);
+            unlock.Parameters.AddWithValue(order.Value.CartId);
+            unlock.Parameters.AddWithValue(orderId);
+            await unlock.ExecuteNonQueryAsync(cancellationToken);
+        }
+        else
+        {
+            await using var unlock = new NpgsqlCommand("""
+                UPDATE carts SET locked_order_id=NULL,updated_at=clock_timestamp()
+                WHERE id=$1 AND locked_order_id=$2
+                """, connection, transaction);
+            unlock.Parameters.AddWithValue(order.Value.CartId);
+            unlock.Parameters.AddWithValue(orderId);
+            await unlock.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await MarkCommandCompleteAsync(connection, transaction, orderId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<Guid[]> FindExpiredOrderCandidatesAsync(int limit, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand("""
+            SELECT id FROM checkout_orders
+            WHERE status='awaiting_payment' AND reservation_expires_at<=clock_timestamp()
+            ORDER BY reservation_expires_at,id LIMIT $1
+            """, connection);
+        command.Parameters.AddWithValue(limit);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var ids = new List<Guid>();
+        while (await reader.ReadAsync(cancellationToken)) ids.Add(reader.GetGuid(0));
+        return ids.ToArray();
+    }
+
+    public async Task MarkOrderExpiredAsync(Guid orderId, Guid reservationId, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var update = new NpgsqlCommand("""
+            UPDATE checkout_orders
+            SET status='expired',updated_at=clock_timestamp()
+            WHERE id=$1 AND reservation_id=$2 AND status='awaiting_payment'
+            """, connection, transaction))
+        {
+            update.Parameters.AddWithValue(orderId);
+            update.Parameters.AddWithValue(reservationId);
+            if (await update.ExecuteNonQueryAsync(cancellationToken) == 1)
+            {
+                await using var updateSellers = new NpgsqlCommand("UPDATE seller_orders SET status='expired' WHERE order_id=$1", connection, transaction);
+                updateSellers.Parameters.AddWithValue(orderId);
+                await updateSellers.ExecuteNonQueryAsync(cancellationToken);
+            }
+        }
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static async Task EnsureCartAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        string customerId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            INSERT INTO carts(id,customer_id) VALUES($1,$2)
+            ON CONFLICT (customer_id) WHERE is_active DO NOTHING
+            """, connection, transaction);
+        command.Parameters.AddWithValue(Guid.NewGuid());
+        command.Parameters.AddWithValue(customerId);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async Task<LockedCart> LockActiveCartAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        string customerId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT id,customer_id,version,locked_order_id,is_active
+            FROM carts WHERE customer_id=$1 AND is_active FOR UPDATE
+            """, connection, transaction);
+        command.Parameters.AddWithValue(customerId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) throw new InvalidOperationException("Active cart disappeared.");
+        return new LockedCart(reader.GetGuid(0), reader.GetString(1), reader.GetInt64(2),
+            reader.IsDBNull(3) ? null : reader.GetGuid(3), reader.GetBoolean(4));
+    }
+
+    private static async Task<LockedCart> LockCartByIdAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid cartId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT id,customer_id,version,locked_order_id,is_active
+            FROM carts WHERE id=$1 FOR UPDATE
+            """, connection, transaction);
+        command.Parameters.AddWithValue(cartId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) throw new CheckoutFailure(409, "cart_changed", "The cart is no longer available.");
+        return new LockedCart(reader.GetGuid(0), reader.GetString(1), reader.GetInt64(2),
+            reader.IsDBNull(3) ? null : reader.GetGuid(3), reader.GetBoolean(4));
+    }
+
+    private static async Task<bool> ItemExistsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid cartId, Guid offerId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM cart_items WHERE cart_id=$1 AND offer_id=$2)", connection, transaction);
+        command.Parameters.AddWithValue(cartId);
+        command.Parameters.AddWithValue(offerId);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    private static async Task<long> CountCartItemsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid cartId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM cart_items WHERE cart_id=$1", connection, transaction);
+        command.Parameters.AddWithValue(cartId);
+        return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    private static async Task<OrderKey?> FindOrderByKeyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        string customerId, string idempotencyKey, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("SELECT id,request_fingerprint FROM checkout_orders WHERE customer_id=$1 AND idempotency_key=$2", connection, transaction);
+        command.Parameters.AddWithValue(customerId);
+        command.Parameters.AddWithValue(idempotencyKey);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? new OrderKey(reader.GetGuid(0), reader.GetString(1)) : null;
+    }
+
+    private static async Task<QuoteHeader?> ReadQuoteForOrderAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        string customerId, Guid quoteId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT id,cart_id,cart_version,merchandise_subtotal_minor,expires_at<=clock_timestamp()
+            FROM checkout_quotes WHERE id=$1 AND customer_id=$2 FOR UPDATE
+            """, connection, transaction);
+        command.Parameters.AddWithValue(quoteId);
+        command.Parameters.AddWithValue(customerId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new QuoteHeader(reader.GetGuid(0), reader.GetGuid(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetBoolean(4))
+            : null;
+    }
+
+    private static async Task<Guid?> FindOrderByQuoteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid quoteId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("SELECT id FROM checkout_orders WHERE quote_id=$1", connection, transaction);
+        command.Parameters.AddWithValue(quoteId);
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is Guid orderId ? orderId : null;
+    }
+
+    private static async Task<List<QuoteLine>> ReadQuoteLinesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid quoteId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT offer_id,variant_id,seller_id,seller_name,product_name,variant_label,quantity,unit_price_minor,currency,line_subtotal_minor
+            FROM checkout_quote_lines WHERE quote_id=$1 ORDER BY seller_id,offer_id
+            """, connection, transaction);
+        command.Parameters.AddWithValue(quoteId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var lines = new List<QuoteLine>();
+        while (await reader.ReadAsync(cancellationToken))
+            lines.Add(new QuoteLine(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetString(3),
+                reader.GetString(4), reader.GetString(5), reader.GetInt32(6), reader.GetInt64(7), reader.GetString(8), reader.GetInt64(9)));
+        return lines;
+    }
+
+    private static async Task<LockedOrder?> LockOrderAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid orderId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("SELECT id,status,cart_id FROM checkout_orders WHERE id=$1 FOR UPDATE", connection, transaction);
+        command.Parameters.AddWithValue(orderId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new LockedOrder(reader.GetGuid(0), reader.GetString(1), reader.GetGuid(2))
+            : null;
+    }
+
+    private static async Task MarkCommandCompleteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid orderId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("UPDATE reservation_commands SET completed_at=clock_timestamp(),lease_until=NULL WHERE order_id=$1", connection, transaction);
+        command.Parameters.AddWithValue(orderId);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static DateTimeOffset ReadInstant(NpgsqlDataReader reader, int ordinal)
+    {
+        var value = reader.GetDateTime(ordinal);
+        return new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc));
+    }
+
+    private static string StableFailureCode(string? value) => value is "quote_changed" or "offer_inactive" or "insufficient_stock"
+        ? value
+        : "reservation_rejected";
+
+    private sealed record LockedCart(Guid Id, string CustomerId, long Version, Guid? LockedOrderId, bool IsActive);
+    private readonly record struct OrderKey(Guid OrderId, string Fingerprint);
+    private readonly record struct QuoteHeader(Guid Id, Guid CartId, long CartVersion, long SubtotalMinor, bool Expired);
+    private readonly record struct LockedOrder(Guid Id, string Status, Guid CartId);
+
+    private sealed class SellerOrderBuilder(Guid id, string sellerId, string sellerName, string status, long subtotal)
+    {
+        public Guid Id { get; } = id;
+        public string SellerId { get; } = sellerId;
+        public string SellerName { get; } = sellerName;
+        public string Status { get; } = status;
+        public long Subtotal { get; } = subtotal;
+        public List<OrderLineView> Lines { get; } = [];
+    }
+}
