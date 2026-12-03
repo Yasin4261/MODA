@@ -273,7 +273,50 @@ try {
   assert.equal(expiredOrder.status, 'expired')
   assert.ok(Date.parse(expiredOrder.reservationExpiresAt) <= Date.now())
 
-  console.log('Verified multi-seller cart, quote revalidation, order idempotency, customer scope and reservation expiry:', slug)
+  const availableDenizOffer = fixtureOffers(await readProduct(seller)).deniz
+  const stockUpdate = await seller.request.put('/api/v1/seller/offers/' + availableDenizOffer.id, {
+    headers,
+    data: {
+      terms: { priceMinor: availableDenizOffer.priceMinor, stock: 1 },
+      version: availableDenizOffer.version,
+    },
+  })
+  assert.equal(stockUpdate.status(), 204, 'the fixture can set one final unit for checkout contention')
+
+  for (const page of [customer, otherCustomer]) {
+    await page.goto('/products/' + slug)
+    await page.getByRole('button', { name: 'M', exact: true }).click()
+    await addOfferFromPage(page, 'Atelier Deniz', availableDenizOffer.id)
+    await page.goto('/cart')
+  }
+
+  const competingQuotes = await Promise.all([requestQuote(customer), requestQuote(otherCustomer)])
+  assert.ok(competingQuotes.every(quote => quote.sellerGroups.length === 1))
+  assert.ok(competingQuotes.every(quote => quote.sellerGroups[0].lines[0].quantity === 1))
+
+  const competingSubmissions = await Promise.all([submitQuote(customer), submitQuote(otherCustomer)])
+  const competitors = [
+    { page: customer, orderId: competingSubmissions[0].orderId },
+    { page: otherCustomer, orderId: competingSubmissions[1].orderId },
+  ]
+  const outcomes = await Promise.all(competitors.map(async competitor => ({
+    ...competitor,
+    order: await waitForOrderStatus(competitor.page, competitor.orderId, ['awaiting_payment', 'reservation_failed']),
+  })))
+  const winners = outcomes.filter(({ order }) => order.status === 'awaiting_payment')
+  const rejectedOrders = outcomes.filter(({ order }) => order.status === 'reservation_failed')
+  assert.equal(winners.length, 1, 'exactly one customer reserves the final unit')
+  assert.equal(rejectedOrders.length, 1, 'the competing checkout is rejected without overselling')
+  assert.equal(rejectedOrders[0].order.failureCode, 'insufficient_stock')
+
+  const winnerCart = await getCart(winners[0].page)
+  const rejectedCart = await getCart(rejectedOrders[0].page)
+  assert.equal(winnerCart.lines.length, 0, 'a successful reservation removes its cart line')
+  assert.equal(rejectedCart.lines.length, 1, 'a stock rejection preserves the customer cart')
+  const finalDenizOffer = fixtureOffers(await readProduct(seller)).deniz
+  assert.equal(finalDenizOffer.stock, 0, 'the final unit is reserved exactly once')
+
+  console.log('Verified multi-seller checkout, idempotency, reservation expiry and competing customers:', slug)
 } finally {
   await browser.close()
 }
