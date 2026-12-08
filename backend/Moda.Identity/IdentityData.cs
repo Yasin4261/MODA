@@ -55,6 +55,87 @@ public sealed class SessionTicket
     public DateTimeOffset ExpiresAt { get; set; }
     public DateTimeOffset? RevokedAt { get; set; }
     public string? RevocationReason { get; set; }
+    public int? MfaFactorVersion { get; set; }
+}
+
+public sealed class MfaFactor
+{
+    public string UserId { get; set; } = "";
+    public string ProtectedSecret { get; set; } = "";
+    public DateTimeOffset EnabledAt { get; set; }
+    public long? LastUsedStep { get; set; }
+    public int Version { get; set; } = 1;
+}
+
+public sealed class MfaRecoveryCode
+{
+    public Guid Id { get; set; }
+    public string UserId { get; set; } = "";
+    public string CodeHash { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset? ConsumedAt { get; set; }
+}
+
+public sealed class MfaChallenge
+{
+    public Guid Id { get; set; }
+    public string TokenHash { get; set; } = "";
+    public string UserId { get; set; } = "";
+    public string Purpose { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset ExpiresAt { get; set; }
+    public int Attempts { get; set; }
+    public DateTimeOffset? ConsumedAt { get; set; }
+    public string? PendingSecretProtected { get; set; }
+    public int? FactorVersion { get; set; }
+}
+
+public sealed class MfaAuditEvent
+{
+    public Guid Id { get; set; }
+    public string ActorUserId { get; set; } = "";
+    public string TargetUserId { get; set; } = "";
+    public string Action { get; set; } = "";
+    public string? Reason { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+public sealed class AdminGrant
+{
+    public Guid Id { get; set; }
+    public string UserId { get; set; } = "";
+    public string Capability { get; set; } = "";
+    public string ScopeType { get; set; } = "";
+    public string ScopeId { get; set; } = "";
+    public string? GrantedByUserId { get; set; }
+    public string? Reason { get; set; }
+    public DateTimeOffset GrantedAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
+    public string? RevokedByUserId { get; set; }
+    public string? RevocationReason { get; set; }
+}
+
+public sealed class AdminAuditEvent
+{
+    public Guid Id { get; set; }
+    public string? ActorUserId { get; set; }
+    public string Permission { get; set; } = "";
+    public string Action { get; set; } = "";
+    public string TargetType { get; set; } = "";
+    public string TargetId { get; set; } = "";
+    public string ScopeType { get; set; } = "";
+    public string ScopeId { get; set; } = "";
+    public string? Reason { get; set; }
+    public string Outcome { get; set; } = "";
+    public string CorrelationId { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+public sealed class AdminBootstrapMarker
+{
+    public string PrincipalUserId { get; set; } = "";
+    public string CapabilityVersion { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
 }
 
 public sealed class SellerAuditEvent
@@ -64,6 +145,13 @@ public sealed class SellerAuditEvent
     public string ActorUserId { get; set; } = "";
     public string Action { get; set; } = "";
     public string? Reason { get; set; }
+    public string? Permission { get; set; }
+    public string? TargetType { get; set; }
+    public string? TargetId { get; set; }
+    public string? ScopeType { get; set; }
+    public string? ScopeId { get; set; }
+    public string? Outcome { get; set; }
+    public string? CorrelationId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 }
 
@@ -94,6 +182,13 @@ public sealed class ModaIdentityDbContext(DbContextOptions<ModaIdentityDbContext
     public DbSet<SellerMembership> SellerMemberships => Set<SellerMembership>();
     public DbSet<SessionTicket> SessionTickets => Set<SessionTicket>();
     public DbSet<SellerAuditEvent> SellerAuditEvents => Set<SellerAuditEvent>();
+    public DbSet<MfaFactor> MfaFactors => Set<MfaFactor>();
+    public DbSet<MfaRecoveryCode> MfaRecoveryCodes => Set<MfaRecoveryCode>();
+    public DbSet<MfaChallenge> MfaChallenges => Set<MfaChallenge>();
+    public DbSet<MfaAuditEvent> MfaAuditEvents => Set<MfaAuditEvent>();
+    public DbSet<AdminGrant> AdminGrants => Set<AdminGrant>();
+    public DbSet<AdminAuditEvent> AdminAuditEvents => Set<AdminAuditEvent>();
+    public DbSet<AdminBootstrapMarker> AdminBootstrapMarkers => Set<AdminBootstrapMarker>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -155,6 +250,7 @@ public sealed class ModaIdentityDbContext(DbContextOptions<ModaIdentityDbContext
             entity.Property(x => x.UserId).HasMaxLength(450).IsRequired();
             entity.Property(x => x.SellerId).HasMaxLength(64);
             entity.Property(x => x.RevocationReason).HasMaxLength(160);
+            entity.Property(x => x.MfaFactorVersion);
             entity.HasIndex(x => x.UserId);
             entity.HasIndex(x => new { x.SellerId, x.RevokedAt });
             entity.HasIndex(x => x.ExpiresAt);
@@ -170,9 +266,114 @@ public sealed class ModaIdentityDbContext(DbContextOptions<ModaIdentityDbContext
             entity.Property(x => x.ActorUserId).HasMaxLength(450).IsRequired();
             entity.Property(x => x.Action).HasMaxLength(32).IsRequired();
             entity.Property(x => x.Reason).HasMaxLength(500);
+            entity.Property(x => x.Permission).HasMaxLength(96);
+            entity.Property(x => x.TargetType).HasMaxLength(32);
+            entity.Property(x => x.TargetId).HasMaxLength(450);
+            entity.Property(x => x.ScopeType).HasMaxLength(16);
+            entity.Property(x => x.ScopeId).HasMaxLength(450);
+            entity.Property(x => x.Outcome).HasMaxLength(16);
+            entity.Property(x => x.CorrelationId).HasMaxLength(128);
             entity.HasIndex(x => new { x.SellerId, x.CreatedAt });
+            entity.HasIndex(x => new { x.Permission, x.CreatedAt });
+            entity.HasIndex(x => new { x.Outcome, x.CreatedAt });
+            entity.HasIndex(x => x.CorrelationId);
             entity.HasOne<Seller>().WithMany().HasForeignKey(x => x.SellerId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.ActorUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<MfaFactor>(entity =>
+        {
+            entity.ToTable("mfa_factors");
+            entity.HasKey(x => x.UserId);
+            entity.Property(x => x.UserId).HasMaxLength(450);
+            entity.Property(x => x.ProtectedSecret).IsRequired();
+            entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<MfaRecoveryCode>(entity =>
+        {
+            entity.ToTable("mfa_recovery_codes");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.UserId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.CodeHash).HasMaxLength(64).IsRequired();
+            entity.HasIndex(x => new { x.UserId, x.CodeHash }).IsUnique();
+            entity.HasIndex(x => new { x.UserId, x.ConsumedAt });
+            entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<MfaChallenge>(entity =>
+        {
+            entity.ToTable("mfa_challenges");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.UserId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.Purpose).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.PendingSecretProtected);
+            entity.HasIndex(x => x.TokenHash).IsUnique();
+            entity.HasIndex(x => new { x.UserId, x.ExpiresAt });
+            entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<MfaAuditEvent>(entity =>
+        {
+            entity.ToTable("mfa_audit_events");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.ActorUserId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.TargetUserId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.Action).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Reason).HasMaxLength(500);
+            entity.HasIndex(x => new { x.TargetUserId, x.CreatedAt });
+            entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.ActorUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.TargetUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<AdminGrant>(entity =>
+        {
+            entity.ToTable("admin_grants");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.UserId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.Capability).HasMaxLength(96).IsRequired();
+            entity.Property(x => x.ScopeType).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.ScopeId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.GrantedByUserId).HasMaxLength(450);
+            entity.Property(x => x.Reason).HasMaxLength(500);
+            entity.Property(x => x.RevokedByUserId).HasMaxLength(450);
+            entity.Property(x => x.RevocationReason).HasMaxLength(500);
+            entity.HasIndex(x => new { x.UserId, x.RevokedAt });
+            entity.HasIndex(x => new { x.Capability, x.ScopeType, x.ScopeId, x.RevokedAt });
+            entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.GrantedByUserId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.RevokedByUserId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        builder.Entity<AdminAuditEvent>(entity =>
+        {
+            entity.ToTable("admin_audit_events");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.ActorUserId).HasMaxLength(450);
+            entity.Property(x => x.Permission).HasMaxLength(96).IsRequired();
+            entity.Property(x => x.Action).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.TargetType).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.TargetId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.ScopeType).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.ScopeId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.Reason).HasMaxLength(500);
+            entity.Property(x => x.Outcome).HasMaxLength(24).IsRequired();
+            entity.Property(x => x.CorrelationId).HasMaxLength(128).IsRequired();
+            entity.HasIndex(x => new { x.CreatedAt, x.Id });
+            entity.HasIndex(x => new { x.ActorUserId, x.CreatedAt });
+            entity.HasIndex(x => new { x.TargetType, x.TargetId, x.CreatedAt });
+            entity.HasIndex(x => new { x.Outcome, x.CreatedAt });
+            entity.HasIndex(x => x.CorrelationId);
+        });
+
+        builder.Entity<AdminBootstrapMarker>(entity =>
+        {
+            entity.ToTable("admin_bootstrap_markers");
+            entity.HasKey(x => x.PrincipalUserId);
+            entity.Property(x => x.PrincipalUserId).HasMaxLength(450);
+            entity.Property(x => x.CapabilityVersion).HasMaxLength(32).IsRequired();
+            entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.PrincipalUserId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

@@ -17,6 +17,7 @@ sealed class CheckoutGateway(HttpClient client)
         using var request = ServiceRelay.CreateRequest(context);
         request.Headers.Add("X-Moda-Request", "1");
         request.Headers.Add("X-Moda-Customer-Id", customerId);
+        RequestCorrelation.AddHeader(request, context);
         if (context.Request.Headers.TryGetValue("Idempotency-Key", out var key))
             request.Headers.TryAddWithoutValidation("Idempotency-Key", key.ToArray());
         await ServiceRelay.Send(client, request, context);

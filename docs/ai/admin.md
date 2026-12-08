@@ -12,7 +12,7 @@ The Admin workspace supports product publishing, boutique approval, marketplace 
 | Payments and settlements | Review discrepancies, refund attempts, seller ledger entries, and payout status. Record reasons and link cases to payment and order IDs. | `GET /admin/payment-exceptions`, `GET /admin/payouts`, `GET /admin/sellers/{id}/ledger` |
 | Reviews and support | Moderate reported comments and ratings. Triage, assign and respond to support conversations. Restrict access to case participants and assigned staff. | `GET /admin/review-reports`, `POST /admin/reviews/{id}/moderation-decisions`, `GET /admin/support/conversations` |
 | Promotions and rewards | Schedule campaigns, set budget and eligibility, preview discount combinations, monitor redemptions, and review rewards adjustments. | `GET/POST /admin/campaigns`, `GET /admin/campaigns/{id}/redemptions`, `POST /admin/rewards/adjustments` |
-| Access and audit | Manage scoped Admin grants and search audit events by actor, action, target, and date. Require an explicit grant for data exports. | `PUT /admin/accounts/{id}/grants`, `GET /admin/audit-events` |
+| Access and audit | Manage scoped Admin grants and search audit events by actor, action, target, outcome, correlation ID, and date. Supported outcomes are `succeeded`, `denied`, `conflict`, `not-found`, and `invalid-reference`. Require an explicit grant for data exports. | `PUT /admin/accounts/{id}/grants`, `GET /admin/audit-events` |
 
 ## Reporting and forecasting
 

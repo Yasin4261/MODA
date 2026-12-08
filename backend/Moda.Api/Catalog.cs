@@ -7,31 +7,45 @@ record Product(Guid Id, string Slug, string Name, string Category, List<Variant>
 record ProductTextInput(string? Name, string? Category);
 record ProductText(string Name, string Category);
 record PublishProduct(string? Slug, string? Name, string? Category, string[]? Sizes,
-    Dictionary<string, ProductTextInput?>? Translations, ProductImageInput[]? Images);
-record UpdateProductTranslations(Dictionary<string, ProductTextInput?>? Translations);
+    Dictionary<string, ProductTextInput?>? Translations, ProductImageInput[]? Images, string? Reason);
+record UpdateProductTranslations(Dictionary<string, ProductTextInput?>? Translations, string? Reason);
+record AdminActionReason(string? Reason);
 record DraftVariantInput(Guid? Id, string? Label, bool Active);
 record DraftVariant(Guid Id, string Label, bool Active);
 record ProductDraftInput(string? Slug, Dictionary<string, ProductTextInput?>? Translations,
-    DraftVariantInput[]? Variants, ProductImageInput[]? Images);
+    DraftVariantInput[]? Variants, ProductImageInput[]? Images, string? Reason);
 record ProductDraftContent(string Slug, Dictionary<string, ProductText> Translations,
     DraftVariant[] Variants, ProductImage[] Images);
 record AdminProduct(Guid Id, string Status, ProductDraftContent? Published, ProductDraftContent? Draft);
 record DraftPreview(bool Exists, Product? Product);
 enum ProductDraftSaveResult { ProductMissing, InvalidReference, Saved }
 enum ProductDraftPublishResult { ProductMissing, DraftMissing, Published }
+record AdminAuditContext(string ActorUserId, string Permission, string Action, string TargetType,
+    string? TargetId, string ScopeType, string? ScopeId, string? Reason, string Outcome, string CorrelationId);
+record AdminAuditCursor(DateTimeOffset OccurredAt, Guid EventId, string? FilterHash = null);
+record AdminAuditQuery(string? ActorUserId = null, string? Action = null, string? TargetType = null,
+    string? TargetId = null, string? Outcome = null, string? CorrelationId = null,
+    DateTimeOffset? From = null, DateTimeOffset? Until = null, int Limit = 50,
+    AdminAuditCursor? Before = null, Guid[]? AllowedProductIds = null);
+record AdminAuditEvent(Guid EventId, DateTimeOffset OccurredAt, string ActorUserId, string Permission,
+    string Action, string TargetType, string? TargetId, string ScopeType, string? ScopeId,
+    string? Reason, string Outcome, string CorrelationId);
+record AdminAuditPage(List<AdminAuditEvent> Items, AdminAuditCursor? NextCursor);
 interface ICatalog
 {
     Task<List<Product>> Browse(string search, string language);
     Task<Product?> BySlug(string slug, string language);
     Task<bool> HasVariant(Guid id);
-    Task<Guid> Publish(PublishProduct product);
-    Task<List<AdminProduct>> AdminProducts();
-    Task<bool> UpdateTranslations(Guid id, Dictionary<string, ProductTextInput?> translations);
-    Task<Guid> CreateDraft(ProductDraftInput draft);
-    Task<ProductDraftSaveResult> SaveDraft(Guid id, ProductDraftInput draft);
-    Task<DraftPreview> PreviewDraft(Guid id, string language);
-    Task<ProductDraftPublishResult> PublishDraft(Guid id);
-    Task<bool> Archive(Guid id);
+    Task<Guid> Publish(PublishProduct product, AdminAuditContext audit);
+    Task<List<AdminProduct>> AdminProducts(AdminAuditContext audit, Guid[]? allowedProductIds = null);
+    Task<bool> UpdateTranslations(Guid id, Dictionary<string, ProductTextInput?> translations, AdminAuditContext audit);
+    Task<Guid> CreateDraft(ProductDraftInput draft, AdminAuditContext audit);
+    Task<ProductDraftSaveResult> SaveDraft(Guid id, ProductDraftInput draft, AdminAuditContext audit);
+    Task<DraftPreview> PreviewDraft(Guid id, string language, AdminAuditContext audit);
+    Task<ProductDraftPublishResult> PublishDraft(Guid id, AdminAuditContext audit);
+    Task<bool> Archive(Guid id, AdminAuditContext audit);
+    Task<AdminAuditPage> QueryAdminAudit(AdminAuditQuery query, AdminAuditContext audit);
+    Task RecordAdminAudit(AdminAuditContext audit);
 }
 
 sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
@@ -80,7 +94,7 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
         return await command.ExecuteScalarAsync() is true;
     }
 
-    public async Task<Guid> Publish(PublishProduct product)
+    public async Task<Guid> Publish(PublishProduct product, AdminAuditContext audit)
     {
         await using var connection = await db.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
@@ -109,11 +123,12 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
         sizes.Parameters.AddWithValue(product.Sizes!.Select(s => s.Trim()).ToArray());
         await sizes.ExecuteNonQueryAsync();
         await InsertImages(connection, transaction, id, (product.Images ?? []).Select(NormalizeImage).ToArray());
+        await AppendAdminAudit(connection, transaction, audit with { TargetType = "product", TargetId = id.ToString("D") });
         await transaction.CommitAsync();
         return id;
     }
 
-    public async Task<bool> UpdateTranslations(Guid id, Dictionary<string, ProductTextInput?> translations)
+    public async Task<bool> UpdateTranslations(Guid id, Dictionary<string, ProductTextInput?> translations, AdminAuditContext audit)
     {
         await using var connection = await db.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
@@ -133,6 +148,7 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
             command.Parameters.AddWithValue(text.Category!.Trim());
             await command.ExecuteNonQueryAsync();
         }
+        await AppendAdminAudit(connection, transaction, audit with { TargetType = "product", TargetId = id.ToString("D") });
         await transaction.CommitAsync();
         return true;
     }

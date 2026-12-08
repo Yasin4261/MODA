@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { chromium } from 'playwright'
+import { signInPage } from './mfa.mjs'
 
 const baseURL = 'http://storefront'
 const slug = process.env.MODA_TEST_SLUG
@@ -8,7 +9,7 @@ assert.ok(slug && /^[a-z0-9-]+$/.test(slug), 'Set MODA_TEST_SLUG to the product 
 const runId = slug + '-' + Date.now().toString(36) + '-' + randomUUID().slice(0, 8)
 const headers = { 'X-Moda-Request': '1' }
 const password = 'Local-checkout-password-1!'
-const browser = await chromium.launch()
+const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 
 async function newEnglishPage() {
   const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
@@ -18,11 +19,7 @@ async function newEnglishPage() {
 }
 
 async function signIn(page, account, secret) {
-  await page.goto('/sign-in')
-  await page.getByLabel('Account', { exact: true }).fill(account)
-  await page.getByLabel('Password', { exact: true }).fill(secret)
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor()
+  await signInPage(page, account, secret)
 }
 
 async function followMailpitLink(page, email, path) {

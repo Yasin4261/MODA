@@ -190,6 +190,15 @@ fieldset button { min-width: 44px; }
 .application-list > li { border-top: 1px solid #ddd; padding-top: 1rem; }
 .application-list .choices { display: flex; flex-wrap: wrap; gap: .5rem; }
 .workspace textarea { width: 100%; min-height: 5rem; font: inherit; padding: .65rem; resize: vertical; }
+.admin-access { display: grid; gap: 1rem; min-width: 0; }
+.admin-access > .workspace { width: 100%; max-width: 100%; min-width: 0; }
+.admin-audit-feed { overflow: hidden; }
+.admin-audit-table-wrap { width: 100%; max-width: 100%; }
+.admin-audit-table { width: 100%; min-width: 64rem; border-collapse: collapse; font-size: .82rem; }
+.admin-audit-table th, .admin-audit-table td { padding: .65rem .75rem; border-bottom: 1px solid #e5e3df; text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+.admin-audit-table th { font-weight: 600; background: #f7f6f3; }
+.admin-audit-table td:last-child { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .offer-cart-action { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .cart-workspace { display: grid; gap: 1rem; overflow-wrap: anywhere; }
 .cart-workspace > button { justify-self: start; }

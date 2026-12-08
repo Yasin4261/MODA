@@ -22,6 +22,22 @@ export type Session = {
   name: string | null
   sellerId?: string | null
   sellerStatus?: 'Pending' | 'Approved' | 'Rejected' | 'Suspended' | null
+  adminGrants?: Array<{ capability: string; scopeType: string; scopeId: string }>
+}
+
+export function hasAdminCapability(session: Session, capability: string) {
+  return session.adminGrants?.some(grant => grant.capability === capability) ?? false
+}
+
+export function hasAdminGrant(session: Session, capability: string, scopeType: string, scopeId: string) {
+  return session.adminGrants?.some(grant => grant.capability === capability &&
+    (grant.scopeType === 'global' && grant.scopeId === '*' ||
+      grant.scopeType === scopeType && grant.scopeId === scopeId)) ?? false
+}
+
+export function hasGlobalAdminGrant(session: Session, capability: string) {
+  return session.adminGrants?.some(grant => grant.capability === capability &&
+    grant.scopeType === 'global' && grant.scopeId === '*') ?? false
 }
 export const visitor: Session = { id: null, role: null, name: null }
 export const money = new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' })

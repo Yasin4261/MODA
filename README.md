@@ -30,7 +30,7 @@ Choose **Create a customer account** or **Apply as a boutique** on the sign-in p
 
 Suspending a boutique hides its offers from browsing, revokes its current sessions, and prevents sign-in and offer writes while suspended. Reactivation restores access through a new sign-in. Password reset revokes existing account sessions. Follow the recovery email link to choose a new password.
 
-For staging, set `MODA_IDENTITY_ENVIRONMENT=Staging`, `MODA_SESSION_SECURE_COOKIE=true`, `MODA_PUBLIC_BASE_URL` to the storefront HTTPS origin, and configure `MODA_EMAIL_FROM_ADDRESS`, `MODA_SMTP_HOST`, `MODA_SMTP_PORT`, `MODA_SMTP_USE_SSL`, and any SMTP credentials. Supply separate values for `POSTGRES_PASSWORD`, `INVENTORY_PASSWORD`, `IDENTITY_PASSWORD`, `CHECKOUT_PASSWORD`, `INVENTORY_KEY`, `IDENTITY_KEY`, and `CHECKOUT_KEY` through deployment secrets. Bring up `storefront` and its dependencies, with the staging SMTP service configured. Use the local Mailpit service for development. Production seller and admin MFA remains a launch requirement in the [security plan](docs/ai/security.md).
+Seller and Admin accounts must enroll an authenticator before receiving a privileged session. The first password login starts enrollment; later logins require a time-based code or one of the single-use recovery codes. Keep the Identity data-protection key volume persistent so stored authenticator secrets remain readable after redeploys. For staging, set `MODA_IDENTITY_ENVIRONMENT=Staging`, `MODA_SESSION_SECURE_COOKIE=true`, `MODA_PUBLIC_BASE_URL` to the storefront HTTPS origin, and configure `MODA_EMAIL_FROM_ADDRESS`, `MODA_SMTP_HOST`, `MODA_SMTP_PORT`, `MODA_SMTP_USE_SSL`, and any SMTP credentials. Supply separate values for `POSTGRES_PASSWORD`, `INVENTORY_PASSWORD`, `IDENTITY_PASSWORD`, `CHECKOUT_PASSWORD`, `INVENTORY_KEY`, `IDENTITY_KEY`, and `CHECKOUT_KEY` through deployment secrets. Bring up `storefront` and its dependencies, with the staging SMTP service configured. Use the local Mailpit service for development.
 
 Provision the first staging admin with `MODA_BOOTSTRAP_ADMIN_EMAIL` and `MODA_BOOTSTRAP_ADMIN_PASSWORD`. Identity creates the admin on startup if that email is unused. Remove the bootstrap password from the deployment environment after confirming access. Existing administrator passwords are managed through account recovery.
 
@@ -42,7 +42,7 @@ Catalog stores product image metadata. Admins can save same-origin `/catalog/...
 
 For API clients, `GET /api/v1/products?q=keten&lang=en` searches all catalog text and returns English display fields where present. Admin clients can `POST /api/v1/admin/products` with `translations: { tr: { name, category }, en: { name, category } }` and update entries with `PUT /api/v1/admin/products/{id}` using the same `translations` object. The previous `name` and `category` fields remain accepted by the publish endpoint as a legacy fallback.
 
-The staged Admin API accepts `POST /api/v1/admin/products/drafts`, `PUT /api/v1/admin/products/{id}/draft`, and `GET /api/v1/admin/products/{id}/preview?lang=en`. Publish and archive with `POST /api/v1/admin/products/{id}/publish` and `/archive`. Draft variants carry IDs from published variants; deactivating a variant keeps its ID attached to existing boutique offers.
+Admin catalog writes require a `reason` of up to 500 characters. The Catalog audit store records it with the actor, permission, action, target, outcome, and trusted correlation ID. The staged Admin API accepts `POST /api/v1/admin/products/drafts`, `PUT /api/v1/admin/products/{id}/draft`, and `GET /api/v1/admin/products/{id}/preview?lang=en`. Publish and archive with `POST /api/v1/admin/products/{id}/publish` and `/archive`, passing `{ "reason": "..." }` to each write endpoint. Draft variants carry IDs from published variants; deactivating a variant keeps its ID attached to existing boutique offers.
 
 ### Cart and reservations
 
@@ -56,19 +56,23 @@ Run against an isolated Compose project with fresh volumes. These checks create 
 export COMPOSE_PROJECT_NAME=moda-verify STOREFRONT_PORT=15173 CATALOG_PORT=15080 MODA_MAIL_PORT=18025
 export MODA_RESERVATION_TTL_SECONDS=8 MODA_AUTH_RATE_LIMIT=100
 export MODA_TEST_SLUG="catalog-check-$(date +%s)"
+export MODA_DEVELOPMENT_MFA_SECRET=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
+export MODA_TEST_MFA_SECRET="$MODA_DEVELOPMENT_MFA_SECRET"
 docker compose up --build -d --wait
 docker compose build catalog-test
 docker compose run --rm catalog-test
 docker compose restart inventory api
 docker compose run --rm catalog-test verify-restart
 docker compose run --rm --entrypoint node catalog-test identity.mjs
+docker compose run --rm --entrypoint node catalog-test admin-audit-failures.mjs
 docker compose run --rm --entrypoint node catalog-test management.mjs
+docker compose run --rm --entrypoint node catalog-test catalog-admin.mjs
 docker compose run --rm --entrypoint node catalog-test inventory.mjs
 docker compose run --rm --entrypoint node catalog-test checkout.mjs
 docker compose down --volumes
 ```
 
-The checks cover bilingual publishing, Admin drafts and photo previews, responsive browse and detail, offer updates, account recovery, boutique approval, and customer checkout. They verify restart persistence, checkout idempotency, stock contention, and expiry. See the [end-to-end plan](docs/ai/README.md) for subsequent releases.
+The checks cover bilingual publishing, Admin drafts and photo previews, scoped access, durable audits for authorized conflicts and invalid references, responsive browse and detail, offer updates, account recovery, boutique approval, and customer checkout. They verify restart persistence, checkout idempotency, stock contention, and expiry. See the [end-to-end plan](docs/ai/README.md) for subsequent releases.
 
 ## PostgreSQL database plan
 

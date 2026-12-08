@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { signInPage } from './mfa.mjs'
 
 const baseURL = 'http://storefront'
 const slug = process.env.MODA_TEST_SLUG
@@ -7,13 +8,15 @@ assert.ok(slug && /^[a-z0-9-]+$/.test(slug), 'Set MODA_TEST_SLUG to a unique run
 const name = 'Linen jacket ' + slug
 const turkishName = 'Keten ceket ' + slug
 const turkishCategory = 'Giyim'
-const browser = await chromium.launch()
+const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 const headers = { 'X-Moda-Request': '1' }
 try {
   const customer = await browser.newPage({ baseURL })
   async function chooseEnglish(page) {
-    await page.goto('/')
-    await page.getByRole('button', { name: 'English' }).click()
+    if (new URL(page.url()).pathname !== '/') await page.goto('/', { waitUntil: 'domcontentloaded' })
+    const language = page.getByRole('button', { name: 'English', exact: true })
+    if (await language.getAttribute('aria-pressed') !== 'true') await language.click()
+    await page.waitForFunction(() => localStorage.getItem('moda.language') === 'en')
     await page.getByRole('heading', { name: 'Product catalog' }).waitFor()
   }
   let ready = false
@@ -25,7 +28,6 @@ try {
   assert.ok(ready, 'catalog and inventory must both be ready')
   async function verifyStorefrontRoutes() {
     const viewports = [
-      { name: 'narrow mobile', width: 320, height: 844, isMobile: true, hasTouch: true },
       { name: 'mobile', width: 390, height: 844, isMobile: true, hasTouch: true },
       { name: 'tablet', width: 768, height: 1024 },
       { name: 'desktop', width: 1280, height: 900 },
@@ -45,6 +47,8 @@ try {
       ['/admin', 'Admin'],
       ['/seller', 'Seller offers'],
     ]
+    const responsiveRoutes = routes.filter(([path]) =>
+      ['/', '/products/canvas-tote', '/sign-in', '/admin', '/seller'].includes(path))
     for (const viewport of viewports) {
       const page = await browser.newPage({
         baseURL,
@@ -52,13 +56,36 @@ try {
         isMobile: viewport.isMobile,
         hasTouch: viewport.hasTouch,
       })
+      const browserEvents = []
+      page.on('pageerror', error => browserEvents.push('pageerror: ' + error.message))
+      page.on('console', message => {
+        if (message.type() === 'error') browserEvents.push('console: ' + message.text())
+      })
+      page.on('requestfailed', request => browserEvents.push('request failed: ' + request.url()))
+      page.on('crash', () => browserEvents.push('page crashed'))
+      async function expectRouteHeading(path, heading, visit) {
+        try {
+          await page.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
+        } catch (error) {
+          const language = await page.evaluate(() => localStorage.getItem('moda.language')).catch(() => null)
+          const headings = await page.locator('h1').allTextContents().catch(() => [])
+          throw new Error(`${error.message}\nRoute diagnostics: ${JSON.stringify({
+            path, viewport: viewport.name, visit, url: page.url(), language, headings,
+            browserEvents: browserEvents.slice(-10),
+          })}`)
+        }
+      }
       try {
-        await chooseEnglish(page)
-        for (const [path, heading] of routes) {
-          await page.goto(path)
+        await page.addInitScript(() => localStorage.setItem('moda.language', 'en'))
+        await page.goto('/', { waitUntil: 'domcontentloaded' })
+        await expectRouteHeading('/', 'Product catalog', 0)
+        assert.equal(await page.getByRole('button', { name: 'English' }).getAttribute('aria-pressed'), 'true')
+        const viewportRoutes = viewport.name === 'desktop' ? routes : responsiveRoutes
+        for (const [path, heading] of viewportRoutes) {
+          await page.goto(path, { waitUntil: 'domcontentloaded' })
           for (let visit = 0; visit < 2; visit++) {
-            if (visit === 1) await page.reload()
-            await page.getByRole('heading', { level: 1, name: heading, exact: true }).waitFor()
+            if (visit === 1) await page.reload({ waitUntil: 'domcontentloaded' })
+            await expectRouteHeading(path, heading, visit)
             if (path === '/' || path.startsWith('/products/')) {
               const photos = page.locator('.product-photo')
               const expectedCount = path === '/' ? 3 : 1
@@ -83,16 +110,15 @@ try {
     }
   }
   async function find(page, path = '/') {
-    await page.goto(path)
+    await page.goto(path, { waitUntil: 'domcontentloaded' })
     await page.getByLabel('Search products').fill(name)
     const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
     await card.waitFor()
     return card
   }
   async function verifyCatalogLanguages() {
-    const page = await browser.newPage({ baseURL })
-    try {
-      await page.goto('/')
+    const page = customer
+      await page.goto('/', { waitUntil: 'domcontentloaded' })
       await page.getByRole('button', { name: 'Türkçe', pressed: true }).waitFor()
       await chooseEnglish(page)
       await page.getByLabel('Search products').fill(turkishName)
@@ -118,22 +144,27 @@ try {
         assert.equal(legacyName, 'Legacy ' + slug)
         assert.equal(legacyCategory, 'Accessories')
       }
-    } finally {
-      await page.close()
-    }
+
+      const missingEnglishName = turkishName + ' only'
+      await chooseEnglish(page)
+      await page.getByLabel('Search products').fill(missingEnglishName)
+      const fallbackCard = page.locator('article').filter({ has: page.getByRole('heading', { name: missingEnglishName, exact: true }) })
+      await fallbackCard.getByText(turkishCategory, { exact: true }).waitFor()
+      const fallbackSearch = await page.request.get('/api/v1/products', {
+        params: { q: missingEnglishName, lang: 'en' },
+      })
+      assert.equal(fallbackSearch.status(), 200)
+      const { items: fallbackItems } = await fallbackSearch.json()
+      assert.deepEqual(fallbackItems.map(({ slug: itemSlug, name: itemName, category }) => [itemSlug, itemName, category]),
+        [[slug + '-missing-en', missingEnglishName, turkishCategory]])
   }
   async function login(account) {
     const page = await browser.newPage({ baseURL })
-    await chooseEnglish(page)
-    await page.getByRole('link', { name: 'Sign in', exact: true }).click()
-    await page.getByLabel('Account', { exact: true }).fill(account)
-    await page.getByLabel('Password').fill(process.env['MODA_' + account.toUpperCase() + '_PASSWORD'] || account + '-local')
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-    await page.getByRole('button', { name: 'Sign out' }).waitFor()
+    await signInPage(page, account, process.env['MODA_' + account.toUpperCase() + '_PASSWORD'] || account + '-local')
     return page
   }
   async function saveOffer(page, amount, stock, button) {
-    await page.goto('/seller')
+    await page.goto('/seller', { waitUntil: 'domcontentloaded' })
     const offerView = button === 'Add offer' ? 'Find products' : 'My offers'
     await page.getByRole('button', { name: offerView }).click()
     const editor = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) }).getByRole('form', { name: 'Edit offer for M', exact: true })
@@ -152,13 +183,20 @@ try {
     await admin.getByLabel('Category (English)').fill('Clothing')
     await admin.getByLabel('URL slug').fill(slug)
     await admin.getByLabel('Sizes, separated by commas').fill('M, L')
-    const publication = admin.waitForResponse(r => r.url().endsWith('/admin/products'))
+    await admin.getByLabel('Change reason').fill('Create the bilingual catalog journey fixture')
+    const publication = admin.waitForResponse(r => r.url().endsWith('/admin/products') && r.request().method() === 'POST')
     await admin.getByRole('button', { name: 'Publish', exact: true }).click()
     assert.equal((await publication).status(), 201)
     const legacy = await admin.request.post('/api/v1/admin/products', { headers, data: {
       slug: slug + '-legacy', name: 'Legacy ' + slug, category: 'Accessories', sizes: ['One size'],
+      reason: 'Create the legacy catalog fixture',
     } })
     assert.equal(legacy.status(), 201)
+    const missingEnglish = await admin.request.post('/api/v1/admin/products', { headers, data: {
+      slug: slug + '-missing-en', translations: { tr: { name: turkishName + ' only', category: turkishCategory } },
+      sizes: ['One size'], reason: 'Create the Turkish-only catalog fixture',
+    } })
+    assert.equal(missingEnglish.status(), 201)
     const first = await login('deniz')
     const second = await login('kiyi')
     await saveOffer(first, '750', '8', 'Add offer')

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { request } from './catalog'
+import { hasAdminGrant, request, type Session } from './catalog'
 import { useText } from './language'
 
 export const accountPages = {
@@ -88,14 +88,21 @@ type Application = {
   status: 'Pending' | 'Approved' | 'Rejected' | 'Suspended'
 }
 
-export function BoutiqueApplications() {
+export function BoutiqueApplications({ session }: { session: Session }) {
   const t = useText()
   const [applications, setApplications] = useState<Application[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [revision, setRevision] = useState(0)
   const [message, setMessage] = useState('')
+  const canRead = hasAdminGrant(session, 'identity.sellers.read', 'global', '*') ||
+    session.adminGrants?.some(grant => grant.capability === 'identity.sellers.read' && grant.scopeType === 'seller') === true
   useEffect(() => {
+    if (!canRead) {
+      setApplications([])
+      setLoading(false)
+      return
+    }
     let current = true
     setLoading(true)
     request('admin/seller-applications', 'GET')
@@ -104,15 +111,15 @@ export function BoutiqueApplications() {
       .catch(() => { if (current) setMessage('Boutique applications could not be loaded.') })
       .finally(() => { if (current) setLoading(false) })
     return () => { current = false }
-  }, [revision])
+  }, [revision, canRead])
 
   async function decide(event: FormEvent<HTMLFormElement>, application: Application) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget, (event.nativeEvent as SubmitEvent).submitter)
     const decision = fields.get('decision')
     const reason = String(fields.get('reason') ?? '').trim()
-    if ((decision === 'reject' || decision === 'suspension') && !reason) {
-      setMessage('Enter a reason before rejecting an application or suspending a boutique.')
+    if (!reason) {
+      setMessage('Enter a reason before changing boutique access.')
       return
     }
     setBusy(true)
@@ -141,14 +148,16 @@ export function BoutiqueApplications() {
       {application.city && <p>{application.city}</p>}
       {application.description && <p>{application.description}</p>}
       {application.contactPhone && <p>{application.contactPhone}</p>}
-      {application.status !== 'Rejected' && <form onSubmit={event => void decide(event, application)}>
-        <label>{t('Decision reason')}<input name="reason" maxLength={500} /></label>
-        {application.status === 'Pending' && <div className="choices">
+      {(application.status === 'Pending' && hasAdminGrant(session, 'identity.sellers.decide', 'seller', application.sellerId) ||
+        (application.status === 'Approved' || application.status === 'Suspended') && hasAdminGrant(session, 'identity.sellers.status', 'seller', application.sellerId)) &&
+        <form onSubmit={event => void decide(event, application)}>
+        <label>{t('Decision reason')}<input name="reason" maxLength={500} required /></label>
+        {application.status === 'Pending' && hasAdminGrant(session, 'identity.sellers.decide', 'seller', application.sellerId) && <div className="choices">
           <button disabled={busy || loading} name="decision" value="approve">{t('Approve')}</button>
           <button disabled={busy || loading} name="decision" value="reject">{t('Reject')}</button>
         </div>}
-        {application.status === 'Approved' && <button disabled={busy || loading} name="decision" value="suspension">{t('Suspend boutique')}</button>}
-        {application.status === 'Suspended' && <button disabled={busy || loading} name="decision" value="reactivation">{t('Reactivate boutique')}</button>}
+        {application.status === 'Approved' && hasAdminGrant(session, 'identity.sellers.status', 'seller', application.sellerId) && <button disabled={busy || loading} name="decision" value="suspension">{t('Suspend boutique')}</button>}
+        {application.status === 'Suspended' && hasAdminGrant(session, 'identity.sellers.status', 'seller', application.sellerId) && <button disabled={busy || loading} name="decision" value="reactivation">{t('Reactivate boutique')}</button>}
       </form>}
     </li>)}</ul>
   </section>

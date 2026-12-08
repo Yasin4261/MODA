@@ -3,8 +3,9 @@ import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Account, OfferEditor, Publish } from './Management'
 import { AccountLinks, AccountPage, BoutiqueApplications, accountPages, type AccountPath } from './ManagedAccounts'
+import { AdminAccess } from './AdminAccess'
 import { AddToCart, CartPage, OrderPage } from './Checkout'
-import { money, visitor, type Product, type ProductImage, type Session } from './catalog'
+import { hasAdminCapability, hasGlobalAdminGrant, money, visitor, type Product, type ProductImage, type Session } from './catalog'
 import './styles.css'
 
 function ProductPhoto({ images, name }: { images: ProductImage[]; name: string }) {
@@ -117,12 +118,17 @@ function Storefront({ language, select }: { language: Language; select: (value: 
         <Account session={session} change={updateSession} expanded />
         {!session.id && <AccountLinks />}
       </> : admin ? (
-        session.role === 'Admin' ? <><Publish refresh={refresh} language={language} /><BoutiqueApplications /></> : <a href="/sign-in">{t('Sign in as an admin')}</a>
+        session.role === 'Admin' ? <>
+          {(hasAdminCapability(session, 'catalog.products.read') || hasGlobalAdminGrant(session, 'catalog.products.create')) &&
+            <Publish refresh={refresh} language={language} session={session} />}
+          {hasAdminCapability(session, 'identity.sellers.read') && <BoutiqueApplications session={session} />}
+          <AdminAccess session={session} />
+        </> : <a href="/sign-in">{t('Sign in as an admin')}</a>
       ) : seller && session.role !== 'Seller' ? <a href="/sign-in">{t('Sign in as a seller')}</a> : <>
       {seller && <div className="choices">{['My offers', 'Find products'].map((label, i) => <button key={label} aria-pressed={mine === (i === 0)} onClick={() => setMine(i === 0)}>{t(label)}</button>)}</div>}
       {status === 'loading' && <p role="status">{t('Loading products…')}</p>}
       {status === 'error' && <div role="alert">{t('Catalog unavailable.')} <button onClick={refresh}>{t('Try again')}</button></div>}
-      {status === 'ready' && (visibleProducts.length === 0 ? <p>{t('No matching products.')}</p> : <div className={seller ? "inventory" : "catalog"}>
+      {status === 'ready' && (visibleProducts.length === 0 ? <p>{t(productSlug ? 'Product not found.' : 'No matching products.')}</p> : <div className={seller ? "inventory" : "catalog"}>
         {visibleProducts.map(product => <article key={product.id} className="product">
           {!productSlug && !seller ? <a className="card-link" aria-label={product.name} href={'/products/' + product.slug}>
             <ProductPhoto images={product.images} name={product.name} />

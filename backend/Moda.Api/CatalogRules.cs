@@ -32,6 +32,9 @@ static class CatalogRules
         product.Translations is { Count: > 0 and <= 2 } &&
         product.Translations.All(pair => (pair.Key is "tr" or "en") && IsValidText(pair.Value));
 
+    public static bool IsValidReason(string? reason) =>
+        reason is { Length: > 0 and <= 500 } && !string.IsNullOrWhiteSpace(reason) && reason == reason.Trim();
+
     public static bool TryNormalizeLanguage(string? language, out string normalized)
     {
         normalized = string.IsNullOrWhiteSpace(language) ? "tr" : language.Trim().ToLowerInvariant();

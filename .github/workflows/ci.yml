@@ -17,6 +17,8 @@ jobs:
       MODA_RESERVATION_TTL_SECONDS: '8'
       MODA_AUTH_RATE_LIMIT: '100'
       MODA_TEST_SLUG: ci-boutique-jacket
+      MODA_DEVELOPMENT_MFA_SECRET: JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
+      MODA_TEST_MFA_SECRET: JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
     steps:
       - uses: actions/checkout@v6
         with:
@@ -46,7 +48,9 @@ jobs:
       - name: Verify managed accounts and Admin catalog editing
         run: |
           docker compose run --rm --entrypoint node catalog-test identity.mjs
+          docker compose run --rm --entrypoint node catalog-test admin-audit-failures.mjs
           docker compose run --rm --entrypoint node catalog-test management.mjs
+          docker compose run --rm --entrypoint node catalog-test catalog-admin.mjs
       - name: Verify Inventory reservations and customer checkout
         run: |
           docker compose run --rm --entrypoint node catalog-test inventory.mjs

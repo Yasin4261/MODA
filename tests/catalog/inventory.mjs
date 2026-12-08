@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { request } from 'playwright'
+import { signInApi } from './mfa.mjs'
 
 const slug = process.env.MODA_TEST_SLUG
 assert.ok(slug, 'Set MODA_TEST_SLUG to the catalog journey fixture')
@@ -24,9 +25,7 @@ const offer = await readOffer()
 assert.ok(offer.stock > 0)
 assert.equal(offer.onHand, undefined)
 const seller = await request.newContext({ baseURL: storefront, extraHTTPHeaders: { 'X-Moda-Request': '1' } })
-assert.equal((await seller.post('/api/v1/session', {
-  data: { account: 'deniz', password: process.env.MODA_DENIZ_PASSWORD || 'deniz-local' },
-})).status(), 200)
+assert.equal((await signInApi(seller, 'deniz', process.env.MODA_DENIZ_PASSWORD || 'deniz-local')).status(), 200)
 const commands = Array.from({ length: 2 }, () => ({
   orderId: randomUUID(),
   lines: [{ orderItemId: randomUUID(), offerId: offer.id, quantity: offer.stock, expectedUnitPriceMinor: offer.priceMinor, currency: 'TRY' }],

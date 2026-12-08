@@ -45,6 +45,14 @@ Email__Smtp__Password=
 
 For staging, set `Email__Provider=Smtp`, an HTTPS `Email__PublicBaseUrl`, and credentials for the selected SMTP relay. Keep SMTP credentials, the PostgreSQL password, `ServiceKey`, and `BootstrapAdmin__Password` in the staging secret store. Do not enable `Console` delivery outside Development.
 
+## Seller and Admin MFA
+
+Seller and Admin password logins require TOTP MFA. The first login returns `428` with a short-lived `moda.mfa` challenge cookie; request `POST /api/v1/auth/mfa/enrollment` to get the secret and `otpauth` URI, then confirm with `PUT` to the same route and a six-digit code. Identity creates the privileged session only after confirmation and returns ten single-use recovery codes once. Later password logins return `202` and require `POST /api/v1/auth/mfa/challenge` with a TOTP or unused recovery code.
+
+The authenticated `POST /api/v1/auth/mfa/change` route accepts the current TOTP or a recovery code, then starts a new enrollment. Confirming the replacement factor invalidates every existing session and pending MFA challenge, increments the factor version, replaces recovery codes, and signs in the current browser with the new factor. Password reset revokes sessions and pending MFA challenges. Logout revokes the current session and any challenge cookie present in that browser. If an account loses both its authenticator and every recovery code, use the audited support-recovery process tracked in [issue #10](https://github.com/Yasin4261/MODA/issues/10); do not reset MFA through the password-reset link.
+
+Persist the Identity Data Protection key ring across deploys and replicas using `DataProtection__KeyPath` and a shared `DataProtection__ApplicationName`; the Compose stack mounts a persistent key volume. The bootstrap Admin must complete MFA enrollment on the first staging sign-in before Admin endpoints become available. Remove the bootstrap password after enrollment and access confirmation. `Mfa__DevelopmentSecret` is an optional Development-only fixture setting for the seeded demo accounts; it must never be configured in staging or production. The Compose integration tests use a known development-only seed through `MODA_DEVELOPMENT_MFA_SECRET` and `MODA_TEST_MFA_SECRET`.
+
 Provision the first staging administrator through environment configuration:
 
 ```text
@@ -66,7 +74,11 @@ The service is internal to the public Catalog edge. The Catalog proxy must prese
 | --- | --- | --- |
 | `POST /api/v1/auth/customers/register` | `{ "email", "password", "displayName" }` | `201 { id, email, verificationRequired: true }` |
 | `POST /api/v1/auth/sellers/register` | `{ "email", "password", "displayName", "boutiqueName", "slug", "description?", "contactPhone?", "city?" }` | `201 { applicationId, sellerId, status: "Pending", verificationRequired: true }` |
-| `POST /api/v1/auth/login` | `{ "email", "password" }` | `200 { id, subjectId, name, role, sellerId, sellerStatus }` plus `moda.session` cookie |
+| `POST /api/v1/auth/login` | `{ "email", "password" }` | Customers return `200` plus `moda.session`; Seller/Admin return `428` before enrollment or `202` for an MFA challenge |
+| `POST /api/v1/auth/mfa/enrollment` | Challenge cookie | `200` with enrollment secret and `otpauth` URI |
+| `PUT /api/v1/auth/mfa/enrollment` | `{ "code" }` plus challenge cookie | `200 { session, recoveryCodes }`; enables or replaces MFA |
+| `POST /api/v1/auth/mfa/challenge` | `{ "code" }` or `{ "recoveryCode" }` plus challenge cookie | `200` session and `moda.session`; consumes the proof once |
+| `POST /api/v1/auth/mfa/change` | `{ "code" }` or `{ "recoveryCode" }` plus authenticated session | `200 { enrollmentRequired: true }`; starts factor replacement |
 | `POST /api/v1/auth/logout` | — | `204`, revokes the current session |
 | `GET /api/v1/auth/session` | — | Current session or the anonymous visitor shape |
 | `GET/POST/DELETE /api/v1/session` | Compatibility session API; development POST takes `{ "account", "password" }` | Preserves the current storefront contract |
@@ -77,9 +89,9 @@ The service is internal to the public Catalog edge. The Catalog proxy must prese
 | `GET /api/v1/sellers` | — | `{ items: [{ id, slug, name, description, city }] }`, approved boutiques only |
 | `GET /api/v1/sellers/{slug}` | — | Public boutique or `404` if unapproved/suspended/missing |
 | `GET /api/v1/admin/seller-applications` | Optional `?status=Pending\|Approved\|Rejected\|Suspended` | Admin-only `{ items: [...] }`; `status` is the seller lifecycle status and `applicationStatus` preserves the application decision; without a filter includes every row |
-| `POST /api/v1/admin/seller-applications/{id}/decisions` | `{ "decision": "approve" }` or `{ "decision": "reject", "reason": "..." }` | Admin-only `204`; `409` if no longer pending |
+| `POST /api/v1/admin/seller-applications/{id}/decisions` | `{ "decision": "approve"|"reject", "reason": "..." }` | Admin-only `204`; `409` if no longer pending |
 | `POST /api/v1/admin/sellers/{sellerId}/suspension` | `{ "reason": "..." }` | Admin-only `204`; `409` if seller is not approved |
-| `POST /api/v1/admin/sellers/{sellerId}/reactivation` | `{ "reason?": "..." }` | Admin-only `204`; `409` if seller is not suspended |
+| `POST /api/v1/admin/sellers/{sellerId}/reactivation` | `{ "reason": "..." }` | Admin-only `204`; `409` if seller is not suspended |
 
 Invalid fields/tokens return `400`, duplicate email/slug returns `409`, invalid credentials and unconfirmed email return `401`, wrong role returns `403`, and throttled auth calls return `429`. Password recovery and email resend have the same `202` response whether or not the account exists.
 
@@ -100,8 +112,8 @@ The batch seller route accepts at most 500 IDs. Call it once for the distinct se
 
 ## Seller lifecycle and session revocation
 
-Registration creates a pending seller, a pending owner membership, and an application. A verified applicant can log in, but receives `SellerApplicant`, never `Seller`, until an Admin approves the application. Approval activates the membership and grants Seller. Rejection requires an audit reason. Duplicate decisions return `409`.
+Registration creates a pending seller, a pending owner membership, and an application. A verified applicant can log in, but receives `SellerApplicant`, never `Seller`, until an Admin approves the application. Approval activates the membership and grants Seller. Approval, rejection, suspension, and reactivation require an audit reason. Duplicate decisions return `409`.
 
-Suspension hides the boutique from public lists and the internal active-seller filter, blocks new seller sessions, and revokes every existing session for that boutique. Existing cookies fail the next Identity validation. Re-activation restores the boutique and membership; staff must sign in again to receive a new session. Logout and password reset also revoke session tickets. Each decision and status change writes an audit event with actor, target, action, reason, and time.
+Suspension hides the boutique from public lists and the internal active-seller filter, blocks new seller sessions, and revokes every existing session for that boutique. Existing cookies fail the next Identity validation. Re-activation restores the boutique and membership; staff must sign in again to receive a new session. Logout and password reset also revoke session tickets. Each decision and status change writes an audit event with actor, permission, action, target, reason, outcome, correlation ID, and time.
 
-Cross-service smoke tests for registration, email verification, recovery, role boundaries, boutique visibility, suspension, and session revocation live in `tests/catalog/identity.mjs` and are run through the repository Docker workflow.
+Cross-service smoke tests for registration, email verification, recovery, MFA enrollment and replay prevention, role boundaries, boutique visibility, suspension, and session revocation live in `tests/catalog/identity.mjs` and are run through the repository Docker workflow.
