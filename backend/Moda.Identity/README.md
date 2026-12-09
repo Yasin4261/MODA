@@ -64,6 +64,8 @@ BootstrapAdmin__UserName=admin@example.com
 
 When no account with that email exists, startup creates an email-confirmed `Admin` account. Later startups do not reset its password. Remove or rotate the bootstrap secret after provisioning. No public registration route can grant Admin.
 
+To provision initial global Admin grants for additional accounts, configure `AdminGrants__BootstrapEmails` with a comma-, semicolon-, or newline-separated list of email addresses. In Compose, use `MODA_BOOTSTRAP_ADMIN_GRANT_EMAILS`. Every listed address must already belong to an `Admin` account; startup fails if an account is missing or has another role. Provisioning runs once per account and records its grants and audit events, so adding an email to this list later does not expand an account that has already been bootstrapped.
+
 Persist cookie encryption keys across container recreation. Set `DataProtection__KeyPath=/app/keys` and mount a private persistent volume at that path. Keep `DataProtection__ApplicationName=MODA.Identity` consistent across replicas. Set `Session__SecureCookie=true` in staging/production; local HTTP development defaults it to false. Configure `Session__CookieName=moda.session` and `Session__LifetimeMinutes=120` consistently with the edge.
 
 ## Public edge routes

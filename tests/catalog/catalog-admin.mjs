@@ -31,6 +31,21 @@ try {
   const createCorrelationId = create.headers()['x-correlation-id']
   assert.ok(createCorrelationId)
 
+  const productList = await api.get('/api/v1/admin/products')
+  assert.equal(productList.status(), 200)
+  assert.ok((await productList.json()).items.some(item => item.id === id), 'an authorized Admin can read the product list')
+  const productListCorrelationId = productList.headers()['x-correlation-id']
+  assert.ok(productListCorrelationId)
+  const productListAuditResponse = await api.get('/api/v1/admin/catalog/audit-events', { params: {
+    actorUserId: session.id, action: 'product-list-read', correlationId: productListCorrelationId,
+  } })
+  assert.equal(productListAuditResponse.status(), 200)
+  const productListAudit = (await productListAuditResponse.json()).items[0]
+  assert.equal(productListAudit.permission, 'catalog.products.read')
+  assert.equal(productListAudit.targetType, 'product-list')
+  assert.equal(productListAudit.outcome, 'succeeded')
+  assert.equal(productListAudit.correlationId, productListCorrelationId)
+
   const duplicateReason = 'Record the duplicate slug conflict'
   const duplicate = await api.post('/api/v1/admin/products/drafts', { headers, data: { ...draft, reason: duplicateReason } })
   assert.equal(duplicate.status(), 409, 'a duplicate product slug is rejected')
@@ -99,6 +114,17 @@ try {
   const preview = await api.get('/api/v1/admin/products/' + id + '/preview', { params: { lang: 'en' } })
   assert.equal(preview.status(), 200)
   assert.equal((await preview.json()).name, 'Updated reasoned catalog product ' + slug)
+  const previewCorrelationId = preview.headers()['x-correlation-id']
+  assert.ok(previewCorrelationId)
+  const previewAuditResponse = await api.get('/api/v1/admin/catalog/audit-events', { params: {
+    actorUserId: session.id, action: 'draft-preview', targetId: id, correlationId: previewCorrelationId,
+  } })
+  assert.equal(previewAuditResponse.status(), 200)
+  const previewAudit = (await previewAuditResponse.json()).items[0]
+  assert.equal(previewAudit.permission, 'catalog.products.read')
+  assert.equal(previewAudit.targetId, id)
+  assert.equal(previewAudit.outcome, 'succeeded')
+  assert.equal(previewAudit.correlationId, previewCorrelationId)
 
   const publishReason = 'Publish the reviewed draft fixture'
   const publish = await api.post('/api/v1/admin/products/' + id + '/publish', {

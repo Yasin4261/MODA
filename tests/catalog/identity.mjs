@@ -130,6 +130,30 @@ try {
   assert.equal(adminSession.role, 'Admin')
   await admin.getByRole('heading', { name: 'Admin grants', exact: true }).waitFor()
   await admin.getByRole('heading', { name: 'Audit history', exact: true }).waitFor()
+  const auditActorFilter = 'no-events-' + accountRun
+  const delayAuditResponse = async route => {
+    await new Promise(resolve => setTimeout(resolve, 500))
+    await route.continue()
+  }
+  await admin.route('**/api/v1/admin/audit-events*', delayAuditResponse)
+  await admin.route('**/api/v1/admin/catalog/audit-events*', delayAuditResponse)
+  await admin.getByLabel('Actor user ID', { exact: true }).fill(auditActorFilter)
+  await admin.getByRole('button', { name: 'Search audit events', exact: true }).click()
+  await admin.getByText('Loading audit events…', { exact: true }).first().waitFor()
+  const emptyAuditMessages = admin.getByText('No audit events matched these filters.', { exact: true })
+  await emptyAuditMessages.nth(1).waitFor()
+  assert.equal(await emptyAuditMessages.count(), 2,
+    'the all-services audit workspace shows an empty state for both services')
+  await admin.unroute('**/api/v1/admin/audit-events*')
+  await admin.unroute('**/api/v1/admin/catalog/audit-events*')
+  const auditServiceSelect = admin.locator('section[aria-labelledby="admin-audit-heading"] select').first()
+  await admin.route('**/api/v1/admin/catalog/audit-events*', route => route.fulfill({
+    status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'test outage' }),
+  }))
+  await auditServiceSelect.selectOption('catalog')
+  await admin.getByRole('alert').filter({ hasText: 'Could not load audit events.' }).waitFor()
+  await admin.unroute('**/api/v1/admin/catalog/audit-events*')
+  await auditServiceSelect.selectOption('all')
   for (const viewport of [{ width: 390, height: 844 }, { width: 768, height: 1024 }, { width: 1280, height: 900 }]) {
     await admin.setViewportSize(viewport)
     assert.ok(await admin.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
@@ -166,6 +190,24 @@ try {
     operatorSession = await (await operator.request.get('/api/v1/auth/session')).json()
   }
   assert.deepEqual(operatorSession.adminGrants, [], 'the limited Admin fixture starts without grants')
+  const grantRoute = '**/api/v1/admin/accounts/' + operatorSession.id + '/grants'
+  await admin.getByLabel('Target Admin user ID', { exact: true }).fill(operatorSession.id)
+  await admin.route(grantRoute, async route => {
+    await new Promise(resolve => setTimeout(resolve, 500))
+    await route.continue()
+  })
+  const emptyGrantMessage = admin.getByText('No active grants loaded.', { exact: true })
+  await admin.getByRole('button', { name: 'Load grants', exact: true }).click()
+  await admin.getByText('Loading grants…', { exact: true }).waitFor()
+  await emptyGrantMessage.waitFor({ state: 'hidden' })
+  await emptyGrantMessage.waitFor({ state: 'visible' })
+  await admin.unroute(grantRoute)
+  await admin.route(grantRoute, route => route.fulfill({
+    status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'test outage' }),
+  }))
+  await admin.getByRole('button', { name: 'Load grants', exact: true }).click()
+  await admin.getByRole('alert').filter({ hasText: 'The service is unavailable. Please try again.' }).waitFor()
+  await admin.unroute(grantRoute)
   assert.equal((await operator.request.get('/api/v1/admin/seller-applications')).status(), 403)
   assert.equal((await operator.request.get('/api/v1/admin/products')).status(), 403)
   assert.equal((await operator.request.post('/api/v1/admin/products', { headers, data: {} })).status(), 403)
