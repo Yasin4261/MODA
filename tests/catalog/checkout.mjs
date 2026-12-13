@@ -155,10 +155,45 @@ try {
   const otherCustomer = await createCustomer('buyer-b')
   const product = await readProduct(customer)
   const { deniz, kiyi } = fixtureOffers(product)
+  const largeVariant = product.variants.find(variant => variant.label === 'L')
+  const largeDenizOffer = largeVariant?.offers.find(offer => offer.sellerId === 'deniz')
+  assert.ok(largeDenizOffer, 'journey.mjs must create one L offer for the sold-out storefront check')
+
+  const seller = await newEnglishPage()
+  await signIn(seller, 'deniz', process.env.MODA_DENIZ_PASSWORD || 'deniz-local')
+  const sellerLargeOffer = (await readProduct(seller)).variants.find(variant => variant.label === 'L')?.offers.find(offer => offer.id === largeDenizOffer.id)
+  assert.ok(sellerLargeOffer, 'the owning seller can read the L offer')
+  const resetLargeStock = sellerLargeOffer.onHand ?? sellerLargeOffer.stock
+  assert.ok(resetLargeStock > 0, 'the L offer starts with sellable stock')
+  const largeOutOfStock = await seller.request.put('/api/v1/seller/offers/' + sellerLargeOffer.id, {
+    headers,
+    data: { terms: { priceMinor: sellerLargeOffer.priceMinor, stock: 0 }, version: sellerLargeOffer.version },
+  })
+  assert.equal(largeOutOfStock.status(), 204, 'the owning seller can mark its L offer sold out')
+  try {
+    await customer.goto('/products/' + slug)
+    const largeRadio = customer.getByRole('radio', { name: 'L', exact: true })
+    await largeRadio.focus()
+    await customer.keyboard.press('Space')
+    assert.equal(await largeRadio.isChecked(), true, 'the authenticated customer can select a size by keyboard')
+    const largeRegion = customer.getByRole('region', { name: 'L', exact: true })
+    await largeRegion.getByRole('status').filter({ hasText: 'This size is sold out across boutiques.' }).waitFor()
+    const disabledAddButton = largeRegion.getByRole('button', { name: 'Add to cart', exact: true })
+    assert.equal(await disabledAddButton.count(), 1)
+    assert.equal(await disabledAddButton.isDisabled(), true, 'a signed-in customer cannot add an out-of-stock offer')
+  } finally {
+    const currentLargeOffer = (await readProduct(seller)).variants.find(variant => variant.label === 'L')?.offers.find(offer => offer.id === sellerLargeOffer.id)
+    assert.ok(currentLargeOffer)
+    const restore = await seller.request.put('/api/v1/seller/offers/' + currentLargeOffer.id, {
+      headers,
+      data: { terms: { priceMinor: currentLargeOffer.priceMinor, stock: resetLargeStock }, version: currentLargeOffer.version },
+    })
+    assert.equal(restore.status(), 204, 'restore the L offer stock after the sold-out check')
+  }
 
   await customer.goto('/products/' + slug)
-  await customer.getByRole('button', { name: 'English', exact: true }).click()
-  await customer.getByRole('button', { name: 'M', exact: true }).click()
+  const mediumRadio = customer.getByRole('radio', { name: 'M', exact: true })
+  assert.equal(await mediumRadio.isChecked(), true, 'the first size is selected by default')
   await customer.getByRole('heading', { name: 'M', exact: true }).waitFor()
   const afterFirstAdd = await addOfferFromPage(customer, 'Atelier Deniz', deniz.id)
   const afterSecondAdd = await addOfferFromPage(customer, 'Kıyı Studio', kiyi.id)
@@ -211,8 +246,6 @@ try {
   assert.equal(staleQuote.merchandiseSubtotalMinor,
     staleQuote.sellerGroups.reduce((sum, group) => sum + group.merchandiseSubtotalMinor, 0))
 
-  const seller = await newEnglishPage()
-  await signIn(seller, 'deniz', process.env.MODA_DENIZ_PASSWORD || 'deniz-local')
   const sellerOffer = fixtureOffers(await readProduct(seller)).deniz
   const changedPrice = sellerOffer.priceMinor + 137
   const sellerUpdate = await seller.request.put('/api/v1/seller/offers/' + sellerOffer.id, {
@@ -282,7 +315,7 @@ try {
 
   for (const page of [customer, otherCustomer]) {
     await page.goto('/products/' + slug)
-    await page.getByRole('button', { name: 'M', exact: true }).click()
+    assert.equal(await page.getByRole('radio', { name: 'M', exact: true }).isChecked(), true)
     await addOfferFromPage(page, 'Atelier Deniz', availableDenizOffer.id)
     await page.goto('/cart')
   }

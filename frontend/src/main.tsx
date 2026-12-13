@@ -5,8 +5,10 @@ import { Account, OfferEditor, Publish } from './Management'
 import { AccountLinks, AccountPage, BoutiqueApplications, accountPages, type AccountPath } from './ManagedAccounts'
 import { AdminAccess } from './AdminAccess'
 import { AddToCart, CartPage, OrderPage } from './Checkout'
+import { ProductGallery } from './ProductGallery'
 import { hasAdminCapability, hasGlobalAdminGrant, money, visitor, type Product, type ProductImage, type Session } from './catalog'
 import './styles.css'
+import './product-detail.css'
 
 function ProductPhoto({ images, name }: { images: ProductImage[]; name: string }) {
   const t = useText()
@@ -129,27 +131,63 @@ function Storefront({ language, select }: { language: Language; select: (value: 
       {status === 'loading' && <p role="status">{t('Loading products…')}</p>}
       {status === 'error' && <div role="alert">{t('Catalog unavailable.')} <button onClick={refresh}>{t('Try again')}</button></div>}
       {status === 'ready' && (visibleProducts.length === 0 ? <p>{t(productSlug ? 'Product not found.' : 'No matching products.')}</p> : <div className={seller ? "inventory" : "catalog"}>
-        {visibleProducts.map(product => <article key={product.id} className="product">
+        {visibleProducts.map(product => {
+          const selectedVariant = productSlug
+            ? product.variants.find(variant => variant.id === size) ?? product.variants[0]
+            : undefined
+          const orderedOffers = selectedVariant
+            ? [...selectedVariant.offers].sort((a, b) => {
+              const availability = Number(b.stock > 0) - Number(a.stock > 0)
+              return availability || a.priceMinor - b.priceMinor || a.seller.localeCompare(b.seller, language)
+            })
+            : []
+          return <article key={product.id} className="product">
           {!productSlug && !seller ? <a className="card-link" aria-label={product.name} href={'/products/' + product.slug}>
             <ProductPhoto images={product.images} name={product.name} />
             <div className="product-details"><p className="category">{product.category}</p><h2>{product.name}</h2><OfferSummary product={product} /></div>
           </a> : <>
-          {productSlug && <ProductPhoto images={product.images} name={product.name} />}
+          {productSlug && <ProductGallery images={product.images} name={product.name} />}
           <div className="product-details">
           <p className="category">{product.category}</p>{seller && <h2>{product.name}</h2>}
-          {productSlug && <><OfferSummary product={product} /><fieldset><legend>{t('Size')}</legend>{product.variants.map(v => <button key={v.id} aria-pressed={(size || product.variants[0]?.id) === v.id} onClick={() => setSize(v.id)}>{v.label}</button>)}</fieldset></>}
-          {product.variants.filter(v => productSlug ? v.id === (size || product.variants[0]?.id) : !mine || v.offers.some(o => o.sellerId === session.id)).map(variant => <section key={variant.id} aria-label={variant.label}>
+          {productSlug && <>
+            <fieldset className="product-size-selector">
+              <legend>{t('Size')}</legend>
+              <div className="product-size-options">
+                {product.variants.map(variant => <label className="product-size-option" key={variant.id}>
+                  <input
+                    type="radio"
+                    name={'product-size-' + product.id}
+                    value={variant.id}
+                    checked={selectedVariant?.id === variant.id}
+                    onChange={() => setSize(variant.id)}
+                  />
+                  <span>{variant.label}</span>
+                </label>)}
+              </div>
+            </fieldset>
+            <h2 className="product-offers-title">{t('Boutique offers')}</h2>
+          </>}
+          {product.variants.filter(v => productSlug ? v.id === selectedVariant?.id : !mine || v.offers.some(o => o.sellerId === session.id)).map(variant => <section key={variant.id} aria-label={variant.label}>
             <h3>{variant.label}</h3>
             {variant.offers.length === 0 && <p>{t('No offers yet.')}</p>}
-            {!seller && <ul>{variant.offers.map(offer => <li key={offer.id}>
-              <span>{offer.seller}</span><strong>{money.format(offer.priceMinor / 100)}</strong>
-              <small>{offer.stock ? offer.stock + ' ' + t('available') : t('Out of stock')}</small>
-              {productSlug && session.role === 'Customer' && <AddToCart offer={offer} language={language} />}
-            </li>)}</ul>}
+            {productSlug && selectedVariant?.id === variant.id && orderedOffers.length > 0 && variant.offers.every(offer => offer.stock === 0) &&
+              <p className="product-sold-out" role="status">{t('This size is sold out across boutiques.')}</p>}
+            {productSlug && selectedVariant?.id === variant.id && variant.offers.length > 0 && <ul className="product-offer-comparison" aria-label={t('Boutique offers')}>
+              {orderedOffers.map(offer => <li className="product-offer" key={offer.id}>
+                <h4 className="product-offer-seller">{offer.seller}</h4>
+                <dl className="product-offer-details">
+                  <div><dt>{t('Price')}</dt><dd><strong>{money.format(offer.priceMinor / 100)}</strong></dd></div>
+                  <div><dt>{t('Stock')}</dt><dd><span className={offer.stock > 0 ? 'offer-stock' : 'offer-stock offer-stock--empty'}>
+                    {offer.stock ? offer.stock + ' ' + t('available') : t('Out of stock')}
+                  </span></dd></div>
+                </dl>
+                {session.role === 'Customer' && <AddToCart offer={offer} language={language} />}
+              </li>)}
+            </ul>}
             {seller && session.role === 'Seller' && session.id && <OfferEditor key={session.id} sellerId={session.id} variant={variant} refresh={refresh} />}
           </section>)}
           </div></>}
-        </article>)}
+        </article>})}
       </div>)}
       </>}
     </main>

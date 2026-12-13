@@ -1,15 +1,24 @@
-# Implementation roadmap
+# MODA launch roadmap
 
-| Increment | Scope | Acceptance |
+## Current baseline
+
+The December 2026 review covers the boutique catalog milestone branch at `aa41eff`. Catalog publishing, bilingual search, Identity approval and MFA, Inventory offer ownership, and Checkout cart, quote and timed stock holds have implementations and Compose journeys. The customer journey currently ends at a reservation. A successful hold is not evidence of collection, shipment or settlement. Check the merged revision before planning from this baseline.
+
+## Assessment
+
+- **Marketplace foundation.** The Catalog product and variant remain stable while each boutique owns its offer. In the local Compose catalog, the same Canvas Tote variant returned separate offers of TRY 649.90 and TRY 699.90. This gives shoppers a concrete reason to compare boutiques on one page.
+- **Stock correctness.** The repository has a PostgreSQL-backed reservation flow and browser tests for repeat submission, stock contention and expiry. Its customer-facing order state still describes a hold. There is no Payments or Fulfillment service in the reviewed Compose stack.
+- **Product confidence.** At the reviewed revision, the public product type contains names, categories, variant labels, offers and images. The detail renderer uses only the first image, and the catalog exposes a text search. There is no structured measurement guide, material description, delivery estimate or returns summary in that type. These gaps matter most when a shopper must choose between two similar offers.
+- **Release confidence.** The catalog, identity, admin and reservation journeys provide a regression baseline. A green catalog journey cannot establish that money and inventory reconcile. Add the provider sandbox and a partial-return rehearsal before accepting a live order.
+
+## What to build in order
+
+| Gate | Deliverable and owner | Evidence required |
 | --- | --- | --- |
-| First demonstrable milestone | Admin publishes two sizes, two approved boutiques list one size, and a Customer searches and compares their offers. Use local accounts and compose the read synchronously. | A clean checkout passes the Docker browser journey, an isolated stock edit survives restart, and a second seller cannot change it. |
-| Catalog persistence within the first milestone | Introduce hexagonal Catalog and Offers and Inventory services, their owned PostgreSQL databases and development seed data. Preserve the existing storefront API through the edge. | On a fresh Compose database, the storefront displays a shared variant with two independently priced seller offers from PostgreSQL. |
-| Seller catalog management | Add admin product editing and publishing, plus seller accounts, memberships, and offer management. | An admin can publish a product. A seller can attach and update its own offers. A seller cannot publish product pages or modify another seller’s offers. |
-| Cart and checkout | Create a customer order, split it by seller, and coordinate reservations with the Offers and Inventory service. | A cart with two sellers creates two seller orders. Retrying checkout yields the same order, and competing checkouts cannot oversell. |
-| Payment and fulfillment | Process provider events and track shipments, returns, refunds, and seller settlement. | Replayed payment events apply once. A seller can fulfill its own order. The actor authorized by the commercial decision can refund eligible items from that seller order. |
+| Product decision, parallel with checkout design | Storefront and Catalog improve [offer comparison](https://github.com/Yasin4261/MODA/issues/20), [photo browsing](https://github.com/Yasin4261/MODA/issues/21), [product color and measurements](https://github.com/Yasin4261/MODA/issues/27) and [filtered discovery](https://github.com/Yasin4261/MODA/issues/25). | A mobile shopper finds an available size within budget, inspects photos and adds the intended boutique's offer. Preserve cart and seller workflows. |
+| Checkout contract | Use the [payment contract](payment-milestone.md) to agree on [order totals and state transitions](https://github.com/Yasin4261/MODA/issues/22). Product owner supplies the shipping model and payments owner confirms collection and refund authority. | Two boutiques, separate delivery fees, stable order snapshots and an explicit outcome for a late payment. |
+| Paid sandbox order | Payments and Checkout deliver [provider integration](https://github.com/Yasin4261/MODA/issues/23) after the contract and commercial decisions. | Replay a confirmation, restart the worker and reconcile provider totals against one paid order and its consumed stock. |
+| Fulfillment and accounting | Operations, Inventory and Finance deliver [seller shipments, returns and settlement](https://github.com/Yasin4261/MODA/issues/24). | One seller ships while the other remains pending. A partial return updates the customer refund and only the relevant seller balance. |
+| Launch rehearsal | Release owner runs the [two-boutique pilot](https://github.com/Yasin4261/MODA/issues/26) on staging with the support owner. | Compare order, stock, provider and ledger balances after an interrupted purchase and partial refund. Verify restore, alert ownership and customer-visible status before live payments. |
 
-Prepare a feature brief with the [task template](task-template.md) before implementing each increment.
-
-The [API plan](api.md) expands these increments into routes and includes follow-on work for favorites, reviews, live support, campaigns, discounts, and rewards.
-
-See [Admin features](admin.md) for Admin workflows, route proposals, and release priorities.
+Favorites, recommendations and campaigns follow the pilot. Prioritize them using observed abandonment and support reasons. Record setup and business-rule evidence on the relevant PR. See the [UX plan](ui-ux.md), [decision register](decisions.md) and [delivery checks](delivery.md).

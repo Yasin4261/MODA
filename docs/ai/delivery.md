@@ -11,3 +11,9 @@
 Deploy an immutable build through staging into production. Apply versioned migrations as a controlled release step. Run smoke checks after deployment and retain the previous compatible application image. If a migration changes data irreversibly, validate recovery and document the recovery decision before release.
 
 Monitor API failures and latency, checkout conversion, stock reservation expiry, failed webhook delivery, payment reconciliation discrepancies, and worker backlog. Assign owners for incident response and seller and customer support. Set recovery and capacity targets after launch scope and expected volume are confirmed.
+
+## December 2026 pilot review
+
+Host Chrome against an isolated Compose build of the reviewed milestone passed the two-boutique catalog and checkout journeys. The checkout run covered repeat submission, reservation expiry and two customers competing for the final unit. On the local Docker VM, running the browser outside the container and limiting the isolated .NET services to two processors with workstation GC allowed the run to finish after memory pressure interrupted an earlier attempt. These are verification-environment settings.
+
+For the changed product detail, the production frontend build passed. The default Nginx route returned two boutique offers at 320, 768 and 1440 pixels. Separate browser fixtures covered multi-photo navigation, missing images, size selection and sold-out offers. The full checkout pass used the baseline frontend image. Run the updated catalog and checkout journey scripts together on a clean CI stack when integrating the UI changes.

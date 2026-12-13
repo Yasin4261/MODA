@@ -28,9 +28,9 @@ try {
   assert.ok(ready, 'catalog and inventory must both be ready')
   async function verifyStorefrontRoutes() {
     const viewports = [
-      { name: 'mobile', width: 390, height: 844, isMobile: true, hasTouch: true },
+      { name: 'narrow mobile', width: 320, height: 844, isMobile: true, hasTouch: true },
       { name: 'tablet', width: 768, height: 1024 },
-      { name: 'desktop', width: 1280, height: 900 },
+      { name: 'desktop', width: 1440, height: 900 },
     ]
     const routes = [
       ['/', 'Product catalog'],
@@ -130,6 +130,10 @@ try {
       await page.getByRole('link', { name: turkishName, exact: true }).click()
       await page.getByRole('heading', { level: 1, name: turkishName, exact: true }).waitFor()
       await page.getByText(turkishCategory, { exact: true }).waitFor()
+      await page.getByRole('heading', { name: 'Butik teklifleri', exact: true }).waitFor()
+      const turkishOffers = page.getByRole('region', { name: 'M', exact: true })
+      await turkishOffers.getByText('Fiyat', { exact: true }).first().waitFor()
+      await turkishOffers.getByText('Stok', { exact: true }).first().waitFor()
 
       const response = await page.request.get('/api/v1/products', { params: { q: name, lang: 'tr' } })
       assert.equal(response.status(), 200)
@@ -163,11 +167,11 @@ try {
     await signInPage(page, account, process.env['MODA_' + account.toUpperCase() + '_PASSWORD'] || account + '-local')
     return page
   }
-  async function saveOffer(page, amount, stock, button) {
+  async function saveOffer(page, amount, stock, button, variant = 'M') {
     await page.goto('/seller', { waitUntil: 'domcontentloaded' })
     const offerView = button === 'Add offer' ? 'Find products' : 'My offers'
     await page.getByRole('button', { name: offerView }).click()
-    const editor = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) }).getByRole('form', { name: 'Edit offer for M', exact: true })
+    const editor = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) }).getByRole('form', { name: 'Edit offer for ' + variant, exact: true })
     await editor.getByLabel('Price (TRY)').fill(amount)
     await editor.getByLabel('Stock').fill(stock)
     const response = page.waitForResponse(r => r.url().includes('/seller/offers') && r.request().method() !== 'GET')
@@ -201,6 +205,7 @@ try {
     const second = await login('kiyi')
     await saveOffer(first, '750', '8', 'Add offer')
     await saveOffer(second, '795', '4', 'Add offer')
+    await saveOffer(first, '820', '2', 'Add offer', 'L')
     const product = await (await customer.request.get('/api/catalog/products/' + slug)).json()
     const original = product.variants.find(v => v.label === 'M').offers.find(o => o.sellerId === 'deniz')
     const update = { terms: { priceMinor: 100, stock: 90 }, version: original.version }
@@ -232,16 +237,48 @@ try {
   await chooseEnglish(customer)
   const card = await find(customer)
   await card.getByRole('link', { name, exact: true }).click()
-  await customer.getByRole('button', { name: 'L', exact: true }).click()
+  const mediumSize = customer.getByRole('radio', { name: 'M', exact: true })
+  await mediumSize.focus()
+  await customer.keyboard.press('ArrowRight')
+  const largeSize = customer.getByRole('radio', { name: 'L', exact: true })
+  assert.equal(await largeSize.isChecked(), true, 'arrow keys select the next size')
   await customer.getByRole('heading', { name: 'L', exact: true }).waitFor()
-  await customer.getByRole('button', { name: 'M', exact: true }).click()
+  const large = customer.getByRole('region', { name: 'L', exact: true })
+  const largeRows = large.getByRole('listitem')
+  assert.equal(await largeRows.count(), 1, 'a size with one boutique offer has one comparison card')
+  await largeRows.getByText('Atelier Deniz', { exact: true }).waitFor()
+  await largeRows.getByText(new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(820), { exact: true }).waitFor()
+  await customer.keyboard.press('ArrowLeft')
+  assert.equal(await mediumSize.isChecked(), true, 'arrow keys return to the prior size')
   const medium = customer.getByRole('region', { name: 'M', exact: true })
   const rows = medium.getByRole('listitem')
   assert.equal(await rows.count(), 2)
+  await rows.nth(0).getByRole('heading', { name: 'Atelier Deniz', exact: true }).waitFor()
   for (const [seller, amount, stock] of [['Atelier Deniz', 750, 3], ['Kıyı Studio', 795, 4]]) {
     const row = rows.filter({ hasText: seller })
     await row.getByText(new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(amount), { exact: true }).waitFor()
     await row.getByText(stock + ' available', { exact: true }).waitFor()
+  }
+  if (process.argv[2] !== 'verify-restart') {
+    const denizSeller = await login('deniz')
+    const kiyiSeller = await login('kiyi')
+    try {
+      await saveOffer(denizSeller, '750', '0', 'Update offer')
+      await saveOffer(kiyiSeller, '795', '0', 'Update offer')
+      await customer.reload({ waitUntil: 'domcontentloaded' })
+      const soldOut = customer.getByRole('region', { name: 'M', exact: true })
+      await soldOut.getByRole('status').filter({ hasText: 'This size is sold out across boutiques.' }).waitFor()
+      assert.equal(await soldOut.getByRole('button', { name: 'Add to cart', exact: true }).count(), 0,
+        'anonymous visitors see availability but cannot add offers to cart')
+      const soldOutStockLabels = soldOut.getByText('Out of stock', { exact: true })
+      assert.equal(await soldOutStockLabels.count(), 2)
+      for (const stock of await soldOutStockLabels.all()) await stock.waitFor()
+    } finally {
+      await saveOffer(denizSeller, '750', '3', 'Update offer')
+      await saveOffer(kiyiSeller, '795', '4', 'Update offer')
+      await denizSeller.close()
+      await kiyiSeller.close()
+    }
   }
   console.log('Verified boutique catalog journey:', slug, process.argv[2] || 'write and compare')
 } finally {

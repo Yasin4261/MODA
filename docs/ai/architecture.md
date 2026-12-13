@@ -24,7 +24,7 @@ Each service owns its PostgreSQL database, migrations and credentials. Local Doc
 
 ## First catalog release
 
-Catalog serves the browser edge in Compose and requests current offers for matching variants in one synchronous Inventory call. Inventory is internal and accepts requests with a service credential. Catalog derives seller identity from a signed session. Inventory enforces ownership and optimistic concurrency in the write statement. An unavailable Inventory response fails the combined read. The database adapter and inventory HTTP adapter implement service ports. Identity and seller approval use local fixtures for this milestone.
+Catalog serves the browser edge in Compose and requests current offers for matching variants in one synchronous Inventory call. Inventory is internal and accepts requests with a service credential. Catalog derives seller identity from a signed session. Inventory enforces ownership and optimistic concurrency in the write statement. An unavailable Inventory response fails the combined read. The database adapter and inventory HTTP adapter implement service ports. The original milestone used local identity fixtures. The current Identity service supports verified accounts, boutique approval and revocable sessions as described below.
 
 ## Managed accounts and checkout
 

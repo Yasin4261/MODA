@@ -6,4 +6,6 @@ MODA has three user roles: Customer, Seller, and Admin. The [security plan](secu
 
 The starter uses ASP.NET Core, React with TypeScript, PostgreSQL, and Docker Compose. The target design is [hexagonal microservices](architecture.md). The first milestone supports Admin publishing, independent boutique offers and customer search with PostgreSQL persistence. The [database plan](../../README.md#postgresql-database-plan) describes the persistence model.
 
-Before implementing checkout, decide how sellers are approved, which payment provider to use, when inventory reservations expire, and what triggers seller settlement. These decisions can remain open while building the catalog.
+Admin approval and timed reservations are implemented on the boutique milestone branch. The next commercial gate is the first paid, fulfilled and reconcilable two-boutique order. Confirm delivery fees, payment provider, refund authority and settlement timing against the [launch roadmap](roadmap.md).
+
+The initial acquisition channel is Instagram and TikTok boutiques. A shopper should be able to open a boutique's shared product link on a phone, recognize the exact item, choose a fitting size and see the selling boutique through delivery and return. Group offers only for a verified identical product and variant. A visually similar dress from another maker needs its own product page. See the [pilot economics and assortment](decisions.md#social-boutique-pilot-proposal-13-december-2026).
