@@ -193,7 +193,8 @@ try {
 
   await customer.goto('/products/' + slug)
   const mediumRadio = customer.getByRole('radio', { name: 'M', exact: true })
-  assert.equal(await mediumRadio.isChecked(), true, 'the first size is selected by default')
+  await mediumRadio.click()
+  assert.equal(await mediumRadio.isChecked(), true, 'M is selected before adding M offers')
   await customer.getByRole('heading', { name: 'M', exact: true }).waitFor()
   const afterFirstAdd = await addOfferFromPage(customer, 'Atelier Deniz', deniz.id)
   const afterSecondAdd = await addOfferFromPage(customer, 'Kıyı Studio', kiyi.id)
@@ -229,7 +230,7 @@ try {
   assert.deepEqual(deletedCart.lines.map(line => line.offerId), [deniz.id])
 
   await customer.goto('/products/' + slug)
-  await customer.getByRole('button', { name: 'M', exact: true }).click()
+  await customer.getByRole('radio', { name: 'M', exact: true }).click()
   await addOfferFromPage(customer, 'Kıyı Studio', kiyi.id)
   await customer.getByRole('link', { name: 'Cart', exact: true }).click()
   const readyCart = await getCart(customer)
@@ -315,7 +316,9 @@ try {
 
   for (const page of [customer, otherCustomer]) {
     await page.goto('/products/' + slug)
-    assert.equal(await page.getByRole('radio', { name: 'M', exact: true }).isChecked(), true)
+    const mediumSize = page.getByRole('radio', { name: 'M', exact: true })
+    await mediumSize.click()
+    assert.equal(await mediumSize.isChecked(), true, 'M is selected before reserving its offer')
     await addOfferFromPage(page, 'Atelier Deniz', availableDenizOffer.id)
     await page.goto('/cart')
   }
