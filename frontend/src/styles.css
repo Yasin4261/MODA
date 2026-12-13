@@ -26,7 +26,7 @@ h1, h2, h3, p { margin: 0; }
 h1 { font-size: clamp(2.65rem, 6.5vw, 7rem); font-weight: 300; line-height: 1; letter-spacing: -.075em; }
 .catalog-heading { padding-bottom: clamp(1.5rem, 4vw, 3.5rem); }
 .catalog { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(1rem, 2vw, 2rem); align-items: start; }
-.product-photo { display: block; width: 100%; aspect-ratio: 4 / 5; object-fit: cover; background: #f2f2f2; filter: grayscale(1); }
+.product-photo { display: block; width: 100%; aspect-ratio: 4 / 5; object-fit: cover; background: #f2f2f2; }
 .product-details { padding: 1.15rem 0 1.75rem; border-bottom: 1px solid #ddd; }
 .category { color: #555; font-size: .7rem; letter-spacing: .12em; text-transform: uppercase; margin-bottom: .45rem; }
 h2 { font-size: clamp(1.3rem, 2.2vw, 2.1rem); font-weight: 400; letter-spacing: -.035em; }

@@ -109,8 +109,10 @@ sealed partial class PostgresCatalog
         await AppendAdminAudit(connection, null, audit with { TargetType = "product", TargetId = id.ToString("D") });
         var selected = content.Translations.GetValueOrDefault(language) ?? content.Translations["tr"];
         return new(true, new Product(id, content.Slug, selected.Name, selected.Category,
-            content.Variants.Where(variant => variant.Active).Select(variant => new Variant(variant.Id, variant.Label)).ToList(),
-            content.Images.OrderBy(image => image.SortOrder).ToList()));
+            content.Variants.Where(variant => variant.Active)
+                .Select(variant => new Variant(variant.Id, variant.Label, variant.Measurements ?? [])).ToList(),
+            content.Images.OrderBy(image => image.SortOrder).ToList(),
+            selected.Color, selected.Material, selected.Description, selected.MeasurementMethod));
     }
 
     public async Task<ProductDraftPublishResult> PublishDraft(Guid id, AdminAuditContext audit)
@@ -146,12 +148,17 @@ sealed partial class PostgresCatalog
         foreach (var (language, text) in content.Translations)
         {
             using var translation = new NpgsqlCommand("""
-                INSERT INTO product_translations(product_id,language,name,category) VALUES($1,$2,$3,$4)
+                INSERT INTO product_translations(product_id,language,name,category,color,material,description,measurement_method)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8)
                 """, connection, transaction);
             translation.Parameters.AddWithValue(id);
             translation.Parameters.AddWithValue(language);
             translation.Parameters.AddWithValue(text.Name);
             translation.Parameters.AddWithValue(text.Category);
+            translation.Parameters.AddWithValue(OptionalTextParameter(text.Color));
+            translation.Parameters.AddWithValue(OptionalTextParameter(text.Material));
+            translation.Parameters.AddWithValue(OptionalTextParameter(text.Description));
+            translation.Parameters.AddWithValue(OptionalTextParameter(text.MeasurementMethod));
             await translation.ExecuteNonQueryAsync();
         }
 
@@ -171,6 +178,7 @@ sealed partial class PostgresCatalog
             saveVariant.Parameters.AddWithValue(variant.Label);
             saveVariant.Parameters.AddWithValue(variant.Active);
             await saveVariant.ExecuteNonQueryAsync();
+            await SaveMeasurements(connection, transaction, variant.Id, variant.Measurements ?? []);
         }
 
         using (var clearImages = new NpgsqlCommand("DELETE FROM product_images WHERE product_id=$1", connection, transaction))
@@ -350,22 +358,35 @@ sealed partial class PostgresCatalog
         Guid id, string slug, string fallbackName, string fallbackCategory)
     {
         var translations = new Dictionary<string, ProductText>(StringComparer.Ordinal);
-        using (var command = new NpgsqlCommand("SELECT language,name,category FROM product_translations WHERE product_id=$1", connection, transaction))
+        using (var command = new NpgsqlCommand("""
+            SELECT language,name,category,color,material,description,measurement_method
+            FROM product_translations WHERE product_id=$1
+            """, connection, transaction))
         {
             command.Parameters.AddWithValue(id);
             await using var rows = await command.ExecuteReaderAsync();
-            while (await rows.ReadAsync()) translations[rows.GetString(0)] = new(rows.GetString(1), rows.GetString(2));
+            while (await rows.ReadAsync()) translations[rows.GetString(0)] = new(
+                rows.GetString(1), rows.GetString(2),
+                rows.IsDBNull(3) ? null : rows.GetString(3),
+                rows.IsDBNull(4) ? null : rows.GetString(4),
+                rows.IsDBNull(5) ? null : rows.GetString(5),
+                rows.IsDBNull(6) ? null : rows.GetString(6));
         }
         var turkish = translations.GetValueOrDefault("tr") ?? new ProductText(fallbackName, fallbackCategory);
         translations["tr"] = turkish;
         translations["en"] = translations.GetValueOrDefault("en") ?? turkish;
 
+        var measurementsByVariant = await ReadMeasurements(connection, transaction, id);
         var variants = new List<DraftVariant>();
         using (var command = new NpgsqlCommand("SELECT id,label,active FROM variants WHERE product_id=$1 ORDER BY label,id", connection, transaction))
         {
             command.Parameters.AddWithValue(id);
             await using var rows = await command.ExecuteReaderAsync();
-            while (await rows.ReadAsync()) variants.Add(new(rows.GetGuid(0), rows.GetString(1), rows.GetBoolean(2)));
+            while (await rows.ReadAsync())
+            {
+                var variantId = rows.GetGuid(0);
+                variants.Add(new(variantId, rows.GetString(1), rows.GetBoolean(2), measurementsByVariant.GetValueOrDefault(variantId, [])));
+            }
         }
         var images = await ReadImages(connection, transaction, id);
         return new(slug, translations, variants.ToArray(), images.ToArray());
@@ -381,6 +402,50 @@ sealed partial class PostgresCatalog
         var images = new List<ProductImage>();
         while (await rows.ReadAsync()) images.Add(new(rows.GetGuid(0), rows.GetString(1), rows.GetString(2), rows.GetInt32(3)));
         return images;
+    }
+
+    private static async Task<Dictionary<Guid, ProductMeasurement[]>> ReadMeasurements(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid productId)
+    {
+        using var command = new NpgsqlCommand("""
+            SELECT m.variant_id,m.measurement_key,m.label_tr,m.label_en,m.value_cm
+            FROM variant_measurements m JOIN variants v ON v.id=m.variant_id
+            WHERE v.product_id=$1 ORDER BY v.label,m.sort_order
+            """, connection, transaction);
+        command.Parameters.AddWithValue(productId);
+        var measurements = new Dictionary<Guid, List<ProductMeasurement>>();
+        await using var rows = await command.ExecuteReaderAsync();
+        while (await rows.ReadAsync())
+        {
+            var variantId = rows.GetGuid(0);
+            if (!measurements.TryGetValue(variantId, out var values)) measurements[variantId] = values = [];
+            values.Add(new(rows.GetString(1), rows.GetString(2), rows.GetString(3), rows.GetDecimal(4), "cm"));
+        }
+        return measurements.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray());
+    }
+
+    private static async Task SaveMeasurements(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid variantId, ProductMeasurement[] measurements)
+    {
+        using (var clear = new NpgsqlCommand("DELETE FROM variant_measurements WHERE variant_id=$1", connection, transaction))
+        {
+            clear.Parameters.AddWithValue(variantId);
+            await clear.ExecuteNonQueryAsync();
+        }
+        foreach (var (measurement, sortOrder) in measurements.Select((measurement, index) => (measurement, index)))
+        {
+            using var save = new NpgsqlCommand("""
+                INSERT INTO variant_measurements(variant_id,measurement_key,label_tr,label_en,value_cm,sort_order)
+                VALUES($1,$2,$3,$4,$5,$6)
+                """, connection, transaction);
+            save.Parameters.AddWithValue(variantId);
+            save.Parameters.AddWithValue(measurement.Key);
+            save.Parameters.AddWithValue(measurement.LabelTr);
+            save.Parameters.AddWithValue(measurement.LabelEn);
+            save.Parameters.AddWithValue(measurement.Value);
+            save.Parameters.AddWithValue(sortOrder);
+            await save.ExecuteNonQueryAsync();
+        }
     }
 
     private static async Task<ProductDraftContent?> ReadDraftContent(NpgsqlConnection connection, NpgsqlTransaction? transaction,
@@ -416,7 +481,12 @@ sealed partial class PostgresCatalog
         {
             var id = variant.Id ?? Guid.NewGuid();
             if (variant.Id is not null && !variants.ContainsKey(id) || !seenVariants.Add(id)) return null;
-            normalizedVariants.Add(new(id, variant.Label!.Trim(), variant.Active));
+            var measurements = variant.Measurements is null
+                ? variants.GetValueOrDefault(id)?.Measurements ?? []
+                : variant.Measurements.Select(measurement => new ProductMeasurement(
+                    measurement.Key!.Trim(), measurement.LabelTr!.Trim(), measurement.LabelEn!.Trim(),
+                    measurement.Value, measurement.Unit!)).ToArray();
+            normalizedVariants.Add(new(id, variant.Label!.Trim(), variant.Active, measurements));
         }
         normalizedVariants.AddRange(variants.Values.Where(variant => !seenVariants.Contains(variant.Id))
             .Select(variant => variant with { Active = false }));
@@ -438,8 +508,15 @@ sealed partial class PostgresCatalog
         var translations = input.Translations!;
         return new(input.Slug!, new Dictionary<string, ProductText>(StringComparer.Ordinal)
         {
-            ["tr"] = new(translations["tr"]!.Name!.Trim(), translations["tr"]!.Category!.Trim()),
-            ["en"] = new(translations["en"]!.Name!.Trim(), translations["en"]!.Category!.Trim())
+            ["tr"] = new(translations["tr"]!.Name!.Trim(), translations["tr"]!.Category!.Trim(),
+                CleanOptional(translations["tr"]!.Color), CleanOptional(translations["tr"]!.Material),
+                CleanOptional(translations["tr"]!.Description), CleanOptional(translations["tr"]!.MeasurementMethod)),
+            ["en"] = new(translations["en"]!.Name!.Trim(), translations["en"]!.Category!.Trim(),
+                CleanOptional(translations["en"]!.Color), CleanOptional(translations["en"]!.Material),
+                CleanOptional(translations["en"]!.Description), CleanOptional(translations["en"]!.MeasurementMethod))
         }, normalizedVariants.ToArray(), normalizedImages.OrderBy(image => image.SortOrder).ToArray());
     }
+
+    private static string? CleanOptional(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

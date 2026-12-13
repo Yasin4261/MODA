@@ -25,6 +25,8 @@ Catalog and Inventory apply numbered SQL migrations through Npgsql and record su
 
 The first schema deliverable is a seeded catalog that preserves the current API contract and demonstrates multiple offers for one variant. Verify stable browse pagination, unique seller SKUs, and independent stock and price per seller.
 
+Catalog product descriptions (`color`, `material`, `description`, `measurement_method`) are localized in `product_translations`. Garment measurements are owned by the shared Catalog variant, stored in `variant_measurements`, and use a stable per-variant key plus Turkish/English labels and a centimeter value. The additive `008_product_details.sql` migration keeps existing products valid with null descriptive fields and no measurement rows. Never place seller prices, stock, or shipping terms in this Catalog table.
+
 ## Additional feature data
 
 | Owning service | Planned data |

@@ -42,6 +42,13 @@ jobs:
         run: |
           docker compose build catalog-test
           docker compose run --rm catalog-test
+      - name: Repeat the storefront route matrix
+        run: |
+          docker compose run --rm -e MODA_TEST_SLUG=route-stability-1 --entrypoint node catalog-test journey.mjs routes-only
+          docker compose run --rm -e MODA_TEST_SLUG=route-stability-2 --entrypoint node catalog-test journey.mjs routes-only
+          docker compose run --rm -e MODA_TEST_SLUG=route-stability-3 --entrypoint node catalog-test journey.mjs routes-only
+      - name: Verify catalog restart persistence
+        run: |
           docker compose restart inventory api
           docker compose up -d --wait
           docker compose run --rm catalog-test verify-restart
@@ -51,6 +58,7 @@ jobs:
           docker compose run --rm --entrypoint node catalog-test admin-audit-failures.mjs
           docker compose run --rm --entrypoint node catalog-test management.mjs
           docker compose run --rm --entrypoint node catalog-test catalog-admin.mjs
+          docker compose run --rm --entrypoint node catalog-test product-details.mjs
       - name: Verify Inventory reservations and customer checkout
         run: |
           docker compose run --rm --entrypoint node catalog-test inventory.mjs

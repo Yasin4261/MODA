@@ -1,10 +1,10 @@
 # MODA launch roadmap
 
-## Current baseline
+## Last release-candidate baseline
 
-The December 2026 review covers the boutique catalog milestone branch at `aa41eff`. Catalog publishing, bilingual search, Identity approval and MFA, Inventory offer ownership, and Checkout cart, quote and timed stock holds have implementations and Compose journeys. The customer journey currently ends at a reservation. A successful hold is not evidence of collection, shipment or settlement. Check the merged revision before planning from this baseline.
+The previous release candidate is `v0.1.0-rc.4` on `main` (`9352875`, PR #2). At that revision, Catalog publishing, bilingual search, Identity approval and MFA, Inventory offer ownership, and Checkout cart, quote and timed stock holds had implementations and Compose journeys. The customer journey ended at a reservation. A successful hold was not evidence of collection, shipment or settlement. The reviewed RC was not ready for live trading while payment, delivery, return and settlement gates remained open.
 
-## Assessment
+## Assessment of that baseline
 
 - **Marketplace foundation.** The Catalog product and variant remain stable while each boutique owns its offer. In the local Compose catalog, the same Canvas Tote variant returned separate offers of TRY 649.90 and TRY 699.90. This gives shoppers a concrete reason to compare boutiques on one page.
 - **Stock correctness.** The repository has a PostgreSQL-backed reservation flow and browser tests for repeat submission, stock contention and expiry. Its customer-facing order state still describes a hold. There is no Payments or Fulfillment service in the reviewed Compose stack.

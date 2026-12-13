@@ -1,0 +1,77 @@
+.product-detail-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  min-width: 0;
+  margin-block: 1.25rem;
+  padding: 1rem;
+  border: 1px solid #dfdcd7;
+  border-radius: .8rem;
+}
+
+.product-detail-fields > legend,
+.variant-measurements > legend {
+  padding-inline: .35rem;
+  font-weight: 650;
+}
+
+.product-detail-language {
+  display: grid;
+  align-content: start;
+  gap: .75rem;
+  min-width: 0;
+}
+
+.product-detail-language h3 {
+  margin: 0;
+}
+
+.product-detail-language textarea {
+  width: 100%;
+  min-height: 5rem;
+  font: inherit;
+  padding: .65rem;
+  resize: vertical;
+}
+
+.variant-editor-item {
+  min-width: 0;
+  margin-block: .75rem 1.25rem;
+}
+
+.variant-measurements {
+  display: grid;
+  gap: .75rem;
+  margin: .75rem 0 1rem;
+  padding: .85rem;
+  border: 1px solid #e4e1dc;
+  border-radius: .7rem;
+}
+
+.measurement-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: .65rem;
+  min-width: 0;
+  padding-block: .65rem;
+  border-bottom: 1px solid #ece9e4;
+}
+
+.measurement-row label,
+.measurement-row input {
+  min-width: 0;
+  width: 100%;
+}
+
+.measurement-unit {
+  padding-bottom: .75rem;
+  color: #56534e;
+  font-size: .85rem;
+}
+
+@media (max-width: 760px) {
+  .product-detail-fields { grid-template-columns: minmax(0, 1fr); }
+  .measurement-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .measurement-row > button { grid-column: 1 / -1; justify-self: start; }
+}

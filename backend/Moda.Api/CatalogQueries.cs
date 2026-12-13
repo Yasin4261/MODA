@@ -27,23 +27,25 @@ static class CatalogQueries
             .Select(offer => offer.SellerId == sellerId ? offer : offer with { OnHand = null })
             .ToLookup(offer => offer.VariantId);
         return products.Select(p => new CatalogView(p.Id, p.Slug, p.Name, p.Category,
-            p.Variants.Select(v => new VariantView(v.Id, v.Label, offers[v.Id].ToArray())).ToArray(),
-            p.Images.OrderBy(image => image.SortOrder).ToArray())).ToList();
+            p.Variants.Select(v => new VariantView(v.Id, v.Label, offers[v.Id].ToArray(), v.Measurements ?? [])).ToArray(),
+            p.Images.OrderBy(image => image.SortOrder).ToArray(), p.Color, p.Material, p.Description, p.MeasurementMethod)).ToList();
     }
 
     public static CatalogPreviewView Preview(Product product) => new(product.Id, product.Slug, product.Name, product.Category,
-        product.Variants.Select(variant => new VariantView(variant.Id, variant.Label, [])).ToArray(),
-        product.Images.OrderBy(image => image.SortOrder).ToArray());
+        product.Variants.Select(variant => new VariantView(variant.Id, variant.Label, [], variant.Measurements ?? [])).ToArray(),
+        product.Images.OrderBy(image => image.SortOrder).ToArray(), product.Color, product.Material, product.Description, product.MeasurementMethod);
 }
 
-record VariantView(Guid Id, string Label, Offer[] Offers);
-record CatalogView(Guid Id, string Slug, string Name, string Category, VariantView[] Variants, ProductImage[] Images)
+record VariantView(Guid Id, string Label, Offer[] Offers, ProductMeasurement[]? Measurements = null);
+record CatalogView(Guid Id, string Slug, string Name, string Category, VariantView[] Variants, ProductImage[] Images,
+    string? Color = null, string? Material = null, string? Description = null, string? MeasurementMethod = null)
 {
     // Keep the starter single-variant view available to existing clients.
     public string Variant => Variants[0].Label;
     public Offer[] Offers => Variants[0].Offers;
 }
-record CatalogPreviewView(Guid Id, string Slug, string Name, string Category, VariantView[] Variants, ProductImage[] Images)
+record CatalogPreviewView(Guid Id, string Slug, string Name, string Category, VariantView[] Variants, ProductImage[] Images,
+    string? Color = null, string? Material = null, string? Description = null, string? MeasurementMethod = null)
 {
     public string Variant => Variants[0].Label;
     public Offer[] Offers => Variants[0].Offers;

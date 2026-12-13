@@ -77,6 +77,66 @@
   overflow-wrap: anywhere;
 }
 
+.product-specifications {
+  display: grid;
+  gap: .65rem;
+  margin: 1.2rem 0 1.5rem;
+  padding: 1rem 0;
+  border-block: 1px solid #e4e1dc;
+}
+
+.product-specifications > h3,
+.variant-measurements-display > h4 {
+  margin: 0;
+  color: #34322f;
+  font-size: .85rem;
+  font-weight: 650;
+}
+
+.product-specifications-list,
+.variant-measurements-display dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: .5rem .8rem;
+  margin: 0;
+}
+
+.product-specifications-list > div,
+.variant-measurements-display dl > div {
+  min-width: 0;
+  padding: .5rem .65rem;
+  border-radius: .55rem;
+  background: #f3f1ed;
+}
+
+.product-specifications-list dt,
+.variant-measurements-display dt {
+  color: #66615b;
+  font-size: .7rem;
+  font-weight: 650;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+
+.product-specifications-list dd,
+.variant-measurements-display dd {
+  margin: .2rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.product-description,
+.measurement-method {
+  color: #45423d;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.variant-measurements-display {
+  display: grid;
+  gap: .55rem;
+  margin: .75rem 0 1rem;
+}
+
 .detail-page .product-details section[aria-label] {
   margin-top: .25rem;
 }
