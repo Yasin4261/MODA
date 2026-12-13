@@ -36,6 +36,12 @@ In the table, **Public** means the route is available before sign-in. Seller acc
 
 The initial working subset supports public search with `GET /api/v1/products?q=`, immediate publication of a product and its sizes with `POST /api/v1/admin/products`, and offer creation and versioned updates with `POST /api/v1/seller/offers` and `PUT /api/v1/seller/offers/{id}`. Products, variants and offers expose stable IDs. Staff sign in through the development session fixture. The planned browse and identity phase below extends this subset with pagination, registration, and managed accounts.
 
+## Catalog product detail contract
+
+The public `GET /api/catalog/products/{slug}?lang=tr|en` response includes localized `color`, `material`, `description` and `measurementMethod` fields when supplied. Each variant can include `measurements`, an array of `{ key, labelTr, labelEn, value, unit }`; values are positive centimeters, keyed within their variant. These are shared Catalog attributes. Boutique price, stock and shipping data stay on seller offers. Existing products and draft JSON that omit the optional fields remain valid and render without empty detail sections.
+
+Admin draft create/save accepts the same four optional localized text fields and optional `variants[].measurements`. Catalog validates bounded text, unique stable measurement keys, both Turkish and English labels, and centimeter values with at most two decimals. Draft preview and publication return/persist the same product detail contract. Include these response and request fields in any future generated OpenAPI schema.
+
 ## Delivery sequence
 
 1. **Browse and identity** — Home, categories, product detail, seller lists, search, pagination, customer and seller registration, recovery, and profiles. Verify admin publishing and seller isolation.

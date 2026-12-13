@@ -8,8 +8,10 @@ assert.ok(slug && /^[a-z0-9-]+$/.test(slug), 'Set MODA_TEST_SLUG to a unique run
 const name = 'Linen jacket ' + slug
 const turkishName = 'Keten ceket ' + slug
 const turkishCategory = 'Giyim'
+const routeMatrixOnly = process.argv[2] === 'routes-only'
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 const headers = { 'X-Moda-Request': '1' }
+async function runJourney() {
 try {
   const customer = await browser.newPage({ baseURL })
   async function chooseEnglish(page) {
@@ -96,8 +98,27 @@ try {
                   await image.decode()
                   return image.naturalWidth > 0
                 }), path + ' photo loads at ' + viewport.name)
-                assert.ok(await photo.evaluate(image => getComputedStyle(image).filter.includes('grayscale(1)')),
-                  path + ' photos use grayscale styling at ' + viewport.name)
+                assert.ok(await photo.evaluate(image => !getComputedStyle(image).filter.includes('grayscale')),
+                  path + ' photos preserve their color at ' + viewport.name)
+              }
+              if (path.startsWith('/products/')) {
+                const offers = page.locator('.product-offer-comparison')
+                await offers.waitFor()
+                const cards = offers.getByRole('listitem')
+                assert.equal(await cards.count(), 2, 'the product detail compares both boutique offers at ' + viewport.name)
+                for (const seller of ['Atelier Deniz', 'Kıyı Studio']) {
+                  await cards.filter({ hasText: seller }).waitFor()
+                }
+                const lowestPriceBadge = offers.getByText('Lowest item price', { exact: true })
+                assert.equal(await lowestPriceBadge.count(), 1,
+                  'exactly one lowest-price cue is shown for unequal available offers at ' + viewport.name)
+                await cards.nth(0).getByText('Lowest item price', { exact: true }).waitFor()
+                const cardBounds = await cards.evaluateAll(items => items.map(item => {
+                  const { left, right, width } = item.getBoundingClientRect()
+                  return { left, right, width }
+                }))
+                assert.ok(cardBounds.every(({ left, right, width }) => left >= 0 && width > 0 && right <= viewport.width),
+                  'comparison cards stay visible within the ' + viewport.name + ' viewport')
               }
             }
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
@@ -190,6 +211,11 @@ try {
     const response = page.waitForResponse(r => r.url().includes('/seller/offers') && r.request().method() !== 'GET')
     await editor.getByRole('button', { name: button }).click()
     assert.ok((await response).ok())
+  }
+  if (routeMatrixOnly) {
+    await verifyStorefrontRoutes()
+    console.log('Verified storefront route matrix:', process.argv[2])
+    return
   }
   if (process.argv[2] !== 'verify-restart') {
     await verifyStorefrontRoutes()
@@ -300,3 +326,6 @@ try {
 } finally {
   await browser.close()
 }
+}
+
+await runJourney()

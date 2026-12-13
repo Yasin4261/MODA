@@ -1,6 +1,7 @@
-import { useText } from './language'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { LanguageContext, useText } from './language'
+import { useContext, useEffect, useRef, useState, type FormEvent } from 'react'
 import { hasAdminCapability, hasAdminGrant, hasGlobalAdminGrant, request, visitor, type AdminProduct, type DraftVariant, type Product, type ProductDraftContent, type ProductImage, type Session, type Variant } from './catalog'
+import './product-details-admin.css'
 
 function useSubmission() {
   const [busy, setBusy] = useState(false)
@@ -89,12 +90,14 @@ export function Account({ session, change, expanded = false }: { session: Sessio
   </form>
 }
 
-type DraftVariantInput = { id?: string; label: string; active: boolean }
+type DraftMeasurementInput = { key: string; labelTr: string; labelEn: string; value: number; unit: string }
+type MeasurementEditorInput = Omit<DraftMeasurementInput, 'value'> & { value: string }
+type DraftVariantInput = { id?: string; label: string; active: boolean; measurements?: MeasurementEditorInput[] }
 type DraftImageInput = { id?: string; url: string; altText: string; sortOrder: number }
 type DraftPayload = {
   slug: string
   translations: Record<'tr' | 'en', ProductDraftContent['translations']['tr']>
-  variants: DraftVariantInput[]
+  variants: Array<Omit<DraftVariantInput, 'measurements'> & { measurements: DraftMeasurementInput[] }>
   images: DraftImageInput[]
   reason: string
 }
@@ -108,12 +111,23 @@ function payloadFromForm(fields: FormData, existing?: ProductDraftContent): Draf
     slug: String(fields.get('slug') ?? '').trim(),
     reason: String(fields.get('reason') ?? '').trim(),
     translations: {
-      tr: { name: String(fields.get('nameTr') ?? ''), category: String(fields.get('categoryTr') ?? '') },
-      en: { name: String(fields.get('nameEn') ?? ''), category: String(fields.get('categoryEn') ?? '') },
+      tr: {
+        name: String(fields.get('nameTr') ?? ''), category: String(fields.get('categoryTr') ?? ''),
+        color: String(fields.get('colorTr') ?? ''), material: String(fields.get('materialTr') ?? ''),
+        description: String(fields.get('descriptionTr') ?? ''), measurementMethod: String(fields.get('measurementMethodTr') ?? ''),
+      },
+      en: {
+        name: String(fields.get('nameEn') ?? ''), category: String(fields.get('categoryEn') ?? ''),
+        color: String(fields.get('colorEn') ?? ''), material: String(fields.get('materialEn') ?? ''),
+        description: String(fields.get('descriptionEn') ?? ''), measurementMethod: String(fields.get('measurementMethodEn') ?? ''),
+      },
     },
     variants: sizes.map((label, index) => {
       const match = existing?.variants.find(variant => variant.label === label) ?? existing?.variants[index]
-      return { ...(match ? { id: match.id } : {}), label, active: true }
+      return {
+        ...(match ? { id: match.id } : {}), label, active: true,
+        measurements: (match?.measurements ?? []).map(measurement => ({ ...measurement })),
+      }
     }),
     images: url || altText ? [{ ...(existing?.images.find(image => image.url === url) ? { id: existing.images.find(image => image.url === url)!.id } : {}), url, altText, sortOrder: 0 }] : [],
   }
@@ -121,14 +135,21 @@ function payloadFromForm(fields: FormData, existing?: ProductDraftContent): Draf
 
 function ProductPreview({ product }: { product: Product }) {
   const t = useText()
+  const language = useContext(LanguageContext)
   const image = product.images[0]
   const [failed, setFailed] = useState(false)
   useEffect(() => setFailed(false), [image?.id, image?.url])
   return <section className="product-preview" aria-label={t('Preview')}>
     <h3>{product.name}</h3><p className="category">{product.category}</p>
+    {product.color && <p><strong>{t('Color')}:</strong> {product.color}</p>}
+    {product.material && <p><strong>{t('Material')}:</strong> {product.material}</p>}
+    {product.description && <p>{product.description}</p>}
+    {product.measurementMethod && <p><strong>{t('How to measure')}:</strong> {product.measurementMethod}</p>}
     {image && !failed ? <img className="product-photo" src={image.url} alt={image.altText || product.name} onError={() => setFailed(true)} /> :
       <div className="photo-empty" role="img" aria-label={t('Photo unavailable')}>{t('Photo unavailable')}</div>}
-    <ul>{product.variants.map(variant => <li key={variant.id}>{variant.label}</li>)}</ul>
+    <ul>{product.variants.map(variant => <li key={variant.id}>{variant.label}
+      {variant.measurements?.map(measurement => <span key={measurement.key}> · {language === 'tr' ? measurement.labelTr : measurement.labelEn} {measurement.value} {measurement.unit}</span>)}
+    </li>)}</ul>
   </section>
 }
 
@@ -148,7 +169,10 @@ function ProductEditor({ product, language, reload, refresh, close, canRead, can
   const [translations, setTranslations] = useState(content?.translations ?? {
     tr: { name: '', category: '' }, en: { name: '', category: '' },
   })
-  const [variants, setVariants] = useState<DraftVariantInput[]>(content?.variants.map(v => ({ ...v })) ?? [{ label: '', active: true }])
+  const [variants, setVariants] = useState<DraftVariantInput[]>(content?.variants.map(v => ({
+    ...v,
+    measurements: (v.measurements ?? []).map(measurement => ({ ...measurement, value: String(measurement.value) })),
+  })) ?? [{ label: '', active: true, measurements: [] }])
   const [images, setImages] = useState<DraftImageInput[]>(content?.images.map(image => ({ ...image })) ?? [])
   const [preview, setPreview] = useState<PreviewProduct | null>(null)
   const [busy, setBusy] = useState(false)
@@ -158,20 +182,40 @@ function ProductEditor({ product, language, reload, refresh, close, canRead, can
   function sync(saved: ProductDraftContent) {
     setSlug(saved.slug)
     setTranslations(saved.translations)
-    setVariants(saved.variants.map(variant => ({ ...variant })))
+    setVariants(saved.variants.map(variant => ({
+      ...variant,
+      measurements: (variant.measurements ?? []).map(measurement => ({ ...measurement, value: String(measurement.value) })),
+    })))
     setImages(saved.images.map(image => ({ ...image })))
   }
-  function changeTranslation(languageCode: 'tr' | 'en', field: 'name' | 'category', value: string) {
+  function changeTranslation(languageCode: 'tr' | 'en', field: 'name' | 'category' | 'color' | 'material' | 'description' | 'measurementMethod', value: string) {
     setTranslations(current => ({ ...current, [languageCode]: { ...current[languageCode], [field]: value } }))
   }
   function changeVariant(index: number, field: 'label' | 'active', value: string | boolean) {
     setVariants(current => current.map((variant, i) => i === index ? { ...variant, [field]: value } : variant))
   }
+  function changeMeasurement(variantIndex: number, measurementIndex: number, field: keyof MeasurementEditorInput, value: string) {
+    setVariants(current => current.map((variant, index) => index === variantIndex ? {
+      ...variant,
+      measurements: (variant.measurements ?? []).map((measurement, itemIndex) => itemIndex === measurementIndex
+        ? { ...measurement, [field]: value }
+        : measurement),
+    } : variant))
+  }
   function changeImage(index: number, field: 'url' | 'altText' | 'sortOrder', value: string) {
     setImages(current => current.map((image, i) => i === index ? { ...image, [field]: field === 'sortOrder' ? Number(value) : value } : image))
   }
   async function persist(actionReason: string): Promise<ProductDraftContent> {
-    await request('admin/products/' + product.id + '/draft', 'PUT', { slug, translations, variants, images, reason: actionReason })
+    await request('admin/products/' + product.id + '/draft', 'PUT', {
+      slug, translations,
+      variants: variants.map(variant => ({
+        ...variant,
+        measurements: (variant.measurements ?? []).map(measurement => ({
+          ...measurement, value: Number(measurement.value), unit: 'cm',
+        })),
+      })),
+      images, reason: actionReason,
+    })
     const items = await reload()
     const saved = items.find(item => item.id === product.id)?.draft
     if (!saved) throw new Error('Catalog unavailable.')
@@ -247,13 +291,52 @@ function ProductEditor({ product, language, reload, refresh, close, canRead, can
       <label>{t('Category (Turkish)')}<input value={translations.tr.category} onChange={event => changeTranslation('tr', 'category', event.target.value)} required maxLength={80} /></label>
       <label>{t('Product name (English)')}<input value={translations.en.name} onChange={event => changeTranslation('en', 'name', event.target.value)} required maxLength={150} /></label>
       <label>{t('Category (English)')}<input value={translations.en.category} onChange={event => changeTranslation('en', 'category', event.target.value)} required maxLength={80} /></label>
-      <fieldset className="variant-editor"><legend>{t('Variants')}</legend>
-        {variants.map((variant, index) => <div className="variant-row" key={variant.id ?? 'new-' + index}>
-          <label>{t('Variant label')}<input aria-label={t('Variant label') + ' ' + (index + 1)} value={variant.label} onChange={event => changeVariant(index, 'label', event.target.value)} required maxLength={80} /></label>
-          <span>{t(variant.active ? 'Active' : 'Inactive')}</span>
-          <button type="button" onClick={() => changeVariant(index, 'active', !variant.active)}>{t(variant.active ? 'Remove variant' : 'Restore variant')} · {index + 1}</button>
+      <fieldset className="product-detail-fields"><legend>{t('Product details')}</legend>
+        {(['tr', 'en'] as const).map(languageCode => <div className="product-detail-language" key={languageCode}>
+          <h3>{languageCode === 'tr' ? t('Turkish') : t('English')}</h3>
+          <label>{t('Color')}<input value={translations[languageCode].color ?? ''} onChange={event => changeTranslation(languageCode, 'color', event.target.value)} maxLength={80} /></label>
+          <label>{t('Material')}<input value={translations[languageCode].material ?? ''} onChange={event => changeTranslation(languageCode, 'material', event.target.value)} maxLength={300} /></label>
+          <label>{t('Description')}<textarea value={translations[languageCode].description ?? ''} onChange={event => changeTranslation(languageCode, 'description', event.target.value)} maxLength={3000} /></label>
+          <label>{t('How to measure')}<textarea value={translations[languageCode].measurementMethod ?? ''} onChange={event => changeTranslation(languageCode, 'measurementMethod', event.target.value)} maxLength={1500} /></label>
         </div>)}
-        <button type="button" onClick={() => setVariants(current => [...current, { label: '', active: true }])}>{t('Add variant')}</button>
+      </fieldset>
+      <fieldset className="variant-editor"><legend>{t('Variants')}</legend>
+        {variants.map((variant, index) => <div className="variant-editor-item" key={variant.id ?? 'new-' + index}>
+          <div className="variant-row">
+            <label>{t('Variant label')}<input aria-label={t('Variant label') + ' ' + (index + 1)} value={variant.label} onChange={event => changeVariant(index, 'label', event.target.value)} required maxLength={80} /></label>
+            <span>{t(variant.active ? 'Active' : 'Inactive')}</span>
+            <button type="button" onClick={() => changeVariant(index, 'active', !variant.active)}>{t(variant.active ? 'Remove variant' : 'Restore variant')} · {index + 1}</button>
+          </div>
+          <fieldset className="variant-measurements"><legend>{t('Measurements for')} {variant.label || `${index + 1}`}</legend>
+            {(variant.measurements ?? []).map((measurement, measurementIndex) => <div className="measurement-row" key={measurement.key || measurementIndex}>
+              <label>{t('Measurement key')}<input
+                aria-label={`${t('Measurement key')} ${index + 1} ${measurementIndex + 1}`}
+                value={measurement.key} onChange={event => changeMeasurement(index, measurementIndex, 'key', event.target.value)}
+                required pattern="[a-z][a-z0-9_-]{0,39}" maxLength={40} /></label>
+              <label>{t('Measurement label (Turkish)')}<input
+                aria-label={`${t('Measurement label (Turkish)')} ${index + 1} ${measurementIndex + 1}`}
+                value={measurement.labelTr} onChange={event => changeMeasurement(index, measurementIndex, 'labelTr', event.target.value)}
+                required maxLength={80} /></label>
+              <label>{t('Measurement label (English)')}<input
+                aria-label={`${t('Measurement label (English)')} ${index + 1} ${measurementIndex + 1}`}
+                value={measurement.labelEn} onChange={event => changeMeasurement(index, measurementIndex, 'labelEn', event.target.value)}
+                required maxLength={80} /></label>
+              <label>{t('Value in centimeters')}<input type="number" min="0.01" max="1000" step="0.01"
+                aria-label={`${t('Value in centimeters')} ${index + 1} ${measurementIndex + 1}`}
+                value={measurement.value} onChange={event => changeMeasurement(index, measurementIndex, 'value', event.target.value)}
+                required /></label>
+              <span className="measurement-unit">cm</span>
+              <button type="button" onClick={() => setVariants(current => current.map((item, itemIndex) => itemIndex === index
+                ? { ...item, measurements: (item.measurements ?? []).filter((_, i) => i !== measurementIndex) } : item))}>
+                {t('Remove measurement')} · {measurementIndex + 1}
+              </button>
+            </div>)}
+            <button type="button" onClick={() => setVariants(current => current.map((item, itemIndex) => itemIndex === index
+              ? { ...item, measurements: [...(item.measurements ?? []), { key: '', labelTr: '', labelEn: '', value: '', unit: 'cm' }] }
+              : item))}>{t('Add measurement')}</button>
+          </fieldset>
+        </div>)}
+        <button type="button" onClick={() => setVariants(current => [...current, { label: '', active: true, measurements: [] }])}>{t('Add variant')}</button>
       </fieldset>
       <fieldset className="image-editor"><legend>{t('Product photos')}</legend>
         {images.map((image, index) => <div className="image-row" key={image.id ?? 'new-image-' + index}>
@@ -401,6 +484,15 @@ export function Publish({ refresh, language, session }: { refresh: () => void; l
         <label>{t('Category (Turkish)')}<input name="categoryTr" required maxLength={80} /></label>
         <label>{t('Product name (English)')}<input name="nameEn" required maxLength={150} /></label>
         <label>{t('Category (English)')}<input name="categoryEn" required maxLength={80} /></label>
+        <fieldset className="product-detail-fields"><legend>{t('Product details')}</legend>
+          {(['tr', 'en'] as const).map(languageCode => <div className="product-detail-language" key={languageCode}>
+            <h3>{languageCode === 'tr' ? t('Turkish') : t('English')}</h3>
+            <label>{t('Color')}<input name={'color' + (languageCode === 'tr' ? 'Tr' : 'En')} maxLength={80} /></label>
+            <label>{t('Material')}<input name={'material' + (languageCode === 'tr' ? 'Tr' : 'En')} maxLength={300} /></label>
+            <label>{t('Description')}<textarea name={'description' + (languageCode === 'tr' ? 'Tr' : 'En')} maxLength={3000} /></label>
+            <label>{t('How to measure')}<textarea name={'measurementMethod' + (languageCode === 'tr' ? 'Tr' : 'En')} maxLength={1500} /></label>
+          </div>)}
+        </fieldset>
         <label>{t('URL slug')}<input name="slug" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxLength={120} /></label>
         <label>{t('Sizes, separated by commas')}<input name="sizes" required /></label>
         <label>{t('Product photo URL')}<input name="photoUrl" maxLength={2048} /></label>

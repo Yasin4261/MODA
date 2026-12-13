@@ -24,6 +24,7 @@ static class CatalogRules
         IsValidSlug(product.Slug) && HasBothTranslations(product.Translations) &&
         product.Variants is { Length: > 0 and <= 50 } && product.Variants.Any(variant => variant.Active) &&
         product.Variants.All(variant => !string.IsNullOrWhiteSpace(variant.Label) && variant.Label.Trim().Length <= 80) &&
+        product.Variants.All(variant => ValidMeasurements(variant.Measurements ?? [])) &&
         product.Variants.Where(variant => variant.Active).Select(variant => variant.Label!.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase).Count() == product.Variants.Count(variant => variant.Active) &&
         ValidImages(product.Images ?? []);
@@ -45,11 +46,14 @@ static class CatalogRules
     {
         var fallback = product.Translations?.GetValueOrDefault("tr") ??
             product.Translations?.GetValueOrDefault("en");
-        return new((fallback?.Name ?? product.Name)!.Trim(), (fallback?.Category ?? product.Category)!.Trim());
+        return new((fallback?.Name ?? product.Name)!.Trim(), (fallback?.Category ?? product.Category)!.Trim(),
+            Clean(fallback?.Color), Clean(fallback?.Material), Clean(fallback?.Description), Clean(fallback?.MeasurementMethod));
     }
 
     private static bool IsValidText(ProductTextInput? text) =>
-        text is not null && IsValidText(text.Name, 150) && IsValidText(text.Category, 80);
+        text is not null && IsValidText(text.Name, 150) && IsValidText(text.Category, 80) &&
+        IsValidOptionalText(text.Color, 80) && IsValidOptionalText(text.Material, 300) &&
+        IsValidOptionalText(text.Description, 3000) && IsValidOptionalText(text.MeasurementMethod, 1500);
 
     public static bool ValidImages(ProductImageInput[] images) =>
         images.Length <= 12 &&
@@ -76,4 +80,20 @@ static class CatalogRules
 
     private static bool IsValidText(string? value, int maxLength) =>
         !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= maxLength;
+
+    private static bool IsValidOptionalText(string? value, int maxLength) =>
+        value is null || value.Length <= maxLength;
+
+    private static string? Clean(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static bool ValidMeasurements(ProductMeasurementInput[] measurements) =>
+        measurements.Length <= 20 &&
+        measurements.All(measurement =>
+            measurement is not null && measurement.Key is { Length: > 0 and <= 40 } &&
+            Regex.IsMatch(measurement.Key, @"\A[a-z][a-z0-9_-]*\z") &&
+            IsValidText(measurement.LabelTr, 80) && IsValidText(measurement.LabelEn, 80) &&
+            measurement.Value > 0 && measurement.Value <= 1000 && decimal.Round(measurement.Value, 2) == measurement.Value &&
+            measurement.Unit == "cm") &&
+        measurements.Select(measurement => measurement.Key).Distinct(StringComparer.Ordinal).Count() == measurements.Length;
 }

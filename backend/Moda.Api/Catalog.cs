@@ -1,17 +1,22 @@
 using Npgsql;
 
-record Variant(Guid Id, string Label);
+record Variant(Guid Id, string Label, ProductMeasurement[]? Measurements = null);
 record ProductImage(Guid Id, string Url, string AltText, int SortOrder);
 record ProductImageInput(Guid? Id, string? Url, string? AltText, int SortOrder);
-record Product(Guid Id, string Slug, string Name, string Category, List<Variant> Variants, List<ProductImage> Images);
-record ProductTextInput(string? Name, string? Category);
-record ProductText(string Name, string Category);
+record Product(Guid Id, string Slug, string Name, string Category, List<Variant> Variants, List<ProductImage> Images,
+    string? Color = null, string? Material = null, string? Description = null, string? MeasurementMethod = null);
+record ProductTextInput(string? Name, string? Category, string? Color = null, string? Material = null,
+    string? Description = null, string? MeasurementMethod = null);
+record ProductText(string Name, string Category, string? Color = null, string? Material = null,
+    string? Description = null, string? MeasurementMethod = null);
 record PublishProduct(string? Slug, string? Name, string? Category, string[]? Sizes,
     Dictionary<string, ProductTextInput?>? Translations, ProductImageInput[]? Images, string? Reason);
 record UpdateProductTranslations(Dictionary<string, ProductTextInput?>? Translations, string? Reason);
 record AdminActionReason(string? Reason);
-record DraftVariantInput(Guid? Id, string? Label, bool Active);
-record DraftVariant(Guid Id, string Label, bool Active);
+record ProductMeasurementInput(string? Key, string? LabelTr, string? LabelEn, decimal Value, string? Unit);
+record ProductMeasurement(string Key, string LabelTr, string LabelEn, decimal Value, string Unit);
+record DraftVariantInput(Guid? Id, string? Label, bool Active, ProductMeasurementInput[]? Measurements = null);
+record DraftVariant(Guid Id, string Label, bool Active, ProductMeasurement[]? Measurements = null);
 record ProductDraftInput(string? Slug, Dictionary<string, ProductTextInput?>? Translations,
     DraftVariantInput[]? Variants, ProductImageInput[]? Images, string? Reason);
 record ProductDraftContent(string Slug, Dictionary<string, ProductText> Translations,
@@ -58,7 +63,10 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
     private async Task<List<Product>> QueryProducts(string search, string language, string slug)
     {
         using var command = db.CreateCommand("""
-            SELECT p.id,p.slug,COALESCE(t.name,fallback.name,p.name),COALESCE(t.category,fallback.category,p.category),v.id,v.label
+            SELECT p.id,p.slug,COALESCE(t.name,fallback.name,p.name),COALESCE(t.category,fallback.category,p.category),
+                COALESCE(NULLIF(t.color,''),fallback.color),COALESCE(NULLIF(t.material,''),fallback.material),
+                COALESCE(NULLIF(t.description,''),fallback.description),COALESCE(NULLIF(t.measurement_method,''),fallback.measurement_method),
+                v.id,v.label
             FROM products p
             LEFT JOIN product_translations t ON t.product_id=p.id AND t.language=$2
             LEFT JOIN product_translations fallback ON fallback.product_id=p.id AND fallback.language='tr'
@@ -75,16 +83,51 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
         command.Parameters.AddWithValue(language);
         command.Parameters.AddWithValue(slug);
         var products = new Dictionary<Guid, Product>();
-        await using var rows = await command.ExecuteReaderAsync();
-        while (await rows.ReadAsync())
+        await using (var rows = await command.ExecuteReaderAsync())
         {
-            var id = rows.GetGuid(0);
-            if (!products.TryGetValue(id, out var product))
-                products[id] = product = new(id, rows.GetString(1), rows.GetString(2), rows.GetString(3), [], []);
-            product.Variants.Add(new(rows.GetGuid(4), rows.GetString(5)));
+            while (await rows.ReadAsync())
+            {
+                var id = rows.GetGuid(0);
+                if (!products.TryGetValue(id, out var product))
+                    products[id] = product = new(id, rows.GetString(1), rows.GetString(2), rows.GetString(3), [], [],
+                        rows.IsDBNull(4) ? null : rows.GetString(4),
+                        rows.IsDBNull(5) ? null : rows.GetString(5),
+                        rows.IsDBNull(6) ? null : rows.GetString(6),
+                        rows.IsDBNull(7) ? null : rows.GetString(7));
+                product.Variants.Add(new(rows.GetGuid(8), rows.GetString(9), []));
+            }
         }
         await ReadImagesFor(products);
+        await ReadMeasurementsFor(products);
         return products.Values.ToList();
+    }
+
+    private async Task ReadMeasurementsFor(Dictionary<Guid, Product> products)
+    {
+        if (products.Count == 0) return;
+        var byVariant = new Dictionary<Guid, List<ProductMeasurement>>();
+        using var command = db.CreateCommand("""
+            SELECT v.product_id,m.variant_id,m.measurement_key,m.label_tr,m.label_en,m.value_cm
+            FROM variant_measurements m JOIN variants v ON v.id=m.variant_id
+            WHERE v.product_id=ANY($1) ORDER BY v.product_id,v.label,m.sort_order
+            """);
+        command.Parameters.AddWithValue(products.Keys.ToArray());
+        await using (var reader = await command.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                var variantId = reader.GetGuid(1);
+                if (!byVariant.TryGetValue(variantId, out var measurements))
+                    byVariant[variantId] = measurements = [];
+                measurements.Add(new(reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetDecimal(5), "cm"));
+            }
+        }
+        foreach (var product in products.Values)
+        for (var index = 0; index < product.Variants.Count; index++)
+        {
+            var variant = product.Variants[index];
+            product.Variants[index] = variant with { Measurements = byVariant.GetValueOrDefault(variant.Id, []).ToArray() };
+        }
     }
 
     public async Task<bool> HasVariant(Guid id)
@@ -109,12 +152,17 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
             foreach (var (language, text) in product.Translations)
             {
                 using var translation = new NpgsqlCommand("""
-                    INSERT INTO product_translations(product_id,language,name,category) VALUES($1,$2,$3,$4)
+                    INSERT INTO product_translations(product_id,language,name,category,color,material,description,measurement_method)
+                    VALUES($1,$2,$3,$4,$5,$6,$7,$8)
                     """, connection, transaction);
                 translation.Parameters.AddWithValue(id);
                 translation.Parameters.AddWithValue(language);
                 translation.Parameters.AddWithValue(text!.Name!.Trim());
                 translation.Parameters.AddWithValue(text.Category!.Trim());
+                translation.Parameters.AddWithValue(OptionalTextParameter(text.Color));
+                translation.Parameters.AddWithValue(OptionalTextParameter(text.Material));
+                translation.Parameters.AddWithValue(OptionalTextParameter(text.Description));
+                translation.Parameters.AddWithValue(OptionalTextParameter(text.MeasurementMethod));
                 await translation.ExecuteNonQueryAsync();
             }
         }
@@ -139,17 +187,29 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
         foreach (var (language, text) in translations)
         {
             using var command = new NpgsqlCommand("""
-                INSERT INTO product_translations(product_id,language,name,category) VALUES($1,$2,$3,$4)
-                ON CONFLICT(product_id,language) DO UPDATE SET name=EXCLUDED.name,category=EXCLUDED.category
+                INSERT INTO product_translations(product_id,language,name,category,color,material,description,measurement_method)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+                ON CONFLICT(product_id,language) DO UPDATE SET name=EXCLUDED.name,category=EXCLUDED.category,
+                    color=COALESCE(EXCLUDED.color,product_translations.color),
+                    material=COALESCE(EXCLUDED.material,product_translations.material),
+                    description=COALESCE(EXCLUDED.description,product_translations.description),
+                    measurement_method=COALESCE(EXCLUDED.measurement_method,product_translations.measurement_method)
                 """, connection, transaction);
             command.Parameters.AddWithValue(id);
             command.Parameters.AddWithValue(language);
             command.Parameters.AddWithValue(text!.Name!.Trim());
             command.Parameters.AddWithValue(text.Category!.Trim());
+            command.Parameters.AddWithValue(OptionalTextParameter(text.Color));
+            command.Parameters.AddWithValue(OptionalTextParameter(text.Material));
+            command.Parameters.AddWithValue(OptionalTextParameter(text.Description));
+            command.Parameters.AddWithValue(OptionalTextParameter(text.MeasurementMethod));
             await command.ExecuteNonQueryAsync();
         }
         await AppendAdminAudit(connection, transaction, audit with { TargetType = "product", TargetId = id.ToString("D") });
         await transaction.CommitAsync();
         return true;
     }
+
+    private static object OptionalTextParameter(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? DBNull.Value : value.Trim();
 }

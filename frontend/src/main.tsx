@@ -9,6 +9,7 @@ import { ProductGallery } from './ProductGallery'
 import { hasAdminCapability, hasGlobalAdminGrant, money, visitor, type Product, type ProductImage, type Session } from './catalog'
 import './styles.css'
 import './product-detail.css'
+import './offer-comparison.css'
 
 function ProductPhoto({ images, name }: { images: ProductImage[]; name: string }) {
   const t = useText()
@@ -141,6 +142,10 @@ function Storefront({ language, select }: { language: Language; select: (value: 
               return availability || a.priceMinor - b.priceMinor || a.seller.localeCompare(b.seller, language)
             })
             : []
+          const availableOffers = orderedOffers.filter(offer => offer.stock > 0)
+          const lowestAvailablePrice = availableOffers.length > 1
+            ? Math.min(...availableOffers.map(offer => offer.priceMinor))
+            : null
           return <article key={product.id} className="product">
           {!productSlug && !seller ? <a className="card-link" aria-label={product.name} href={'/products/' + product.slug}>
             <ProductPhoto images={product.images} name={product.name} />
@@ -150,6 +155,15 @@ function Storefront({ language, select }: { language: Language; select: (value: 
           <div className="product-details">
           <p className="category">{product.category}</p>{seller && <h2>{product.name}</h2>}
           {productSlug && <>
+            {(product.color || product.material || product.description || product.measurementMethod) && <section className="product-specifications" aria-label={t('Product details')}>
+              <h3>{t('Product details')}</h3>
+              <dl className="product-specifications-list">
+                {product.color && <div><dt>{t('Color')}</dt><dd>{product.color}</dd></div>}
+                {product.material && <div><dt>{t('Material')}</dt><dd>{product.material}</dd></div>}
+              </dl>
+              {product.description && <p className="product-description">{product.description}</p>}
+              {product.measurementMethod && <p className="measurement-method"><strong>{t('How to measure')}:</strong> {product.measurementMethod}</p>}
+            </section>}
             <fieldset className="product-size-selector">
               <legend>{t('Size')}</legend>
               <div className="product-size-options">
@@ -169,12 +183,21 @@ function Storefront({ language, select }: { language: Language; select: (value: 
           </>}
           {product.variants.filter(v => productSlug ? v.id === selectedVariant?.id : !mine || v.offers.some(o => o.sellerId === session.id)).map(variant => <section key={variant.id} aria-label={variant.label}>
             <h3>{variant.label}</h3>
+            {productSlug && variant.measurements?.length ? <section className="variant-measurements-display" aria-label={t('Size measurements')}>
+              <h4>{t('Size measurements')}</h4>
+              <dl>{variant.measurements.map(measurement => <div key={measurement.key}>
+                <dt>{language === 'tr' ? measurement.labelTr : measurement.labelEn}</dt>
+                <dd>{new Intl.NumberFormat(language === 'tr' ? 'tr-TR' : 'en-US', { maximumFractionDigits: 2 }).format(measurement.value)} {measurement.unit}</dd>
+              </div>)}</dl>
+            </section> : null}
             {variant.offers.length === 0 && <p>{t('No offers yet.')}</p>}
             {productSlug && selectedVariant?.id === variant.id && orderedOffers.length > 0 && variant.offers.every(offer => offer.stock === 0) &&
               <p className="product-sold-out" role="status">{t('This size is sold out across boutiques.')}</p>}
             {productSlug && selectedVariant?.id === variant.id && variant.offers.length > 0 && <ul className="product-offer-comparison" aria-label={t('Boutique offers')}>
               {orderedOffers.map(offer => <li className="product-offer" key={offer.id}>
                 <h4 className="product-offer-seller">{offer.seller}</h4>
+                {lowestAvailablePrice !== null && offer.stock > 0 && offer.priceMinor === lowestAvailablePrice &&
+                  <p className="offer-price-badge">{language === 'tr' ? 'En düşük ürün fiyatı' : 'Lowest item price'}</p>}
                 <dl className="product-offer-details">
                   <div><dt>{t('Price')}</dt><dd><strong>{money.format(offer.priceMinor / 100)}</strong></dd></div>
                   <div><dt>{t('Stock')}</dt><dd><span className={offer.stock > 0 ? 'offer-stock' : 'offer-stock offer-stock--empty'}>

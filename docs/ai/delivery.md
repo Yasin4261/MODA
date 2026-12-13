@@ -8,7 +8,7 @@
 | Staging | Exercise browse, seller offer management, multi-seller checkout, failed payment recovery, shipment, return and refund as those features become available. Test role boundaries and mobile accessibility. |
 | Production readiness | Verify deployment and data recovery, alerts, operational ownership, provider credentials and reconciliation, and launch-specific privacy and support processes. |
 
-Deploy an immutable build through staging into production. Apply versioned migrations as a controlled release step. Run smoke checks after deployment and retain the previous compatible application image. If a migration changes data irreversibly, validate recovery and document the recovery decision before release.
+Deploy an immutable build through staging into production. Apply versioned migrations as a controlled release step. Tag every release candidate and release with a unique annotated SemVer tag on the exact merged commit; publish matching GitHub Release notes and verify the remote tag target. Never retarget a published tag. Run smoke checks after deployment and retain the previous compatible application image. If a migration changes data irreversibly, validate recovery and document the recovery decision before release.
 
 Monitor API failures and latency, checkout conversion, stock reservation expiry, failed webhook delivery, payment reconciliation discrepancies, and worker backlog. Assign owners for incident response and seller and customer support. Set recovery and capacity targets after launch scope and expected volume are confirmed.
 

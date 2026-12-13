@@ -17,3 +17,5 @@ Use the [project brief](project-brief.md) and [open decisions](decisions.md) to 
 | Implementation order and acceptance | [Roadmap](roadmap.md) |
 
 For each increment, confirm the decisions it depends on, describe its acceptance examples in the [task template](task-template.md), and consult the relevant skill in [AGENTS.md](../../AGENTS.md) before writing application code.
+
+Version tags are a required release gate. Use the immutable annotated tag and GitHub Release procedure in [GitHub workflow](github-workflow.md) for every candidate and release.

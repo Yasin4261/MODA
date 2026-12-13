@@ -1,9 +1,16 @@
 export type Offer = { id: string; sellerId: string; seller: string; priceMinor: number; stock: number; version: number; onHand?: number }
-export type Variant = { id: string; label: string; offers: Offer[] }
+export type ProductMeasurement = { key: string; labelTr: string; labelEn: string; value: number; unit: string }
+export type Variant = { id: string; label: string; offers: Offer[]; measurements?: ProductMeasurement[] }
 export type ProductImage = { id: string; url: string; altText: string; sortOrder: number }
-export type Product = { id: string; slug: string; name: string; category: string; variants: Variant[]; images: ProductImage[] }
-export type ProductText = { name: string; category: string }
-export type DraftVariant = { id: string; label: string; active: boolean }
+export type Product = {
+  id: string; slug: string; name: string; category: string; variants: Variant[]; images: ProductImage[]
+  color?: string | null; material?: string | null; description?: string | null; measurementMethod?: string | null
+}
+export type ProductText = {
+  name: string; category: string; color?: string | null; material?: string | null
+  description?: string | null; measurementMethod?: string | null
+}
+export type DraftVariant = { id: string; label: string; active: boolean; measurements?: ProductMeasurement[] | null }
 export type ProductDraftContent = {
   slug: string
   translations: Record<'tr' | 'en', ProductText>
