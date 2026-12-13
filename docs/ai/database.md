@@ -1,0 +1,36 @@
+# Database design
+
+Each service owns and migrates its database. Keep foreign keys and uniqueness constraints within the owning database. Reference other services by IDs and use messages to maintain any local read projections.
+
+The [entity model in the root README](../../README.md#postgresql-database-plan) defines the tables and migration sequence. This document specifies the transaction and lifecycle behavior to verify as those migrations are implemented.
+
+| Relationship | Cardinality and ownership |
+| --- | --- |
+| Product → variant → seller offer | One product has many variants. Sellers can offer the same variant independently. |
+| Seller offer → inventory → reservation | One stock pool per offer at launch. Each reservation carries an order line, quantity, expiry, and state. |
+| Customer order → seller order → order item | One checkout creates a seller order per participating seller. Each item snapshots the offer terms at purchase. |
+| Seller order → shipment or return | Shipments and returns can allocate subsets of order items. Quantity checks apply across all related records. |
+| Payment attempt → provider event or refund | Provider event IDs and refund request keys prevent duplicate effects. Ledger entries link financial adjustments to their source. |
+
+## Transactions and state
+
+- Checkout and Orders stores a unique customer-scoped idempotency key and request fingerprint. Replay with the same key and payload returns the existing order. A different payload with that key returns a conflict.
+- Offers and Inventory reserves offers in stable ID order and atomically reject insufficient availability. Store reservations as active, consumed, released, or expired. Confirming or expiring a reservation must change inventory at most once.
+- Model payment, fulfillment, and returns as separate service-owned state transitions. Persist checkout coordination, outbox messages and consumer deduplication in each owning service as applicable. Use explicit guards for late payments, partial shipments and refunds, and seller ownership. Preserve immutable price and address snapshots needed for order history.
+- Use foreign keys and unique or check constraints where the database can express an invariant. Use transactional locking or guarded writes for aggregate rules such as cumulative shipment and refund quantities.
+
+## Schema operations
+
+Catalog and Inventory apply numbered SQL migrations through Npgsql and record successful versions inside the same transaction. Test each service migration against a clean PostgreSQL database and an upgrade from the previous release. Prefer additive changes for rolling deployment, then remove obsolete columns in a later release after the application and data are verified. Check backup restoration before releasing order and payment workflows. Define retention and deletion rules for addresses, audit events, and financial records before production.
+
+The first schema deliverable is a seeded catalog that preserves the current API contract and demonstrates multiple offers for one variant. Verify stable browse pagination, unique seller SKUs, and independent stock and price per seller.
+
+## Additional feature data
+
+| Owning service | Planned data |
+| --- | --- |
+| Identity and Sellers | Profile fields, verified contact details, saved addresses, seller onboarding, and private business data. Publish a limited boutique profile for browsing. |
+| Customer Engagement | Unique customer and product favorites, reviews tied to eligible order items, moderation history, and an append-only rewards ledger keyed by source event. |
+| Promotions | Campaigns, codes, eligibility rules, seller enrollment and redemption records. Apply usage limits transactionally and snapshot discounts in Orders. |
+| Support | Conversations, participants, assignments, messages and attachment references. Paginate by message timestamp and ID and apply retention by conversation status. |
+| Catalog, Identity and Support | Service-owned media metadata and object keys. Record visibility and attachment ownership with the related entity. |

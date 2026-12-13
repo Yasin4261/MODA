@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="backend/Moda.Api/Moda.Api.csproj" />
+  <Project Path="backend/Moda.Checkout/Moda.Checkout.csproj" />
+  <Project Path="backend/Moda.Identity/Moda.Identity.csproj" />
+  <Project Path="backend/Moda.Inventory/Moda.Inventory.csproj" />
+</Solution>

@@ -1,0 +1,360 @@
+using System.Security.Claims;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authentication;
+using Npgsql;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSingleton(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Store")!));
+builder.Services.AddSingleton<ICatalog, PostgresCatalog>();
+builder.Services.AddSingleton<IAdminGrantAuthorization, ClaimsAdminGrantAuthorization>();
+builder.Services.AddHttpClient<IInventory, InventoryClient>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["InventoryUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(5);
+    client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["InventoryKey"]);
+});
+builder.Services.AddHealthChecks();
+builder.Services.AddHttpClient<IdentityGateway>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["IdentityUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(5);
+    client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["IdentityKey"]);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient<CheckoutGateway>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["CheckoutUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["CheckoutKey"]);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddTransient<IActiveSellerDirectory>(services => services.GetRequiredService<IdentityGateway>());
+builder.Services.AddAuthentication("Identity")
+    .AddScheme<AuthenticationSchemeOptions, IdentityAuthenticationHandler>("Identity", _ => { });
+builder.Services.AddAuthorization();
+var app = builder.Build();
+await Migrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
+app.Use(async (context, next) =>
+{
+    context.Items[RequestCorrelation.ItemKey] = Guid.NewGuid().ToString("N");
+    context.Response.Headers[RequestCorrelation.HeaderName] = RequestCorrelation.Get(context);
+    await next();
+});
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path == "/internal/v1/catalog/variants" && HttpMethods.IsPost(context.Request.Method))
+    {
+        if (!CheckoutGateway.IsTrusted(context.Request, app.Configuration))
+        {
+            context.Response.StatusCode = 401;
+            return;
+        }
+    }
+    // A cross-origin form cannot supply this header. No CORS access is granted.
+    else if (!HttpMethods.IsGet(context.Request.Method) && context.Request.Headers["X-Moda-Request"] != "1")
+    {
+        context.Response.StatusCode = 403;
+        return;
+    }
+    try { await next(); }
+    catch (Exception ex) when (ex is HttpRequestException or TimeoutException || ex is TaskCanceledException && !context.RequestAborted.IsCancellationRequested)
+    {
+        context.Response.StatusCode = 503;
+    }
+});
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapHealthChecks("/health");
+
+var identityRoutes = app.MapGroup("/api/v1");
+static Task RelayIdentity(HttpContext context, IdentityGateway identity) => identity.Relay(context);
+identityRoutes.MapMethods("/session", ["GET", "POST", "DELETE"], RelayIdentity);
+identityRoutes.MapGet("/auth/session", RelayIdentity);
+identityRoutes.MapPost("/auth/customers/register", RelayIdentity);
+identityRoutes.MapPost("/auth/sellers/register", RelayIdentity);
+identityRoutes.MapPost("/auth/login", RelayIdentity);
+identityRoutes.MapMethods("/auth/mfa/enrollment", ["POST", "PUT"], RelayIdentity);
+identityRoutes.MapPost("/auth/mfa/challenge", RelayIdentity);
+identityRoutes.MapPost("/auth/mfa/change", RelayIdentity);
+identityRoutes.MapPost("/auth/logout", RelayIdentity);
+identityRoutes.MapPost("/auth/email/verify", RelayIdentity);
+identityRoutes.MapPost("/auth/email/resend", RelayIdentity);
+identityRoutes.MapPost("/auth/password/forgot", RelayIdentity);
+identityRoutes.MapPost("/auth/password/reset", RelayIdentity);
+identityRoutes.MapGet("/sellers", RelayIdentity);
+identityRoutes.MapGet("/sellers/{slug}", RelayIdentity);
+identityRoutes.MapGet("/admin/seller-applications", RelayIdentity);
+identityRoutes.MapGet("/admin/seller-applications/{id:guid}", RelayIdentity);
+identityRoutes.MapGet("/admin/sellers/{id}", RelayIdentity);
+identityRoutes.MapPost("/admin/seller-applications/{id}/decisions", RelayIdentity);
+identityRoutes.MapPost("/admin/sellers/{id}/suspension", RelayIdentity);
+identityRoutes.MapPost("/admin/sellers/{id}/reactivation", RelayIdentity);
+identityRoutes.MapGet("/admin/accounts/{id}/grants", RelayIdentity);
+identityRoutes.MapPut("/admin/accounts/{id}/grants", RelayIdentity);
+identityRoutes.MapGet("/admin/audit-events", RelayIdentity);
+
+var checkoutRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Customer"));
+static Task RelayCheckout(HttpContext context, CheckoutGateway checkout) => checkout.Relay(context);
+checkoutRoutes.MapGet("/cart", RelayCheckout);
+checkoutRoutes.MapMethods("/cart/items/{offerId:guid}", ["PUT", "DELETE"], RelayCheckout);
+checkoutRoutes.MapPost("/checkout/quote", RelayCheckout);
+checkoutRoutes.MapPost("/orders", RelayCheckout);
+checkoutRoutes.MapGet("/orders/{id:guid}", RelayCheckout);
+app.MapPost("/internal/v1/catalog/variants", CheckoutCatalog.ReadVariants);
+
+app.MapPost("/api/v1/admin/products", async (PublishProduct input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+{
+    if (!authorization.HasGlobal(user, "catalog.products.create"))
+        return await DenyCatalogAdmin(context, user, catalog, "catalog.products.create", "direct-publish", "product", null, "global", null);
+    if (!authorization.HasGlobal(user, "catalog.products.publish"))
+        return await DenyCatalogAdmin(context, user, catalog, "catalog.products.publish", "direct-publish", "product", null, "global", null);
+    if (!CatalogRules.CanPublish(input) || !CatalogRules.IsValidReason(input.Reason)) return Results.BadRequest();
+    var audit = CatalogAdminAudit(context, user, "catalog.products.publish", "direct-publish", "product",
+        input.Slug, "global", null, input.Reason);
+    try
+    {
+        return Results.Created($"/api/catalog/products/{input.Slug}", new { id = await catalog.Publish(input, audit) });
+    }
+    catch (PostgresException ex) when (ex.SqlState == "23505")
+    {
+        await AuditCatalogFailure(catalog, audit, "conflict");
+        return Results.Conflict();
+    }
+}).RequireAuthorization(p => p.RequireRole("Admin"));
+app.MapGet("/api/v1/admin/products", async (ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+{
+    var global = authorization.HasGlobal(user, "catalog.products.read");
+    var productScopes = authorization.ScopedIds(user, "catalog.products.read", "product");
+    if (!global && productScopes.Count == 0)
+        return await DenyCatalogAdmin(context, user, catalog, "catalog.products.read", "product-list-read", "product-list", null, "global", null);
+    var scopedIds = global ? null : productScopes.Select(Guid.Parse).ToArray();
+    var audit = CatalogAdminAudit(context, user, "catalog.products.read", "product-list-read", "product-list",
+        null, global ? "global" : "product", global ? null : productScopes.First(), null);
+    var items = await catalog.AdminProducts(audit, scopedIds);
+    return Results.Ok(new { items });
+})
+    .RequireAuthorization(p => p.RequireRole("Admin"));
+app.MapPut("/api/v1/admin/products/{id:guid}", async (Guid id, UpdateProductTranslations input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+{
+    if (!authorization.Has(user, "catalog.products.edit", "product", id.ToString("D")))
+        return await DenyCatalogAdmin(context, user, catalog, "catalog.products.edit", "translations-edit", "product", id.ToString("D"), "product", id.ToString("D"));
+    if (!CatalogRules.CanUpdateTranslations(input) || !CatalogRules.IsValidReason(input.Reason)) return Results.BadRequest();
+    var audit = CatalogAdminAudit(context, user, "catalog.products.edit", "translations-edit", "product", id.ToString("D"), "product", id.ToString("D"), input.Reason);
+    if (await catalog.UpdateTranslations(id, input.Translations!, audit)) return Results.NoContent();
+    await AuditCatalogFailure(catalog, audit, "not-found");
+    return Results.NotFound();
+}).RequireAuthorization(p => p.RequireRole("Admin"));
+app.MapPost("/api/v1/admin/products/drafts", async (ProductDraftInput input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+{
+    if (!authorization.HasGlobal(user, "catalog.products.create"))
+        return await DenyCatalogAdmin(context, user, catalog, "catalog.products.create", "draft-create", "product", null, "global", null);
+    if (!CatalogRules.CanSaveDraft(input) || !CatalogRules.IsValidReason(input.Reason) || input.Variants!.Any(variant => variant.Id is not null) ||
+        input.Images?.Any(image => image.Id is not null) == true)
+        return Results.BadRequest();
+    var audit = CatalogAdminAudit(context, user, "catalog.products.create", "draft-create", "product",
+        input.Slug, "global", null, input.Reason);
+    try
+    {
+        var id = await catalog.CreateDraft(input, audit);
+        return Results.Created($"/api/v1/admin/products/{id}/preview", new { id });
+    }
+    catch (PostgresException ex) when (ex.SqlState == "23505")
+    {
+        await AuditCatalogFailure(catalog, audit, "conflict");
+        return Results.Conflict();
+    }
+}).RequireAuthorization(p => p.RequireRole("Admin"));
+app.MapPut("/api/v1/admin/products/{id:guid}/draft", async (Guid id, ProductDraftInput input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+{
+    if (!authorization.Has(user, "catalog.products.edit", "product", id.ToString("D")))
+        return await DenyCatalogAdmin(context, user, catalog, "catalog.products.edit", "draft-save", "product", id.ToString("D"), "product", id.ToString("D"));
+    if (!CatalogRules.CanSaveDraft(input) || !CatalogRules.IsValidReason(input.Reason)) return Results.BadRequest();
+    var audit = CatalogAdminAudit(context, user, "catalog.products.edit", "draft-save", "product", id.ToString("D"), "product", id.ToString("D"), input.Reason);
+    var result = await catalog.SaveDraft(id, input, audit);
+    switch (result)
+    {
+        case ProductDraftSaveResult.ProductMissing:
+            await AuditCatalogFailure(catalog, audit, "not-found");
+            return Results.NotFound();
+        case ProductDraftSaveResult.InvalidReference:
+            await AuditCatalogFailure(catalog, audit, "invalid-reference");
+            return Results.BadRequest();
+        default:
+            return Results.NoContent();
+    }
+}).RequireAuthorization(p => p.RequireRole("Admin"));
+app.MapGet("/api/v1/admin/products/{id:guid}/preview", async (Guid id, string? lang, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+{
+    if (!authorization.Has(user, "catalog.products.read", "product", id.ToString("D")))
+        return await DenyCatalogAdmin(context, user, catalog, "catalog.products.read", "draft-preview", "product", id.ToString("D"), "product", id.ToString("D"));
+    if (!CatalogRules.TryNormalizeLanguage(lang, out var language))
+        return Results.BadRequest(new { error = "lang must be 'tr' or 'en'." });
+    var audit = CatalogAdminAudit(context, user, "catalog.products.read", "draft-preview", "product", id.ToString("D"), "product", id.ToString("D"), null);
+    var preview = await catalog.PreviewDraft(id, language, audit);
+    if (!preview.Exists)
+    {
+        await AuditCatalogFailure(catalog, audit, "not-found");
+        return Results.NotFound();
+    }
+    if (preview.Product is null)
+    {
+        await AuditCatalogFailure(catalog, audit, "conflict");
+        return Results.Conflict();
+    }
+    return Results.Ok(CatalogQueries.Preview(preview.Product));
+}).RequireAuthorization(p => p.RequireRole("Admin"));
+app.MapPost("/api/v1/admin/products/{id:guid}/publish", async (Guid id, AdminActionReason input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+{
+    if (!authorization.Has(user, "catalog.products.publish", "product", id.ToString("D")))
+        return await DenyCatalogAdmin(context, user, catalog, "catalog.products.publish", "draft-publish", "product", id.ToString("D"), "product", id.ToString("D"));
+    if (!CatalogRules.IsValidReason(input.Reason)) return Results.BadRequest();
+    var audit = CatalogAdminAudit(context, user, "catalog.products.publish", "draft-publish", "product", id.ToString("D"), "product", id.ToString("D"), input.Reason);
+    try
+    {
+        var result = await catalog.PublishDraft(id, audit);
+        switch (result)
+        {
+            case ProductDraftPublishResult.ProductMissing:
+                await AuditCatalogFailure(catalog, audit, "not-found");
+                return Results.NotFound();
+            case ProductDraftPublishResult.DraftMissing:
+                await AuditCatalogFailure(catalog, audit, "conflict");
+                return Results.Conflict();
+            default:
+                return Results.NoContent();
+        }
+    }
+    catch (PostgresException ex) when (ex.SqlState == "23505")
+    {
+        await AuditCatalogFailure(catalog, audit, "conflict");
+        return Results.Conflict();
+    }
+}).RequireAuthorization(p => p.RequireRole("Admin"));
+app.MapPost("/api/v1/admin/products/{id:guid}/archive", async (Guid id, AdminActionReason input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+{
+    if (!authorization.Has(user, "catalog.products.publish", "product", id.ToString("D")))
+        return await DenyCatalogAdmin(context, user, catalog, "catalog.products.publish", "archive", "product", id.ToString("D"), "product", id.ToString("D"));
+    if (!CatalogRules.IsValidReason(input.Reason)) return Results.BadRequest();
+    var audit = CatalogAdminAudit(context, user, "catalog.products.publish", "archive", "product", id.ToString("D"), "product", id.ToString("D"), input.Reason);
+    if (await catalog.Archive(id, audit)) return Results.NoContent();
+    await AuditCatalogFailure(catalog, audit, "not-found");
+    return Results.NotFound();
+})
+    .RequireAuthorization(p => p.RequireRole("Admin"));
+
+app.MapGet("/api/v1/admin/catalog/audit-events", async (
+    string? actorUserId, string? action, string? targetType, string? targetId, string? outcome,
+    string? correlationId, DateTimeOffset? from, DateTimeOffset? until, string? cursor, int? limit,
+    ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+{
+    var global = authorization.HasGlobal(user, "catalog.audit.read");
+    var productScopes = authorization.ScopedIds(user, "catalog.audit.read", "product");
+    if (!global && productScopes.Count == 0)
+        return await DenyCatalogAdmin(context, user, catalog, "catalog.audit.read", "audit-search", "audit-search", null, "global", null);
+    if ((from is not null && from.Value.Offset != TimeSpan.Zero) || (until is not null && until.Value.Offset != TimeSpan.Zero) ||
+        (from is not null && until is not null && from >= until) || limit is < 1 or > 100 ||
+        !TryDecodeCatalogAuditCursor(cursor, out var before)) return Results.BadRequest();
+    var scopedIds = global ? null : productScopes.Select(Guid.Parse).ToArray();
+    var audit = CatalogAdminAudit(context, user, "catalog.audit.read", "audit-search", "audit-search", null,
+        global ? "global" : "product", global ? null : productScopes.First(), null);
+    var query = new AdminAuditQuery(actorUserId, action, targetType, targetId, outcome, correlationId,
+        from, until, limit ?? 50, before, scopedIds);
+    AdminAuditPage result;
+    try { result = await catalog.QueryAdminAudit(query, audit); }
+    catch (ArgumentException) { return Results.BadRequest(); }
+    return Results.Ok(new { service = "catalog", items = result.Items, nextCursor = EncodeCatalogAuditCursor(result.NextCursor) });
+}).RequireAuthorization(p => p.RequireRole("Admin"));
+app.MapPost("/api/v1/seller/offers", async (NewOffer input, ClaimsPrincipal user, ICatalog catalog, IInventory inventory) =>
+{
+    if (!await catalog.HasVariant(input.VariantId)) return Results.NotFound();
+    return await inventory.Create(input, user.FindFirstValue("moda:seller-id")!, user.Identity!.Name!);
+}).RequireAuthorization(p => p.RequireRole("Seller"));
+app.MapPut("/api/v1/seller/offers/{id:guid}", (Guid id, OfferChange input, ClaimsPrincipal user, IInventory inventory) =>
+    inventory.Edit(id, input, user.FindFirstValue("moda:seller-id")!)).RequireAuthorization(p => p.RequireRole("Seller"));
+
+app.MapGet("/api/v1/products", async (string? q, string? lang, ICatalog catalog, IInventory inventory,
+    IActiveSellerDirectory sellers, CancellationToken cancellationToken) =>
+{
+    if (!CatalogRules.TryNormalizeLanguage(lang, out var language))
+        return Results.BadRequest(new { error = "lang must be 'tr' or 'en'." });
+    return Results.Ok(new { items = await CatalogQueries.Browse(catalog, inventory, sellers, q?.Trim() ?? "", language, cancellationToken) });
+});
+app.MapGet("/api/catalog/products", async (string? lang, ICatalog catalog, IInventory inventory,
+    IActiveSellerDirectory sellers, CancellationToken cancellationToken) =>
+{
+    if (!CatalogRules.TryNormalizeLanguage(lang, out var language))
+        return Results.BadRequest(new { error = "lang must be 'tr' or 'en'." });
+    return Results.Ok(await CatalogQueries.Browse(catalog, inventory, sellers, "", language, cancellationToken));
+});
+app.MapGet("/api/v1/seller/products", async (string? q, string? lang, ClaimsPrincipal user, ICatalog catalog,
+    IInventory inventory, IActiveSellerDirectory sellers, CancellationToken cancellationToken) =>
+{
+    if (!CatalogRules.TryNormalizeLanguage(lang, out var language))
+        return Results.BadRequest(new { error = "lang must be 'tr' or 'en'." });
+    return Results.Ok(new { items = await CatalogQueries.Browse(catalog, inventory, sellers, q?.Trim() ?? "", language,
+        cancellationToken, sellerId: user.FindFirstValue("moda:seller-id")) });
+}).RequireAuthorization(p => p.RequireRole("Seller"));
+app.MapGet("/api/catalog/products/{slug}", async (string slug, string? lang, ICatalog catalog, IInventory inventory,
+    IActiveSellerDirectory sellers, CancellationToken cancellationToken) =>
+{
+    if (!CatalogRules.TryNormalizeLanguage(lang, out var language))
+        return Results.BadRequest(new { error = "lang must be 'tr' or 'en'." });
+    var product = await CatalogQueries.BySlug(catalog, inventory, sellers, slug, language, cancellationToken);
+    return product is null ? Results.NotFound() : Results.Ok(product);
+});
+app.Run();
+
+static AdminAuditContext CatalogAdminAudit(
+    HttpContext context,
+    ClaimsPrincipal user,
+    string permission,
+    string action,
+    string targetType,
+    string? targetId,
+    string scopeType,
+    string? scopeId,
+    string? reason,
+    string outcome = "succeeded") => new(
+        user.FindFirstValue(ClaimTypes.NameIdentifier) ?? throw new InvalidOperationException("Authenticated Admin has no subject ID."),
+        permission, action, targetType, targetId, scopeType, scopeId, reason, outcome, RequestCorrelation.Get(context));
+
+static async Task<IResult> DenyCatalogAdmin(
+    HttpContext context,
+    ClaimsPrincipal user,
+    ICatalog catalog,
+    string permission,
+    string action,
+    string targetType,
+    string? targetId,
+    string scopeType,
+    string? scopeId)
+{
+    var audit = CatalogAdminAudit(context, user, permission, action, targetType, targetId, scopeType, scopeId,
+        "Missing required Admin grant or scope.", "denied");
+    await catalog.RecordAdminAudit(audit);
+    return Results.Forbid();
+}
+
+static Task AuditCatalogFailure(ICatalog catalog, AdminAuditContext audit, string outcome) =>
+    catalog.RecordAdminAudit(audit with { Outcome = outcome });
+
+static bool TryDecodeCatalogAuditCursor(string? value, out AdminAuditCursor? cursor)
+{
+    cursor = null;
+    if (string.IsNullOrWhiteSpace(value)) return true;
+    if (value.Length > 1024) return false;
+    try
+    {
+        var base64 = value.Replace('-', '+').Replace('_', '/');
+        base64 = base64.PadRight(base64.Length + (4 - base64.Length % 4) % 4, '=');
+        cursor = JsonSerializer.Deserialize<AdminAuditCursor>(Convert.FromBase64String(base64));
+        return cursor is not null && cursor.EventId != Guid.Empty && cursor.OccurredAt.Offset == TimeSpan.Zero;
+    }
+    catch (Exception exception) when (exception is FormatException or JsonException)
+    {
+        cursor = null;
+        return false;
+    }
+}
+
+static string? EncodeCatalogAuditCursor(AdminAuditCursor? cursor) => cursor is null
+    ? null
+    : Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(cursor)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
