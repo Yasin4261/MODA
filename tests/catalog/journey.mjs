@@ -132,7 +132,19 @@ try {
       await page.getByText(turkishCategory, { exact: true }).waitFor()
       await page.getByRole('heading', { name: 'Butik teklifleri', exact: true }).waitFor()
       const turkishOffers = page.getByRole('region', { name: 'M', exact: true })
-      await turkishOffers.getByText('Fiyat', { exact: true }).first().waitFor()
+      try {
+        await turkishOffers.getByText('Fiyat', { exact: true }).first().waitFor()
+      } catch (error) {
+        const diagnostic = {
+          url: page.url(),
+          documentLanguage: await page.locator('html').getAttribute('lang'),
+          selectedLanguage: await page.getByRole('button', { name: 'Türkçe', exact: true }).getAttribute('aria-pressed'),
+          selectedSize: await page.getByRole('radio').evaluateAll(radios => radios.filter(radio => radio.checked).map(radio => radio.value)),
+          offerRegion: await turkishOffers.innerText().catch(() => 'M variant region unavailable'),
+          visiblePageText: await page.locator('body').innerText().catch(() => 'page text unavailable'),
+        }
+        throw new Error(`${error instanceof Error ? error.message : error}\nTurkish product detail diagnostics: ${JSON.stringify(diagnostic)}`)
+      }
       await turkishOffers.getByText('Stok', { exact: true }).first().waitFor()
 
       const response = await page.request.get('/api/v1/products', { params: { q: name, lang: 'tr' } })
