@@ -35,8 +35,8 @@ try {
     if (response.url().includes('/catalog/')) imageEvents.push('response ' + response.status() + ' ' + response.url())
   })
   const photo = { url: '/catalog/canvas-tote.jpg', altText: 'Canvas photo fixture', sortOrder: 0 }
-  const brokenPhoto = { url: '/catalog/missing-gallery-' + slug + '.jpg', altText: 'Broken gallery photo fixture', sortOrder: 20 }
-  const finalPhoto = { url: '/catalog/everyday-sneakers.jpg', altText: 'Sneakers photo fixture', sortOrder: 30 }
+  const brokenPhoto = { url: '/catalog/missing-gallery-' + slug + '.jpg', altText: 'Broken gallery photo fixture', sortOrder: 8 }
+  const finalPhoto = { url: '/catalog/everyday-sneakers.jpg', altText: 'Sneakers photo fixture', sortOrder: 9 }
   const draft = {
     slug,
     translations: { en: { name, category: 'Accessories' }, tr: { name: 'Katalog fotoğrafı ' + runId, category: 'Aksesuar' } },
@@ -101,16 +101,26 @@ try {
   await photoRows.nth(1).getByLabel('Sort order', { exact: true }).fill(String(brokenPhoto.sortOrder))
   await photoInput(2, 'Product photo URL').fill(photo.url)
   await photoInput(2, 'Product photo alt text').fill(photo.altText)
-  await photoRows.nth(2).getByLabel('Sort order', { exact: true }).fill('10')
+  await photoRows.nth(2).getByLabel('Sort order', { exact: true }).fill('7')
   await editor.getByLabel('Change reason', { exact: true }).fill('Set explicit photo order for gallery verification')
   await editor.getByRole('button', { name: 'Save draft', exact: true }).click()
-  await editor.getByText('Draft saved.', { exact: true }).waitFor()
+  try {
+    await editor.getByText('Draft saved.', { exact: true }).waitFor({ timeout: 10000 })
+  } catch (error) {
+    const statuses = await editor.getByRole('status').allTextContents().catch(() => [])
+    const invalidControls = await editor.locator(':invalid').evaluateAll(controls => controls.map(control => ({
+      label: control.getAttribute('aria-label') || control.labels?.[0]?.textContent,
+      value: control.value,
+      validity: control.validationMessage,
+    }))).catch(() => [])
+    throw new Error(`${error instanceof Error ? error.message : error}\nGallery save diagnostics: ${JSON.stringify({ statuses, invalidControls, adminEvents })}`)
+  }
   const orderedPreviewResponse = await admin.request.get(editPath + '/preview?lang=en', { headers })
   assert.equal(orderedPreviewResponse.status(), 200)
   const orderedPreview = await orderedPreviewResponse.json()
   assert.deepEqual(orderedPreview.images.map(image => image.url), [photo.url, brokenPhoto.url, finalPhoto.url],
     'draft preview follows the administrator-assigned image order')
-  assert.deepEqual(orderedPreview.images.map(image => image.sortOrder), [10, 20, 30])
+  assert.deepEqual(orderedPreview.images.map(image => image.sortOrder), [7, 8, 9])
 
   assert.equal((await seller.request.post(editPath + '/publish', { headers })).status(), 403)
   await editor.getByLabel('Change reason', { exact: true }).fill('Publish the ordered gallery test product')
@@ -144,7 +154,7 @@ try {
   const expectedPhotoUrls = [photo.url, brokenPhoto.url, finalPhoto.url]
   assert.deepEqual(published.images.map(image => image.url), expectedPhotoUrls,
     'the published product preserves the administrator-assigned photo order')
-  assert.deepEqual(published.images.map(image => image.sortOrder), [10, 20, 30])
+  assert.deepEqual(published.images.map(image => image.sortOrder), [7, 8, 9])
 
   const photoChoices = gallery.getByRole('group', { name: 'Choose a photo', exact: true })
   const thumbnails = photoChoices.getByRole('button')
