@@ -279,6 +279,9 @@ try {
       await saveOffer(denizSeller, '750', '0', 'Update offer')
       await saveOffer(kiyiSeller, '795', '0', 'Update offer')
       await customer.reload({ waitUntil: 'domcontentloaded' })
+      const mediumAfterReload = customer.getByRole('radio', { name: 'M', exact: true })
+      await mediumAfterReload.click()
+      assert.equal(await mediumAfterReload.isChecked(), true, 'M is selected again after reloading the product page')
       const soldOut = customer.getByRole('region', { name: 'M', exact: true })
       await soldOut.getByRole('status').filter({ hasText: 'This size is sold out across boutiques.' }).waitFor()
       assert.equal(await soldOut.getByRole('button', { name: 'Add to cart', exact: true }).count(), 0,
