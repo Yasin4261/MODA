@@ -123,9 +123,9 @@ try {
   assert.deepEqual(orderedPreview.images.map(image => image.sortOrder), [7, 8, 9])
 
   assert.equal((await seller.request.post(editPath + '/publish', { headers })).status(), 403)
-  await editor.getByLabel('Change reason', { exact: true }).fill('Publish the ordered gallery test product')
+  await editor.locator('form textarea').last().fill('Publish the ordered gallery test product')
   const publication = admin.waitForResponse(response => response.url().endsWith(editPath + '/publish'))
-  await editor.getByRole('button', { name: 'Publish draft', exact: true }).click()
+  await editor.getByRole('button', { name: 'Publish', exact: true }).click()
   assert.equal((await publication).status(), 204)
 
   await mobile.goto('/')
@@ -190,8 +190,10 @@ try {
 
   await mobile.getByRole('button', { name: 'Türkçe', exact: true }).click()
   const turkishGallery = mobile.getByRole('region', { name: 'Ürün fotoğraf galerisi', exact: true })
-  await turkishGallery.getByRole('group', { name: 'Fotoğraf seçin', exact: true }).waitFor()
+  const turkishThumbnails = turkishGallery.getByRole('group', { name: 'Fotoğraf seçin', exact: true }).getByRole('button')
+  await turkishThumbnails.first().waitFor()
   await turkishGallery.getByRole('button', { name: 'Sonraki fotoğraf', exact: true }).waitFor()
+  await turkishThumbnails.nth(1).click()
   await turkishGallery.getByRole('img', { name: 'Fotoğraf yok', exact: true }).waitFor()
   await mobile.waitForFunction(() => document.querySelector('.gallery-count')?.textContent === '2 / 3')
   assert.equal(await turkishGallery.getByRole('button', { name: 'Fotoğrafı göster 2 / 3, Fotoğraf yok', exact: true }).getAttribute('aria-pressed'), 'true')
