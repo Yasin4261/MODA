@@ -623,7 +623,7 @@ try {
     const pending = ui.getByRole('button', { name: 'Search order timeline', exact: true }).click()
     await emptyRouteStarted
     await ui.locator('.admin-order-timeline[aria-busy="true"]').waitFor()
-    await ui.getByRole('status', { name: 'Loading order history…' }).waitFor()
+    await panel.getByRole('status').filter({ hasText: 'Loading order history…' }).waitFor()
     releaseEmptyTimeline()
     await pending
     await ui.getByText('No lifecycle events are available for this order.', { exact: true }).waitFor()
