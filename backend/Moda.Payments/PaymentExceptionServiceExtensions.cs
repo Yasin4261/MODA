@@ -19,10 +19,23 @@ public static class PaymentExceptionServiceExtensions
                 !string.Equals(context.Request.Headers["X-Moda-Admin-Actor-Type"].ToString(), "admin", StringComparison.Ordinal))
                 throw new PaymentsFailure(StatusCodes.Status403Forbidden, "payment_exception_read_forbidden",
                     "The payment reconciliation read capability is required.");
-            var caseReference = context.Request.Headers["X-Moda-Case-Reference"].ToString().Trim();
-            var reason = context.Request.Headers["X-Moda-Case-Reason"].ToString().Trim();
-            var deniedAudit = new PaymentExceptionAuditContext(actorId, "admin", caseReference, reason,
-                CorrelationId(context), "denied", 0);
+            var rawCaseReference = context.Request.Headers["X-Moda-Case-Reference"].ToString();
+            var caseReference = rawCaseReference;
+            if (!AdminPaymentExceptionsApplication.ValidCaseReference(caseReference))
+            {
+                var invalidCaseAudit = new PaymentExceptionAuditContext(actorId, "admin", "missing-case",
+                    AdminPaymentExceptionsApplication.InvalidCaseContext, CorrelationId(context), "denied", 0);
+                await exceptions.RecordDeniedReadAsync(invalidCaseAudit, cancellationToken);
+                return Results.BadRequest(new { code = "invalid_payment_exception_case" });
+            }
+            var reasonCode = context.Request.Headers["X-Moda-Reason-Code"].ToString();
+            if (!AdminPaymentExceptionsApplication.ValidReasonCode(reasonCode, "succeeded"))
+            {
+                var invalidReasonAudit = new PaymentExceptionAuditContext(actorId, "admin", caseReference,
+                    AdminPaymentExceptionsApplication.InvalidReasonCode, CorrelationId(context), "denied", 0);
+                await exceptions.RecordDeniedReadAsync(invalidReasonAudit, cancellationToken);
+                return Results.BadRequest(new { code = "invalid_payment_exception_reason_code" });
+            }
             var query = context.Request.Query;
             int? limit = null;
             string? cursor = null;
@@ -39,10 +52,12 @@ public static class PaymentExceptionServiceExtensions
                 cursor = cursorValues[0];
             if (!validQuery)
             {
+                var deniedAudit = new PaymentExceptionAuditContext(actorId, "admin", caseReference,
+                    AdminPaymentExceptionsApplication.InvalidPagination, CorrelationId(context), "denied", 0);
                 await exceptions.RecordDeniedReadAsync(deniedAudit, cancellationToken);
                 return Results.BadRequest(new { code = "invalid_payment_exception_query" });
             }
-            var audit = new PaymentExceptionAuditContext(actorId, "admin", caseReference, reason,
+            var audit = new PaymentExceptionAuditContext(actorId, "admin", caseReference, reasonCode,
                 CorrelationId(context), "succeeded", 0);
             var page = await exceptions.ReadAsync(limit, cursor, audit, cancellationToken);
             return Results.Ok(page);
@@ -61,12 +76,16 @@ public static class PaymentExceptionServiceExtensions
                     "The payment reconciliation read capability is required to record this denial.");
             var actorType = context.Request.Headers["X-Moda-Admin-Actor-Type"].ToString();
             if (actorType is not ("admin" or "seller" or "customer" or "anonymous" or "other")) actorType = "other";
-            var caseReference = context.Request.Headers["X-Moda-Case-Reference"].ToString().Trim();
-            var reason = context.Request.Headers["X-Moda-Case-Reason"].ToString().Trim();
-            if (!AdminPaymentExceptionsApplication.ValidCaseReference(caseReference)) caseReference = "missing-case";
-            if (!AdminPaymentExceptionsApplication.ValidReason(reason))
-                reason = "A valid case reference and reason were not supplied.";
-            var audit = new PaymentExceptionAuditContext(actorId, actorType, caseReference, reason,
+            var caseReference = context.Request.Headers["X-Moda-Case-Reference"].ToString();
+            var reasonCode = context.Request.Headers["X-Moda-Reason-Code"].ToString();
+            if (!AdminPaymentExceptionsApplication.ValidCaseReference(caseReference))
+            {
+                caseReference = "missing-case";
+                reasonCode = AdminPaymentExceptionsApplication.InvalidCaseContext;
+            }
+            else if (!AdminPaymentExceptionsApplication.ValidDeniedReasonCode(reasonCode))
+                reasonCode = AdminPaymentExceptionsApplication.InvalidReasonCode;
+            var audit = new PaymentExceptionAuditContext(actorId, actorType, caseReference, reasonCode,
                 CorrelationId(context), "denied", 0);
             await exceptions.RecordDeniedReadAsync(audit, cancellationToken);
             return Results.NoContent();

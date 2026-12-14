@@ -13,11 +13,17 @@ public sealed record PaymentExceptionPage(PaymentExceptionItem[] Items, string? 
 public sealed record PaymentExceptionCursor(DateTimeOffset UpdatedAt, Guid AttemptId);
 
 public sealed record PaymentExceptionAuditContext(string ActorId, string ActorType,
-    string CaseReference, string Reason, string CorrelationId, string Outcome, int ResultCount);
+    string CaseReference, string ReasonCode, string CorrelationId, string Outcome, int ResultCount);
 
 public sealed class AdminPaymentExceptionsApplication(PaymentExceptionStore store)
 {
     public const string Capability = "payments.reconciliation.read";
+    public const string LateCaptureReview = "late_capture_review";
+    public const string InvalidCaseContext = "invalid_case_context";
+    public const string InvalidReasonCode = "invalid_reason_code";
+    public const string InvalidPagination = "invalid_pagination";
+    public const string MissingRequestMarker = "missing_request_marker";
+    public const string DeniedRoleOrGrant = "denied_role_or_grant";
     public const int DefaultLimit = 25;
     public const int MaximumLimit = 50;
 
@@ -28,13 +34,23 @@ public sealed class AdminPaymentExceptionsApplication(PaymentExceptionStore stor
         var limit = requestedLimit ?? DefaultLimit;
         if (limit is < 1 or > MaximumLimit)
         {
-            await RecordDeniedReadAsync(audit with { Outcome = "denied", ResultCount = 0 }, cancellationToken);
+            await RecordDeniedReadAsync(audit with
+            {
+                ReasonCode = InvalidPagination,
+                Outcome = "denied",
+                ResultCount = 0,
+            }, cancellationToken);
             throw new PaymentsFailure(400, "invalid_payment_exception_limit",
                 $"The result limit must be between 1 and {MaximumLimit}.");
         }
         if (!TryDecodeCursor(cursorText, out var cursor))
         {
-            await RecordDeniedReadAsync(audit with { Outcome = "denied", ResultCount = 0 }, cancellationToken);
+            await RecordDeniedReadAsync(audit with
+            {
+                ReasonCode = InvalidPagination,
+                Outcome = "denied",
+                ResultCount = 0,
+            }, cancellationToken);
             throw new PaymentsFailure(400, "invalid_payment_exception_cursor", "The payment exception cursor is invalid.");
         }
         return await store.ReadAsync(limit, cursor, audit, cancellationToken);
@@ -74,17 +90,25 @@ public sealed class AdminPaymentExceptionsApplication(PaymentExceptionStore stor
     {
         if (string.IsNullOrWhiteSpace(audit.ActorId) || audit.ActorId.Length > 450 || audit.ActorId.Any(char.IsControl) ||
             audit.ActorType is not ("admin" or "seller" or "customer" or "anonymous" or "other") ||
-            !ValidCaseReference(audit.CaseReference) || !ValidReason(audit.Reason) ||
+            !ValidCaseReference(audit.CaseReference) || !ValidReasonCode(audit.ReasonCode, outcome) ||
             string.IsNullOrWhiteSpace(audit.CorrelationId) || audit.CorrelationId.Length > 128 ||
             audit.CorrelationId.Any(char.IsControl) || audit.Outcome != outcome || audit.ResultCount is < 0 or > MaximumLimit)
             throw new PaymentsFailure(400, "invalid_payment_exception_audit", "The payment exception access audit context is invalid.");
     }
 
     public static bool ValidCaseReference(string? value) =>
-        value is { Length: >= 3 and <= 64 } && !value.Any(char.IsControl) && value.Trim() == value;
+        value is { Length: >= 3 and <= 64 } && IsAsciiAlphaNumeric(value[0]) && IsAsciiAlphaNumeric(value[^1]) &&
+        value.All(character => IsAsciiAlphaNumeric(character) || character is '-' or '_' or '.');
 
-    public static bool ValidReason(string? value) =>
-        value is { Length: >= 5 and <= 400 } && !value.Any(char.IsControl) && value.Trim() == value;
+    public static bool ValidReasonCode(string? value, string outcome) => outcome == "succeeded"
+        ? value == LateCaptureReview
+        : ValidDeniedReasonCode(value);
+
+    public static bool ValidDeniedReasonCode(string? value) => value is
+        InvalidCaseContext or InvalidReasonCode or InvalidPagination or MissingRequestMarker or DeniedRoleOrGrant;
+
+    private static bool IsAsciiAlphaNumeric(char value) =>
+        value is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9';
 }
 
 public sealed class PaymentExceptionStore(NpgsqlDataSource database)
@@ -161,7 +185,7 @@ public sealed class PaymentExceptionStore(NpgsqlDataSource database)
         await using var command = new NpgsqlCommand("""
             INSERT INTO payment_admin_audit_events
                 (id,actor_id,actor_type,permission,action,target_type,scope_type,scope_id,
-                 case_reference,reason,outcome,correlation_id,result_count)
+                 case_reference,reason_code,outcome,correlation_id,result_count)
             VALUES($1,$2,$3,'payments.reconciliation.read','payment-exception-list-read',
                    'payment-exception-list','global','*',$4,$5,$6,$7,$8)
             """, connection, transaction);
@@ -169,7 +193,7 @@ public sealed class PaymentExceptionStore(NpgsqlDataSource database)
         command.Parameters.AddWithValue(audit.ActorId);
         command.Parameters.AddWithValue(audit.ActorType);
         command.Parameters.AddWithValue(audit.CaseReference);
-        command.Parameters.AddWithValue(audit.Reason);
+        command.Parameters.AddWithValue(audit.ReasonCode);
         command.Parameters.AddWithValue(audit.Outcome);
         command.Parameters.AddWithValue(audit.CorrelationId);
         command.Parameters.AddWithValue(audit.ResultCount);

@@ -23,28 +23,30 @@ const copy = {
     lead: 'Yalnızca yerel simülatörde uzlaştırma bekleyen kayıtları inceleyin.',
     badge: 'YEREL SİMÜLATÖR · SALT OKUNUR',
     warning: 'Bu liste para hareketi başlatmaz. Tahsilat, iade, serbest bırakma veya hakediş işlemi yapamaz.',
-    caseReference: 'Destek vaka referansı', reason: 'İnceleme gerekçesi', load: 'Kayıtları getir', more: 'Daha eski kayıtları getir',
-    reasonPrivacy: 'Gerekçeye müşteri veya ödeme verisi yazmayın.',
+    caseReference: 'Destek vaka referansı', reason: 'İnceleme nedeni', load: 'Kayıtları getir', more: 'Daha eski kayıtları getir',
+    casePrivacy: 'Opak bir vaka kimliği kullanın; müşteri veya ödeme verisi yazmayın.',
+    lateCaptureReview: 'Geç tahsilat incelemesi',
     loading: 'Ödeme kayıtları yükleniyor…', empty: 'İnceleme bekleyen ödeme kaydı yok.',
     failure: 'Kayıtlar yüklenemedi. Yetkiyi ve vaka bilgilerini kontrol edip yeniden deneyin.',
     attempt: 'Ödeme denemesi', order: 'Sipariş', provider: 'Sağlayıcı', providerValue: 'Yerel simülatör',
     status: 'Durum', statusValue: 'Uzlaştırma bekliyor', amount: 'Tutar',
     capturedAt: 'Tahsilat bildirimi', updatedAt: 'Son güncelleme', event: 'Olay kimliği', reasonCode: 'İnceleme nedeni',
-    required: 'En az 3 karakterli vaka referansı ve en az 5 karakterli gerekçe girin.',
+    required: '3–64 karakterli geçerli vaka referansı seçin.',
   },
   en: {
     title: 'Payment review queue',
     lead: 'Review only local simulator records that need reconciliation.',
     badge: 'LOCAL SIMULATOR · READ ONLY',
     warning: 'This list cannot move money. It cannot capture, refund, release, or pay out funds.',
-    caseReference: 'Support case reference', reason: 'Review reason', load: 'Load records', more: 'Load older records',
-    reasonPrivacy: 'Do not include customer or payment data in the reason.',
+    caseReference: 'Support case reference', reason: 'Review reason code', load: 'Load records', more: 'Load older records',
+    casePrivacy: 'Use an opaque case reference; do not include customer or payment data.',
+    lateCaptureReview: 'Late capture review',
     loading: 'Loading payment records…', empty: 'No payment records need review.',
     failure: 'Could not load records. Check the grant and case details, then try again.',
     attempt: 'Payment attempt', order: 'Order', provider: 'Provider', providerValue: 'Local simulator',
     status: 'Status', statusValue: 'Reconciliation required', amount: 'Amount',
     capturedAt: 'Capture reported', updatedAt: 'Last updated', event: 'Event ID', reasonCode: 'Review reason code',
-    required: 'Enter a case reference of at least 3 characters and a reason of at least 5 characters.',
+    required: 'Enter a valid 3–64 character case reference.',
   },
 } as const
 
@@ -54,7 +56,7 @@ export function AdminPaymentExceptions({ language = 'tr' }: { language?: 'tr' | 
     style: 'currency', currency: 'TRY',
   })
   const [caseReference, setCaseReference] = useState('')
-  const [reason, setReason] = useState('')
+  const [reasonCode, setReasonCode] = useState('late_capture_review')
   const [items, setItems] = useState<PaymentException[]>([])
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
@@ -63,7 +65,7 @@ export function AdminPaymentExceptions({ language = 'tr' }: { language?: 'tr' | 
 
   async function load(cursor?: string) {
     setError('')
-    if (caseReference.trim().length < 3 || reason.trim().length < 5) {
+    if (caseReference.trim().length < 3) {
       setError(t.required)
       return
     }
@@ -75,7 +77,7 @@ export function AdminPaymentExceptions({ language = 'tr' }: { language?: 'tr' | 
       const response = await request('admin/payment-exceptions?' + params.toString(), 'GET', undefined, {
         headers: {
           'X-Moda-Case-Reference': caseReference.trim(),
-          'X-Moda-Case-Reason': reason.trim(),
+          'X-Moda-Reason-Code': reasonCode,
         },
       })
       const page = await response.json() as PaymentExceptionPage
@@ -97,10 +99,12 @@ export function AdminPaymentExceptions({ language = 'tr' }: { language?: 'tr' | 
     </div>
     <p className="payment-exceptions-policy" role="note">{t.warning}</p>
     <form className="payment-exceptions-form" onSubmit={event => { event.preventDefault(); void load() }}>
-      <label>{t.caseReference}<input required minLength={3} maxLength={64} value={caseReference}
-        onChange={event => setCaseReference(event.target.value)} /></label>
-      <label>{t.reason}<textarea required minLength={5} maxLength={400} rows={3} value={reason}
-        onChange={event => setReason(event.target.value)} /><small className="payment-exceptions-reason-note">{t.reasonPrivacy}</small></label>
+      <label>{t.caseReference}<input required minLength={3} maxLength={64}
+        pattern="[A-Za-z0-9][A-Za-z0-9._-]{1,62}[A-Za-z0-9]" value={caseReference}
+        onChange={event => setCaseReference(event.target.value)} /><small className="payment-exceptions-case-note">{t.casePrivacy}</small></label>
+      <label>{t.reason}<select required value={reasonCode} onChange={event => setReasonCode(event.target.value)}>
+        <option value="late_capture_review">{t.lateCaptureReview}</option>
+      </select></label>
       <button type="submit" disabled={busy}>{t.load}</button>
     </form>
     {error && <p className="payment-exceptions-error" role="alert">{error}</p>}

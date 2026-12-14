@@ -29,8 +29,13 @@ const paymentsDb = new pg.Client({
 const route = '/api/v1/admin/payment-exceptions'
 const capability = 'payments.reconciliation.read'
 const caseReference = `CASE-${runId}`
-const accessReason = 'Review synthetic payment reconciliation exceptions'
-const caseHeaders = { ...headers, 'X-Moda-Case-Reference': caseReference, 'X-Moda-Case-Reason': accessReason }
+const reasonCode = 'late_capture_review'
+const piiReason = 'customer@example.com payment card 4111-1111-1111-1111'
+const safeReasonCodes = new Set([
+  'late_capture_review', 'invalid_case_context', 'invalid_reason_code', 'invalid_pagination',
+  'missing_request_marker', 'denied_role_or_grant',
+])
+const caseHeaders = { ...headers, 'X-Moda-Case-Reference': caseReference, 'X-Moda-Reason-Code': reasonCode }
 let operatorId
 let capabilityGranted = false
 let paymentsDbConnected = false
@@ -96,10 +101,13 @@ async function createReconciliation(label) {
 async function readAudit(correlationId) {
   const result = await paymentsDb.query(`
     SELECT actor_id,actor_type,permission,action,target_type,scope_type,scope_id,
-           case_reference,reason,outcome,correlation_id,result_count,created_at
+           case_reference,reason_code,outcome,correlation_id,result_count,created_at
     FROM payment_admin_audit_events WHERE correlation_id=$1
   `, [correlationId])
   assert.equal(result.rowCount, 1, 'one Payments-owned audit record is persisted per request')
+  assert.ok(safeReasonCodes.has(result.rows[0].reason_code), 'audit reason is always an allowlisted code')
+  assert.match(result.rows[0].case_reference, /^[A-Za-z0-9][A-Za-z0-9._-]{1,62}[A-Za-z0-9]$/,
+    'audit case references use the opaque ASCII identifier format')
   return result.rows[0]
 }
 
@@ -173,6 +181,30 @@ try {
   assert.equal(wrongGatewaySettlementRun.status, 401,
     'the shared Payments key is rejected as the gateway credential for settlement simulations')
 
+  const invalidAdminCase = await operator.get(route, { headers: {
+    ...headers,
+    'X-Moda-Case-Reference': 'Case-PII@example.com',
+    'X-Moda-Reason-Code': piiReason,
+    'X-Moda-Case-Reason': piiReason,
+  } })
+  assert.equal(invalidAdminCase.status(), 400, 'invalid Admin case and reason input are denied')
+  const invalidAdminCaseAudit = await readAudit(invalidAdminCase.headers()['x-correlation-id'])
+  assert.equal(invalidAdminCaseAudit.case_reference, 'missing-case')
+  assert.equal(invalidAdminCaseAudit.reason_code, 'invalid_case_context')
+  assert.ok(!JSON.stringify(invalidAdminCaseAudit).includes(piiReason), 'untrusted case and reason text are not persisted')
+
+  const invalidAdminReason = await operator.get(route, { headers: {
+    ...headers,
+    'X-Moda-Case-Reference': caseReference,
+    'X-Moda-Reason-Code': piiReason,
+    'X-Moda-Case-Reason': piiReason,
+  } })
+  assert.equal(invalidAdminReason.status(), 400, 'unrecognized reason codes are denied')
+  const invalidAdminReasonAudit = await readAudit(invalidAdminReason.headers()['x-correlation-id'])
+  assert.equal(invalidAdminReasonAudit.case_reference, caseReference)
+  assert.equal(invalidAdminReasonAudit.reason_code, 'invalid_reason_code')
+  assert.ok(!JSON.stringify(invalidAdminReasonAudit).includes(piiReason), 'untrusted reason text is not persisted')
+
   const operatorDenied = await operator.get(route, { headers: caseHeaders })
   assert.equal(operatorDenied.status(), 403, 'an Admin without the global read grant is denied')
   const operatorDeniedAudit = await readAudit(operatorDenied.headers()['x-correlation-id'])
@@ -182,16 +214,18 @@ try {
   assert.equal(operatorDeniedAudit.scope_type, 'global')
   assert.equal(operatorDeniedAudit.scope_id, '*')
   assert.equal(operatorDeniedAudit.case_reference, caseReference)
-  assert.equal(operatorDeniedAudit.reason, accessReason)
+  assert.equal(operatorDeniedAudit.reason_code, 'denied_role_or_grant')
   assert.equal(operatorDeniedAudit.outcome, 'denied')
   assert.equal(operatorDeniedAudit.result_count, 0)
-  for (let index = 1; index < 10; index++) {
+  for (let index = 3; index < 10; index++) {
     const denied = await operator.get(route, { headers: {
       ...caseHeaders,
       'X-Forwarded-For': `198.51.100.${index}`,
     } })
     assert.equal(denied.status(), 403, `grantless Admin denial ${index + 1} remains audited below the limit`)
-    assert.equal((await readAudit(denied.headers()['x-correlation-id'])).actor_id, operatorId)
+    const audit = await readAudit(denied.headers()['x-correlation-id'])
+    assert.equal(audit.actor_id, operatorId)
+    assert.equal(audit.reason_code, 'denied_role_or_grant')
   }
   const throttled = await operator.get(route, { headers: {
     ...caseHeaders, 'X-Forwarded-For': '203.0.113.200',
@@ -203,6 +237,7 @@ try {
 
   const forgedSellerRequest = await seller.get(route, { headers: {
     ...caseHeaders,
+    'X-Moda-Case-Reason': piiReason,
     'X-Moda-Admin-Id': adminSession.id,
     'X-Moda-Admin-Actor-Type': 'admin',
     'X-Moda-Admin-Capability': capability,
@@ -214,17 +249,14 @@ try {
   assert.equal(sellerDeniedAudit.actor_id, sellerSession.subjectId, 'the gateway audits the verified seller identity')
   assert.equal(sellerDeniedAudit.actor_type, 'seller')
   assert.equal(sellerDeniedAudit.outcome, 'denied')
+  assert.equal(sellerDeniedAudit.reason_code, 'denied_role_or_grant', 'a denied Seller receives a server-selected generic code')
+  assert.equal(sellerDeniedAudit.case_reference, caseReference)
+  assert.ok(!JSON.stringify(sellerDeniedAudit).includes(piiReason), 'denied Seller free text is ignored')
 
   const anonymousDenied = await anonymous.get(route, { headers })
   assert.equal(anonymousDenied.status(), 401)
   assert.equal(await readAuditCount(anonymousDenied.headers()['x-correlation-id']), 0,
     'anonymous requests are rejected before Payments and cannot create audit writes')
-
-  const missingContext = await admin.get(route, { headers: { ...headers, 'X-Moda-Case-Reference': caseReference } })
-  assert.equal(missingContext.status(), 400, 'case reason is mandatory before a read')
-  const invalidContextAudit = await readAudit(missingContext.headers()['x-correlation-id'])
-  assert.equal(invalidContextAudit.outcome, 'denied')
-  assert.equal(invalidContextAudit.case_reference, caseReference)
 
   const granted = await admin.put(`/api/v1/admin/accounts/${operatorId}/grants`, {
     headers,
@@ -250,7 +282,7 @@ try {
   assert.equal(firstPageAudit.scope_type, 'global')
   assert.equal(firstPageAudit.scope_id, '*')
   assert.equal(firstPageAudit.case_reference, caseReference)
-  assert.equal(firstPageAudit.reason, accessReason)
+  assert.equal(firstPageAudit.reason_code, reasonCode)
   assert.equal(firstPageAudit.outcome, 'succeeded')
   assert.equal(firstPageAudit.result_count, 1)
 
@@ -283,43 +315,59 @@ try {
   assert.equal(invalidLimit.status(), 400)
   const invalidLimitAudit = await readAudit(invalidLimit.headers()['x-correlation-id'])
   assert.equal(invalidLimitAudit.outcome, 'denied', 'invalid pagination attempts are also audited')
+  assert.equal(invalidLimitAudit.reason_code, 'invalid_pagination')
 
   const invalidTextLimit = await admin.get(route, { params: { limit: 'not-a-number' }, headers: caseHeaders })
   assert.equal(invalidTextLimit.status(), 400, 'raw pagination text is parsed by Payments')
-  assert.equal((await readAudit(invalidTextLimit.headers()['x-correlation-id'])).outcome, 'denied')
+  const invalidTextAudit = await readAudit(invalidTextLimit.headers()['x-correlation-id'])
+  assert.equal(invalidTextAudit.outcome, 'denied')
+  assert.equal(invalidTextAudit.reason_code, 'invalid_pagination')
   const duplicateLimit = await admin.get(`${route}?limit=1&limit=2`, { headers: caseHeaders })
   assert.equal(duplicateLimit.status(), 400, 'duplicate limit values are rejected after reaching Payments')
-  assert.equal((await readAudit(duplicateLimit.headers()['x-correlation-id'])).outcome, 'denied')
+  const duplicateLimitAudit = await readAudit(duplicateLimit.headers()['x-correlation-id'])
+  assert.equal(duplicateLimitAudit.outcome, 'denied')
+  assert.equal(duplicateLimitAudit.reason_code, 'invalid_pagination')
   const overflowLimit = await admin.get(`${route}?limit=999999999999999999999999999999`, { headers: caseHeaders })
   assert.equal(overflowLimit.status(), 400, 'integer overflow is rejected and denied-audited')
-  assert.equal((await readAudit(overflowLimit.headers()['x-correlation-id'])).outcome, 'denied')
+  const overflowLimitAudit = await readAudit(overflowLimit.headers()['x-correlation-id'])
+  assert.equal(overflowLimitAudit.outcome, 'denied')
+  assert.equal(overflowLimitAudit.reason_code, 'invalid_pagination')
 
-  for (const viewport of [
-    { width: 320, height: 844, isMobile: true, hasTouch: true },
-    { width: 768, height: 1024 },
-    { width: 1440, height: 900 },
-  ]) {
-    const page = await browser.newPage({ baseURL, viewport: { width: viewport.width, height: viewport.height },
-      isMobile: viewport.isMobile, hasTouch: viewport.hasTouch })
-    try {
-      await signInPage(page, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local')
-      await page.goto('/admin', { waitUntil: 'domcontentloaded' })
-      const workspace = page.locator('.admin-payment-exceptions')
-      await workspace.getByRole('heading', { name: 'Payment review queue', exact: true }).waitFor()
-      await workspace.getByText('LOCAL SIMULATOR · READ ONLY', { exact: true }).waitFor()
-      await workspace.getByLabel('Support case reference').fill(`CASE-UI-${runId}`)
-      await workspace.getByLabel('Review reason').fill('Review the latest synthetic exception')
-      await workspace.getByText('Do not include customer or payment data in the reason.', { exact: true }).waitFor()
-      await workspace.getByRole('button', { name: 'Load records', exact: true }).click()
-      for (const exception of exceptions)
-        await workspace.getByText(exception.attempt.attemptId, { exact: true }).waitFor()
-      assert.ok(await workspace.getByRole('note').textContent().then(value => value?.includes('cannot move money')))
+  const page = await browser.newPage({ baseURL, viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true })
+  try {
+    await signInPage(page, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local')
+    await page.goto('/admin', { waitUntil: 'domcontentloaded' })
+    const workspace = page.locator('.admin-payment-exceptions')
+    await workspace.getByRole('heading', { name: 'Payment review queue', exact: true }).waitFor()
+    await workspace.getByText('LOCAL SIMULATOR · READ ONLY', { exact: true }).waitFor()
+    await workspace.getByLabel('Support case reference').fill(`CASE-UI-${runId}`)
+    await workspace.getByLabel('Review reason code').selectOption('late_capture_review')
+    await workspace.getByText('Use an opaque case reference; do not include customer or payment data.', { exact: true }).waitFor()
+    const queueResponsePromise = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v1/admin/payment-exceptions' &&
+      response.request().method() === 'GET')
+    await workspace.getByRole('button', { name: 'Load records', exact: true }).click()
+    const queueResponse = await queueResponsePromise
+    assert.equal(queueResponse.status(), 200, 'the granted Admin route succeeds before checking the returned records')
+    const returnedPage = await queueResponse.json()
+    const returnedIds = new Set(returnedPage.items.map(item => item.attemptId))
+    for (const exception of exceptions) {
+      assert.ok(returnedIds.has(exception.attempt.attemptId), 'the page includes each synthetic exception fixture')
+      await workspace.getByText(exception.attempt.attemptId, { exact: true }).waitFor()
+    }
+    assert.ok(await workspace.getByRole('note').textContent().then(value => value?.includes('cannot move money')))
+    assert.equal(await workspace.getByRole('button', { name: /capture|refund|payout|release/i }).count(), 0,
+      'the exception queue exposes no payment mutation actions')
+    for (const viewport of [
+      { width: 320, height: 844 },
+      { width: 768, height: 1024 },
+      { width: 1440, height: 900 },
+    ]) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height })
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
         `Admin payment exception list fits ${viewport.width}px without horizontal scrolling`)
-      assert.equal(await workspace.getByRole('button', { name: /capture|refund|payout|release/i }).count(), 0,
-        'the exception queue exposes no payment mutation actions')
-    } finally { await page.close() }
-  }
+    }
+  } finally { await page.close() }
 
   console.log('Verified Payments-owned read-only local exception queue, scoped authorization, audit, paging and responsive Admin views:', runId)
 } finally {

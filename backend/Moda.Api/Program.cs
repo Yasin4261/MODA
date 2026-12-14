@@ -215,30 +215,40 @@ app.MapGet("/api/v1/admin/payment-exceptions", async (HttpContext context, Claim
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
         return;
     }
-    var validCase = PaymentExceptionsGateway.IsValidCaseReference(
-        context.Request.Headers["X-Moda-Case-Reference"].ToString().Trim());
-    var validReason = PaymentExceptionsGateway.IsValidReason(
-        context.Request.Headers["X-Moda-Case-Reason"].ToString().Trim());
-    var validQuery = context.Request.Query.Keys.All(key => key is "limit" or "cursor");
-    if (!validCase || !validReason || !validQuery)
+    var caseReference = context.Request.Headers["X-Moda-Case-Reference"].ToString();
+    if (!PaymentExceptionsGateway.IsValidCaseReference(caseReference))
     {
-        await gateway.RecordDeniedRead(context, user);
+        await gateway.RecordDeniedRead(context, user, PaymentExceptionsGateway.InvalidCaseContext, "missing-case");
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+    var reasonCode = context.Request.Headers["X-Moda-Reason-Code"].ToString();
+    if (!PaymentExceptionsGateway.IsSuccessfulReasonCode(reasonCode))
+    {
+        await gateway.RecordDeniedRead(context, user, PaymentExceptionsGateway.InvalidReasonCode, caseReference);
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+    var validQuery = context.Request.Query.Keys.All(key => key is "limit" or "cursor");
+    if (!validQuery)
+    {
+        await gateway.RecordDeniedRead(context, user, PaymentExceptionsGateway.InvalidPagination, caseReference);
         context.Response.StatusCode = StatusCodes.Status400BadRequest;
         return;
     }
     if (context.Request.Headers["X-Moda-Request"] != "1")
     {
-        await gateway.RecordDeniedRead(context, user);
+        await gateway.RecordDeniedRead(context, user, PaymentExceptionsGateway.MissingRequestMarker, caseReference);
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
         return;
     }
     if (!user.IsInRole("Admin") || !authorization.HasGlobal(user, "payments.reconciliation.read"))
     {
-        await gateway.RecordDeniedRead(context, user);
+        await gateway.RecordDeniedRead(context, user, PaymentExceptionsGateway.DeniedRoleOrGrant, caseReference);
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
         return;
     }
-    await gateway.RelayRead(context, user);
+    await gateway.RelayRead(context, user, reasonCode);
 }).RequireRateLimiting("payment-exceptions-admin").RequireAuthorization().AllowAnonymous();
 app.MapPost("/internal/v1/catalog/variants", CheckoutCatalog.ReadVariants);
 

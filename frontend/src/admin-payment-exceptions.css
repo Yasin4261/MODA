@@ -53,9 +53,8 @@
   background: #fff;
 }
 .payment-exceptions-form label { display: grid; gap: .4rem; min-width: 0; color: #49463f; font-size: .9rem; }
-.payment-exceptions-reason-note { color: #68645e; font-size: .78rem; line-height: 1.4; }
 .payment-exceptions-form input,
-.payment-exceptions-form textarea {
+.payment-exceptions-form select {
   width: 100%;
   min-width: 0;
   max-width: 100%;
@@ -65,9 +64,10 @@
   background: #fff;
   font: inherit;
 }
-.payment-exceptions-form input { min-height: 44px; }
-.payment-exceptions-form textarea { min-height: 5.5rem; resize: vertical; }
+.payment-exceptions-form input,
+.payment-exceptions-form select { min-height: 44px; }
 .payment-exceptions-form button { min-height: 44px; justify-self: start; }
+.payment-exceptions-case-note { color: #68645e; font-size: .78rem; line-height: 1.4; }
 .payment-exceptions-error { margin: 0; color: #9a342b; line-height: 1.5; }
 .payment-exceptions-status,
 .payment-exceptions-empty { margin: 0; color: #625e58; line-height: 1.5; }
