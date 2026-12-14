@@ -91,10 +91,15 @@ jobs:
           path: ${{ runner.temp }}/payment-exceptions.log
           if-no-files-found: ignore
           retention-days: 1
-      - name: Verify weekly settlement report simulation
-        run: docker compose run --rm --entrypoint node catalog-test settlement-simulation.mjs
       - name: Verify seller fulfillment and return requests
         run: docker compose run --rm --entrypoint node catalog-test fulfillment.mjs
+      - name: Verify weekly settlement report simulation
+        run: docker compose run --rm --entrypoint node catalog-test settlement-simulation.mjs
+      - name: Verify pilot state survives service restarts
+        run: |
+          docker compose restart api checkout fulfillment payments
+          docker compose up -d --wait
+          docker compose run --rm --entrypoint node catalog-test pilot-restart.mjs
       - name: Verify payment state survives restart
         run: |
           docker compose restart payments

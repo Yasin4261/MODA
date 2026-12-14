@@ -8,6 +8,9 @@ const baseURL = 'http://storefront'
 const slug = process.env.MODA_TEST_SLUG
 assert.ok(slug && /^[a-z0-9-]+$/.test(slug), 'Set MODA_TEST_SLUG to the two-seller fixture from journey.mjs')
 const runId = slug + '-settlement-' + Date.now().toString(36) + '-' + randomUUID().slice(0, 6)
+const fulfillmentFlow = JSON.parse(await readFile('/teststate/fulfillment-flow.json', 'utf8'))
+assert.ok(fulfillmentFlow.orderId && fulfillmentFlow.paymentAttemptId && fulfillmentFlow.returnRequestId,
+  'the preceding two-boutique fulfillment journey stores its synthetic order, payment and return IDs')
 const headers = { 'X-Moda-Request': '1' }
 const customerPassword = 'Local-settlement-customer-1!'
 const customer = await playwrightRequest.newContext({ baseURL })
@@ -164,10 +167,11 @@ try {
   assert.equal(returnRequest.status(), 201)
   assert.equal((await returnRequest.json()).status, 'requested')
 
-  // The preceding payments journey captured a two-seller order in this same weekly window.
-  // Settlement is a window-wide report, so include that fixture in the expected totals.
+  // Settlement is a window-wide report. It includes the prior payment fixture and the
+  // two-boutique order whose delivered-line return was created by fulfillment.mjs.
   const previousPayment = JSON.parse(await readFile('/teststate/captured-payment.json', 'utf8'))
-  assert.notEqual(previousPayment.orderId, accepted.orderId)
+  assert.ok(previousPayment.orderId !== accepted.orderId && fulfillmentFlow.orderId !== accepted.orderId &&
+    fulfillmentFlow.orderId !== previousPayment.orderId)
   const previousAttemptResponse = await fetch(`http://payments:8080/internal/v1/attempts/${previousPayment.attemptId}`, {
     headers: { 'X-Service-Key': process.env.PAYMENTS_KEY, 'X-Moda-Request': '1' },
   })
@@ -175,6 +179,17 @@ try {
   const previousAttempt = await previousAttemptResponse.json()
   assert.equal(previousAttempt.status, 'captured')
   assert.equal(previousAttempt.orderId, previousPayment.orderId)
+  const fulfillmentAttemptResponse = await fetch(
+    `http://payments:8080/internal/v1/attempts/${fulfillmentFlow.paymentAttemptId}`, {
+      headers: { 'X-Service-Key': process.env.PAYMENTS_KEY, 'X-Moda-Request': '1' },
+    })
+  assert.equal(fulfillmentAttemptResponse.status, 200)
+  const fulfillmentAttempt = await fulfillmentAttemptResponse.json()
+  assert.equal(fulfillmentAttempt.status, 'captured')
+  assert.equal(fulfillmentAttempt.orderId, fulfillmentFlow.orderId)
+  assert.deepEqual(new Set(fulfillmentAttempt.sellerSplits.map(split => split.sellerOrderId)),
+    new Set(Object.values(fulfillmentFlow.sellerOrderIds)),
+    'the captured two-boutique attempt retains both of the returned order\'s seller splits')
 
   const settlementRoute = '/api/v1/admin/settlement-simulation/runs'
   const window = currentIstanbulWeek()
@@ -200,35 +215,51 @@ try {
   assert.equal(firstRun.window.endDate, window.endDate)
   assert.equal(firstRun.window.timeZone, 'Europe/Istanbul')
   assert.equal(firstRun.currency, 'TRY')
-  assert.equal(firstRun.grossCapturedMinor, previousAttempt.amountMinor + attempt.amountMinor)
-  assert.equal(firstRun.unallocatedDeliveryMinor, previousAttempt.nonSellerAmountMinor + attempt.nonSellerAmountMinor)
-  assert.equal(firstRun.unallocatedDeliveryMinor, 18000)
+  const capturedAttempts = [previousAttempt, fulfillmentAttempt, attempt]
+  assert.equal(firstRun.grossCapturedMinor,
+    capturedAttempts.reduce((total, item) => total + item.amountMinor, 0))
+  assert.equal(firstRun.unallocatedDeliveryMinor,
+    capturedAttempts.reduce((total, item) => total + item.nonSellerAmountMinor, 0))
   assert.equal(firstRun.commission.rateBasisPoints, 0)
   assert.equal(firstRun.commission.totalMinor, 0)
   assert.equal(firstRun.commission.postFirstYearPolicy.includes('Undecided'), true)
   assert.equal(firstRun.providerFees.calculated, false)
   assert.equal(firstRun.providerFees.deducted, false)
   assert.equal(firstRun.moneyTransferExecuted, false)
-  assert.equal(firstRun.orders.length, 2)
+  assert.equal(firstRun.orders.length, 3)
   const previousOrderReport = firstRun.orders.find(order => order.orderId === previousPayment.orderId)
+  const fulfillmentOrderReport = firstRun.orders.find(order => order.orderId === fulfillmentFlow.orderId)
   const settlementOrderReport = firstRun.orders.find(order => order.orderId === accepted.orderId)
   assert.ok(previousOrderReport, 'the weekly report includes the prior captured payment in its window')
   assert.equal(previousOrderReport.grossCapturedMinor, previousAttempt.amountMinor)
   assert.equal(previousOrderReport.unallocatedDeliveryMinor, previousAttempt.nonSellerAmountMinor)
+  assert.equal(previousOrderReport.returnReviewRequired, false,
+    'the earlier payment with no return remains unflagged')
+  assert.equal(fulfillmentOrderReport?.grossCapturedMinor, fulfillmentAttempt.amountMinor)
+  assert.equal(fulfillmentOrderReport?.unallocatedDeliveryMinor, fulfillmentAttempt.nonSellerAmountMinor)
+  assert.equal(fulfillmentOrderReport?.returnReviewRequired, true,
+    'the report flags the same captured two-boutique order whose delivered line was returned')
   assert.equal(settlementOrderReport?.grossCapturedMinor, attempt.amountMinor)
   assert.equal(settlementOrderReport?.unallocatedDeliveryMinor, 6000)
   assert.equal(settlementOrderReport?.returnReviewRequired, true,
     'any recorded return request flags the captured order for human review')
   assert.equal(firstRun.sellers.length, 2)
-  const denizReport = firstRun.sellers.find(sellerSummary => sellerSummary.sellerId === 'deniz')
-  const kiyiReport = firstRun.sellers.find(sellerSummary => sellerSummary.sellerId === 'kiyi')
-  const previousDenizSplit = previousAttempt.sellerSplits.find(split => split.sellerId === 'deniz')
-  const previousKiyiSplit = previousAttempt.sellerSplits.find(split => split.sellerId === 'kiyi')
-  assert.ok(denizReport && kiyiReport && previousDenizSplit && previousKiyiSplit)
-  assert.equal(denizReport.grossCapturedMinor, previousDenizSplit.grossAmountMinor + attempt.sellerSplits[0].grossAmountMinor)
-  assert.equal(denizReport.sellerOrderCount, 2)
-  assert.equal(kiyiReport.grossCapturedMinor, previousKiyiSplit.grossAmountMinor)
-  assert.equal(kiyiReport.sellerOrderCount, 1)
+  const expectedSellers = new Map()
+  for (const capturedAttempt of capturedAttempts) {
+    for (const split of capturedAttempt.sellerSplits) {
+      const aggregate = expectedSellers.get(split.sellerId) ?? { gross: 0, sellerOrders: new Set() }
+      aggregate.gross += split.grossAmountMinor
+      aggregate.sellerOrders.add(split.sellerOrderId)
+      expectedSellers.set(split.sellerId, aggregate)
+    }
+  }
+  assert.deepEqual(new Set(firstRun.sellers.map(sellerSummary => sellerSummary.sellerId)), new Set(['deniz', 'kiyi']))
+  for (const sellerSummary of firstRun.sellers) {
+    const expected = expectedSellers.get(sellerSummary.sellerId)
+    assert.ok(expected, `the settlement report includes captured seller splits for ${sellerSummary.sellerId}`)
+    assert.equal(sellerSummary.grossCapturedMinor, expected.gross)
+    assert.equal(sellerSummary.sellerOrderCount, expected.sellerOrders.size)
+  }
   assert.ok(firstRun.sellers.every(sellerSummary =>
     sellerSummary.grossBeforeUnknownProviderFeesMinor === sellerSummary.grossCapturedMinor))
 
@@ -260,7 +291,12 @@ try {
   })
   assert.equal(invalidWindow.status(), 400, 'a reversed window cannot be reported')
 
-  console.log('Verified report-only weekly settlement snapshot, first-year 0% commission, return review flag and idempotent replay:', firstRun.runId)
+  await writeFile('/teststate/pilot-restart.json', JSON.stringify({
+    fulfillment: fulfillmentFlow,
+    settlement: { startDate: window.startDate, endDate: window.endDate, report: firstRun },
+  }, null, 2), 'utf8')
+
+  console.log('Verified the report-only weekly snapshot includes the returned two-boutique order, first-year 0% commission and idempotent replay:', firstRun.runId)
 } catch (error) {
   const detail = String(error instanceof Error ? error.stack ?? error.message : error)
     .split('\n').slice(0, 5).join(' | ').slice(0, 1200)
