@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { chromium } from 'playwright'
 import pg from 'pg'
 import { signInPage } from './mfa.mjs'
@@ -916,6 +916,21 @@ try {
   const returnSnapshotAfterReads = await readReturnSnapshot(accepted.orderId)
   assert.deepEqual(returnSnapshotAfterReads, returnSnapshotBeforeReads,
     'read-only Admin review leaves return request/item counts and statuses unchanged')
+  await mkdir('/teststate', { recursive: true })
+  await writeFile('/teststate/fulfillment-flow.json', JSON.stringify({
+    orderId: accepted.orderId,
+    paymentAttemptId: attempt.attemptId,
+    customerEmail: `fulfillment-buyer-${runId}@example.test`,
+    sellerOrderIds: { deniz: denizOrder.sellerOrderId, kiyi: kiyiOrder.sellerOrderId },
+    trackingNumbers: { deniz: `SYN-${runId}`, kiyi: `KIYI-${runId}` },
+    returnRequestId: returnRequest.returnRequestId,
+    additionalReturnRequestId: secondReturnRequest.returnRequestId,
+    returnItemOrderItemId: denizLine.orderItemId,
+    returnItemQuantity: returnRequest.items[0].quantity,
+    returnItemOrderedQuantity: denizLine.quantity,
+    returnSellerOrderId: denizOrder.sellerOrderId,
+    returnSellerId: denizOrder.sellerId,
+  }, null, 2), 'utf8')
   console.log('Verified synthetic provenance, read-only case-audited return queue, authorization, privacy, pagination, XSS-safe rendering and responsive Admin views:', slug)
 } catch (error) {
   const detail = String(error instanceof Error ? error.stack ?? error.message : error)
