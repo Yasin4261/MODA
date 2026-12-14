@@ -268,11 +268,14 @@ try {
   await anonymous.close()
 
   const admin = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
+  let sellerSuspended = false
+  let paymentTestError
   try {
     await signInPage(admin, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local')
     const suspension = await admin.request.post('/api/v1/admin/sellers/kiyi/suspension', {
       headers, data: { reason: 'Pause a boutique during the synthetic checkout test' },
     })
+    sellerSuspended = suspension.status() === 204
     assert.equal(suspension.status(), 204, 'the fixture boutique can be suspended during a held order')
 
     const blockedAttemptResponse = await customer.request.post(`/api/v1/orders/${order.orderId}/payment-attempts`, {
@@ -300,13 +303,26 @@ try {
     assert.equal(suspendedAttempt.status, 200)
     assert.equal((await suspendedAttempt.json()).status, 'pending',
       'the simulator does not record a capture while the boutique is suspended')
-
-    const reactivation = await admin.request.post('/api/v1/admin/sellers/kiyi/reactivation', {
-      headers, data: { reason: 'Resume the synthetic checkout fixture' },
-    })
-    assert.equal(reactivation.status(), 204)
+  } catch (error) {
+    paymentTestError = error
+    throw error
   } finally {
-    await admin.close()
+    try {
+      if (sellerSuspended) {
+        try {
+          const reactivation = await admin.request.post('/api/v1/admin/sellers/kiyi/reactivation', {
+            headers, data: { reason: 'Resume the synthetic checkout fixture after test cleanup' },
+          })
+          if (reactivation.status() !== 204)
+            throw new Error(`Could not reactivate the Kiyi payment fixture: ${reactivation.status()}`)
+        } catch (cleanupError) {
+          if (paymentTestError) console.error(cleanupError.message)
+          else throw cleanupError
+        }
+      }
+    } finally {
+      await admin.close()
+    }
   }
 
   const simulateResponse = await customer.request.post(

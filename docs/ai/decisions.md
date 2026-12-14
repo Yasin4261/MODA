@@ -51,7 +51,7 @@ The marketplace owner confirmed a **0% MODA platform commission for the first 12
 
 The local simulator records a late capture after a failed attempt as `reconciliation_required` and blocks further attempts for that order. It deliberately does not mark the order paid or consume stock. There is no in-product refund or reconciliation resolution yet; keep live provider callbacks and live charging disabled until an authorized, audited recovery and reversal workflow is approved under #18.
 
-Checkout rechecks boutique status before creating an attempt and before confirming its capture. A suspension after an order is already confirmed still needs an Operations policy for delivery, reassignment, and any provider action; the system does not automate those decisions.
+Checkout rechecks boutique status before creating an attempt and before confirming its capture. Because Identity and Checkout own separate databases, those checks are not atomic with a simultaneous suspension; reconcile in-flight orders before any live-charge launch. A suspension after an order is already confirmed still needs an Operations policy for delivery, reassignment, and any provider action; the system does not automate those decisions.
 
 Migration `003_customer_scoped_payment_idempotency.sql` checks for existing duplicate `(customer_id, idempotency_key)` pairs before creating its unique index. If it finds any, startup fails with a count and hint rather than deleting or rewriting payment history. Review the affected attempts and provider events, resolve each key collision explicitly, then retry the migration.
 
