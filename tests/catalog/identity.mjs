@@ -334,7 +334,6 @@ try {
   assert.equal((await operator.request.get('/api/v1/admin/seller-applications')).status(), 403,
     'grant revocation applies to an existing Admin session on the next request')
   const operatorSessionState = await operator.context().storageState()
-  await operator.close()
 
   const application = admin.getByRole('listitem').filter({ has: admin.getByRole('heading', { name: boutiqueName }) })
   await application.getByLabel('Decision reason').fill('Approve the verified boutique fixture')
