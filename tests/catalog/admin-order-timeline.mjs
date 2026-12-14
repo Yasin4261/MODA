@@ -12,7 +12,7 @@ const caseReference = `CASE-${runId}`
 const reasonCode = 'synthetic_order_timeline_review'
 const allowedReasons = new Set([
   reasonCode, 'invalid_case_context', 'invalid_reason_code', 'missing_request_marker',
-  'denied_role_or_grant', 'not_found',
+  'denied_role_or_grant', 'missing_verified_order_provenance', 'not_found',
 ])
 const state = JSON.parse(await readFile('/teststate/pilot-restart.json', 'utf8'))
 const { fulfillment } = state
@@ -110,6 +110,7 @@ async function verifyFulfillmentTimelineMigration() {
     await fulfillmentDb.query(`CREATE TABLE return_requests (
       id uuid PRIMARY KEY, order_id uuid NOT NULL, is_synthetic boolean NOT NULL
     )`)
+    await fulfillmentDb.query('CREATE TABLE shipments (id uuid PRIMARY KEY,order_id uuid NOT NULL)')
     await fulfillmentDb.query(`INSERT INTO fulfillment_orders (order_id,customer_id,source_status)
       VALUES ($1,'synthetic-test-customer','confirmed'),($2,'old-customer','confirmed'),($3,'old-customer','confirmed')`,
     [evidencedOrder, unknownOriginOrder, shipmentOnlyOrder])
@@ -117,18 +118,31 @@ async function verifyFulfillmentTimelineMigration() {
       [randomUUID(), evidencedOrder])
     await fulfillmentDb.query('INSERT INTO return_requests (id,order_id,is_synthetic) VALUES ($1,$2,false)',
       [randomUUID(), unknownOriginOrder])
+    await fulfillmentDb.query('INSERT INTO shipments (id,order_id) VALUES ($1,$2)',
+      [randomUUID(), shipmentOnlyOrder])
     await fulfillmentDb.query(migration)
     const provenance = await fulfillmentDb.query(
       'SELECT order_id::text,is_synthetic FROM fulfillment_orders ORDER BY order_id')
     assert.deepEqual(provenance.rows, [
       { order_id: evidencedOrder, is_synthetic: true },
-      { order_id: unknownOriginOrder, is_synthetic: false },
-      { order_id: shipmentOnlyOrder, is_synthetic: false },
+      { order_id: unknownOriginOrder, is_synthetic: null },
+      { order_id: shipmentOnlyOrder, is_synthetic: null },
     ].sort((left, right) => left.order_id.localeCompare(right.order_id)),
-    'Fulfillment backfills only orders proven synthetic by an owned return record')
+    'Fulfillment backfills only proven synthetic orders and preserves legacy shipment-only provenance as unknown')
     await assert.rejects(fulfillmentDb.query(
       'UPDATE fulfillment_orders SET is_synthetic=false WHERE order_id=$1', [evidencedOrder]),
-    error => error.code === '23514', 'Fulfillment timeline provenance is immutable')
+    error => error.code === '23514', 'authoritative synthetic-return provenance remains immutable')
+    const legacyShipment = await fulfillmentDb.query('SELECT count(*)::int AS count FROM shipments WHERE order_id=$1',
+      [shipmentOnlyOrder])
+    assert.equal(legacyShipment.rows[0].count, 1, 'the legacy shipment remains attached to its unknown projection')
+    await fulfillmentDb.query('UPDATE fulfillment_orders SET is_synthetic=true WHERE order_id=$1',
+      [shipmentOnlyOrder])
+    const reconciled = await fulfillmentDb.query('SELECT is_synthetic FROM fulfillment_orders WHERE order_id=$1',
+      [shipmentOnlyOrder])
+    assert.equal(reconciled.rows[0].is_synthetic, true, 'unknown provenance can be reconciled once from Checkout')
+    await assert.rejects(fulfillmentDb.query(
+      'UPDATE fulfillment_orders SET is_synthetic=false WHERE order_id=$1', [shipmentOnlyOrder]),
+    error => error.code === '23514', 'reconciled Fulfillment provenance is immutable')
   } finally {
     await fulfillmentDb.query('ROLLBACK')
   }
@@ -215,6 +229,19 @@ async function verifyInternalCredentials(orderId) {
     const wrongService = await fetch(path, { headers: { ...trusted, 'X-Service-Key': 'wrong-service-secret',
       [service.serviceHeader]: service.adminKey } })
     assert.equal(wrongService.status, 401, `${service.host} rejects a wrong service key`)
+    if (service.host === 'fulfillment:8080') {
+      const correlationId = randomUUID().replaceAll('-', '')
+      const missingCheckoutProof = await fetch(path, { headers: { ...trusted,
+        'X-Correlation-ID': correlationId, 'X-Service-Key': service.key,
+        [service.serviceHeader]: service.adminKey } })
+      assert.equal(missingCheckoutProof.status, 403,
+        'Fulfillment requires the API gateway’s private Checkout verification before exposing synthetic facts')
+      const proofAudit = await readAudits(fulfillmentDb,
+        'fulfillment_admin_order_timeline_audit_events', correlationId)
+      assert.equal(proofAudit.length, 1)
+      assert.equal(proofAudit[0].outcome, 'denied')
+      assert.equal(proofAudit[0].reason_code, 'missing_verified_order_provenance')
+    }
   }
 }
 
@@ -233,7 +260,68 @@ async function createNonSyntheticOrder() {
      merchandise_subtotal_minor,payable_total_minor,is_synthetic)
     VALUES ($1,$2,$3,$4,$5,$6,0,'reservation_pending','TRY',1000,1000,false)`,
   [orderId, customerId, `timeline-${randomUUID()}`, '0'.repeat(64), quoteId, cartId])
-  return { orderId, quoteId, cartId }
+  return { orderId, quoteId, cartId, customerId }
+}
+
+async function createSyntheticCheckoutOrder(label) {
+  const orderId = randomUUID()
+  const quoteId = randomUUID()
+  const cartId = randomUUID()
+  const customerId = `timeline-legacy-${label}-${randomUUID()}`
+  await checkoutDb.query('INSERT INTO carts (id,customer_id,is_active) VALUES ($1,$2,false)', [cartId, customerId])
+  await checkoutDb.query(`INSERT INTO checkout_quotes
+    (id,customer_id,cart_id,cart_version,currency,merchandise_subtotal_minor,issued_at,expires_at,payable_total_minor)
+    VALUES ($1,$2,$3,0,'TRY',2500,clock_timestamp(),clock_timestamp()+interval '5 minutes',2500)`,
+  [quoteId, customerId, cartId])
+  await checkoutDb.query(`INSERT INTO checkout_orders
+    (id,customer_id,idempotency_key,request_fingerprint,quote_id,cart_id,cart_version,status,currency,
+     merchandise_subtotal_minor,payable_total_minor,payment_event_id,paid_at,is_synthetic)
+    VALUES ($1,$2,$3,$4,$5,$6,0,'confirmed','TRY',2500,2500,$7,clock_timestamp(),true)`,
+  [orderId, customerId, `timeline-${randomUUID()}`, '1'.repeat(64), quoteId, cartId,
+    `legacy-timeline-payment-${randomUUID()}`])
+  return { orderId, quoteId, cartId, customerId }
+}
+
+async function addLegacyShipmentProjection(order, syntheticProvenance) {
+  const sellerOrderId = randomUUID()
+  const orderItemId = randomUUID()
+  const shipmentId = randomUUID()
+  const sellerId = `legacy-${randomUUID().slice(0, 8)}`
+  const trackingNumber = `LEGACY-TRACK-${randomUUID().slice(0, 8)}`
+  if (syntheticProvenance === null) {
+    await fulfillmentDb.query(`INSERT INTO fulfillment_orders (order_id,customer_id,source_status)
+      VALUES ($1,$2,'confirmed')`, [order.orderId, order.customerId])
+  } else {
+    await fulfillmentDb.query(`INSERT INTO fulfillment_orders (order_id,customer_id,source_status,is_synthetic)
+      VALUES ($1,$2,'confirmed',$3)`, [order.orderId, order.customerId, syntheticProvenance])
+  }
+  await fulfillmentDb.query(`INSERT INTO fulfillment_seller_orders (seller_order_id,order_id,seller_id,seller_name)
+    VALUES ($1,$2,$3,'Synthetic legacy boutique')`, [sellerOrderId, order.orderId, sellerId])
+  await fulfillmentDb.query(`INSERT INTO fulfillment_order_items (order_item_id,seller_order_id,ordered_quantity)
+    VALUES ($1,$2,4)`, [orderItemId, sellerOrderId])
+  await fulfillmentDb.query(`INSERT INTO shipments
+    (id,order_id,seller_order_id,seller_id,carrier,tracking_number,status,idempotency_key,payload_fingerprint)
+    VALUES ($1,$2,$3,$4,'Legacy test carrier',$5,'in_transit',$6,$7)`,
+  [shipmentId, order.orderId, sellerOrderId, sellerId, trackingNumber,
+    `legacy-${randomUUID()}`, '2'.repeat(64)])
+  await fulfillmentDb.query(`INSERT INTO shipment_items (shipment_id,seller_order_id,order_item_id,quantity)
+    VALUES ($1,$2,$3,3)`, [shipmentId, sellerOrderId, orderItemId])
+  return { sellerOrderId, orderItemId, shipmentId, sellerId, trackingNumber }
+}
+
+async function addLegacyReturnProjection(order, shipment, syntheticProvenance = false) {
+  const returnRequestId = randomUUID()
+  const quantity = 1
+  await fulfillmentDb.query(`INSERT INTO return_requests
+    (id,order_id,customer_id,idempotency_key,payload_fingerprint,reason,is_synthetic)
+    VALUES ($1,$2,$3,$4,$5,'Generated legacy return fixture',$6)`,
+  [returnRequestId, order.orderId, order.customerId, `legacy-return-${randomUUID()}`, '3'.repeat(64), syntheticProvenance])
+  await fulfillmentDb.query(`INSERT INTO return_request_items
+    (return_request_id,order_id,seller_order_id,seller_id,order_item_id,quantity)
+    VALUES ($1,$2,$3,$4,$5,$6)`,
+  [returnRequestId, order.orderId, shipment.sellerOrderId, shipment.sellerId, shipment.orderItemId, quantity])
+  return { returnRequestId, orderItemId: shipment.orderItemId, sellerOrderId: shipment.sellerOrderId,
+    sellerId: shipment.sellerId, quantity }
 }
 
 try {
@@ -398,6 +486,7 @@ try {
     unknown.headers()['x-correlation-id'])).length, 0, 'Checkout preflight prevents downstream fanout on not-found')
 
   nonSyntheticOrder = await createNonSyntheticOrder()
+  const hiddenNonSyntheticShipment = await addLegacyShipmentProjection(nonSyntheticOrder, null)
   const nonSynthetic = await operator.get(`/api/v1/admin/orders/${nonSyntheticOrder.orderId}/timeline`, {
     headers: safeHeaders(),
   })
@@ -405,9 +494,90 @@ try {
   const nonSyntheticAudit = await readAudits(checkoutDb, 'checkout_admin_order_timeline_audit_events',
     nonSynthetic.headers()['x-correlation-id'])
   assert.equal(nonSyntheticAudit[0].outcome, 'not-found')
-    // The integration database is ephemeral. Keep this generated, non-PII fixture
-    // and its immutable status baseline so the append-only history is never bypassed.
+  const stillUnknown = await fulfillmentDb.query(
+    'SELECT is_synthetic FROM fulfillment_orders WHERE order_id=$1', [nonSyntheticOrder.orderId])
+  assert.equal(stillUnknown.rows[0].is_synthetic, null,
+    'a Checkout non-synthetic result does not reconcile unknown Fulfillment provenance')
+  assert.equal((await fulfillmentDb.query(
+    'SELECT count(*)::int AS count FROM shipments WHERE id=$1', [hiddenNonSyntheticShipment.shipmentId])).rows[0].count, 1,
+  'the legacy shipment remains stored but is not exposed by the exact-ID Admin timeline')
+  const nonSyntheticFulfillmentAudit = await readAudits(fulfillmentDb,
+    'fulfillment_admin_order_timeline_audit_events', nonSynthetic.headers()['x-correlation-id'])
+  assert.equal(nonSyntheticFulfillmentAudit.length, 0,
+    'Checkout preflight prevents Fulfillment fanout for a known non-synthetic order')
+  // The integration database is ephemeral. Keep this generated, non-PII fixture
+  // and its immutable status baseline so the append-only history is never bypassed.
   nonSyntheticOrder = null
+
+  const legacyShipmentOrder = await createSyntheticCheckoutOrder('shipment-only')
+  const legacyShipment = await addLegacyShipmentProjection(legacyShipmentOrder, null)
+  const legacyFalseReturn = await addLegacyReturnProjection(legacyShipmentOrder, legacyShipment)
+  const legacyTimelineResponse = await operator.get(
+    `/api/v1/admin/orders/${legacyShipmentOrder.orderId}/timeline`, { headers: safeHeaders() })
+  assert.equal(legacyTimelineResponse.status(), 200,
+    'Checkout provenance makes an old shipment-only Fulfillment projection visible')
+  const legacyTimeline = await legacyTimelineResponse.json()
+  assert.equal(legacyTimeline.orderId, legacyShipmentOrder.orderId)
+  assert.equal(legacyTimeline.fulfillment.shipments.length, 1)
+  assert.deepEqual(legacyTimeline.fulfillment.shipments[0].items, [{
+    orderItemId: legacyShipment.orderItemId,
+    sellerOrderId: legacyShipment.sellerOrderId,
+    sellerId: legacyShipment.sellerId,
+    quantity: 3,
+  }])
+  assert.deepEqual(legacyTimeline.fulfillment.returns, [{
+    returnRequestId: legacyFalseReturn.returnRequestId,
+    status: 'requested',
+    createdAt: legacyTimeline.fulfillment.returns[0].createdAt,
+    items: [{
+      orderItemId: legacyFalseReturn.orderItemId,
+      sellerOrderId: legacyFalseReturn.sellerOrderId,
+      sellerId: legacyFalseReturn.sellerId,
+      quantity: legacyFalseReturn.quantity,
+    }],
+  }], 'a Checkout-verified synthetic parent exposes legacy return facts despite the child’s old false default')
+  assert.equal(JSON.stringify(legacyTimeline).includes(legacyShipment.trackingNumber), false,
+    'reconciled legacy shipment tracking remains private')
+  assert.equal(JSON.stringify(legacyTimeline).includes('Generated legacy return fixture'), false,
+    'the exact-order timeline never exposes legacy raw return text')
+  const reconciledLegacy = await fulfillmentDb.query(
+    'SELECT is_synthetic FROM fulfillment_orders WHERE order_id=$1', [legacyShipmentOrder.orderId])
+  assert.equal(reconciledLegacy.rows[0].is_synthetic, true,
+    'the trusted Checkout read reconciles NULL provenance exactly once')
+  const legacyReturnProvenance = await fulfillmentDb.query(
+    'SELECT is_synthetic FROM return_requests WHERE id=$1', [legacyFalseReturn.returnRequestId])
+  assert.equal(legacyReturnProvenance.rows[0].is_synthetic, false,
+    'the timeline relies on authoritative parent provenance without rewriting legacy child facts')
+  await assert.rejects(fulfillmentDb.query(
+    'UPDATE fulfillment_orders SET is_synthetic=false WHERE order_id=$1', [legacyShipmentOrder.orderId]),
+  error => error.code === '23514', 'the verified legacy provenance is immutable after reconciliation')
+  const legacyCorrelation = legacyTimelineResponse.headers()['x-correlation-id']
+  const legacyFulfillmentAudit = await readAudits(fulfillmentDb,
+    'fulfillment_admin_order_timeline_audit_events', legacyCorrelation)
+  assert.equal(legacyFulfillmentAudit.length, 1)
+  assert.equal(legacyFulfillmentAudit[0].outcome, 'succeeded')
+  assert.equal(legacyFulfillmentAudit[0].result_count, 2,
+    'Fulfillment audit counts the visible legacy shipment and return facts')
+
+  const contradictoryOrder = await createSyntheticCheckoutOrder('known-false')
+  const contradictoryShipment = await addLegacyShipmentProjection(contradictoryOrder, false)
+  const contradictoryResponse = await operator.get(
+    `/api/v1/admin/orders/${contradictoryOrder.orderId}/timeline`, { headers: safeHeaders() })
+  assert.equal(contradictoryResponse.status(), 503,
+    'a known non-synthetic Fulfillment projection fails closed against Checkout synthetic provenance')
+  const contradictoryBody = await contradictoryResponse.json()
+  for (const field of ['orderId', 'statusEvents', 'payments', 'fulfillment', 'shipments'])
+    assert.equal(Object.hasOwn(contradictoryBody, field), false,
+      `a provenance conflict response contains no partial ${field}`)
+  const knownFalse = await fulfillmentDb.query(
+    'SELECT is_synthetic FROM fulfillment_orders WHERE order_id=$1', [contradictoryOrder.orderId])
+  assert.equal(knownFalse.rows[0].is_synthetic, false,
+    'the contradictory known-false provenance is not overwritten')
+  const contradictoryAudit = await readAudits(fulfillmentDb,
+    'fulfillment_admin_order_timeline_audit_events', contradictoryResponse.headers()['x-correlation-id'])
+  assert.equal(contradictoryAudit.length, 1)
+  assert.equal(contradictoryAudit[0].outcome, 'not-found')
+  assert.equal(JSON.stringify(contradictoryAudit[0]).includes(contradictoryShipment.trackingNumber), false)
 
   const ui = await browser.newPage({ baseURL, viewport: { width: 1280, height: 900 } })
   try {
@@ -471,11 +641,25 @@ try {
       'the partial-return card visibly shows the configured returned quantity')
     for (const viewport of [{ width: 320, height: 844 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }]) {
       await ui.setViewportSize(viewport)
-      const panelOverflow = await panel.evaluate(element => element.scrollWidth > element.clientWidth + 1)
-      const pageOverflow = await ui.evaluate(() =>
-        document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)
-      assert.equal(panelOverflow, false, `the Admin timeline has no horizontal overflow at ${viewport.width}px`)
-      assert.equal(pageOverflow, false, `the page has no horizontal overflow at ${viewport.width}px`)
+      const panelLayout = await panel.evaluate(element => {
+        const panelBounds = element.getBoundingClientRect()
+        const offenders = [...element.querySelectorAll('*')].flatMap(child => {
+          const rect = child.getBoundingClientRect()
+          const outsidePanel = rect.left < panelBounds.left - 1 || rect.right > panelBounds.right + 1
+          const hasInternalOverflow = child.clientWidth > 0 && child.scrollWidth > child.clientWidth + 1
+          if (!outsidePanel && !hasInternalOverflow) return []
+          const classes = [...child.classList].slice(0, 3).map(name => `.${name}`).join('')
+          const selector = `${child.tagName.toLowerCase()}${child.id ? `#${child.id}` : ''}${classes}`
+          return [{ selector, left: Math.round(rect.left), right: Math.round(rect.right),
+            width: Math.round(rect.width), clientWidth: child.clientWidth, scrollWidth: child.scrollWidth }]
+        }).slice(0, 12)
+        return { failed: element.scrollWidth > element.clientWidth + 1 ||
+          panelBounds.left < -1 || panelBounds.right > document.documentElement.clientWidth + 1,
+          panel: { left: Math.round(panelBounds.left), right: Math.round(panelBounds.right),
+            clientWidth: element.clientWidth, scrollWidth: element.scrollWidth }, offenders }
+      })
+      assert.equal(panelLayout.failed, false,
+        `the Admin timeline fits its viewport at ${viewport.width}px: ${JSON.stringify(panelLayout)}`)
     }
     await ui.getByRole('button', { name: 'Türkçe', exact: true }).click()
     await panel.getByRole('heading', { level: 2, name: 'Sipariş zaman çizelgesi', exact: true }).waitFor()

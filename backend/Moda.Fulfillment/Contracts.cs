@@ -46,7 +46,8 @@ public sealed record FulfillmentOrderTimelineReturn(Guid ReturnRequestId, string
 public sealed record FulfillmentOrderTimeline(IReadOnlyList<FulfillmentOrderTimelineShipment> Shipments,
     IReadOnlyList<FulfillmentOrderTimelineReturn> Returns);
 public sealed record AdminOrderTimelineRequestContext(bool RequestMarkerPresent, string? ActorId,
-    string? ActorType, string? Capability, string? CaseReference, string? ReasonCode, string? CorrelationId);
+    string? ActorType, string? Capability, string? CaseReference, string? ReasonCode, string? CorrelationId,
+    bool CheckoutVerifiedSynthetic);
 public sealed record AdminOrderTimelineAuditContext(string ActorId, string ActorType, Guid OrderId,
     string CaseReference, string ReasonCode, string CorrelationId);
 

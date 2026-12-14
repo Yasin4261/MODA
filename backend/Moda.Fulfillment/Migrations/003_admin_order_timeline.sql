@@ -1,9 +1,10 @@
 ALTER TABLE fulfillment_orders
-    ADD COLUMN is_synthetic boolean NOT NULL DEFAULT false;
+    ADD COLUMN is_synthetic boolean;
 
 -- Older projections did not preserve Checkout provenance. A synthetic return
 -- request is authoritative evidence for its order; do not infer synthetic
--- provenance for shipment-only orders whose origin was not recorded.
+-- provenance for shipment-only orders whose origin was not recorded. Their
+-- value remains NULL until a private Checkout-backed read or sync verifies it.
 UPDATE fulfillment_orders o
 SET is_synthetic=true
 WHERE EXISTS (
@@ -14,7 +15,7 @@ WHERE EXISTS (
 CREATE FUNCTION protect_fulfillment_order_is_synthetic()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF NEW.is_synthetic IS DISTINCT FROM OLD.is_synthetic THEN
+    IF OLD.is_synthetic IS NOT NULL AND NEW.is_synthetic IS DISTINCT FROM OLD.is_synthetic THEN
         RAISE EXCEPTION 'fulfillment_orders.is_synthetic is immutable'
             USING ERRCODE = '23514';
     END IF;
@@ -40,7 +41,7 @@ CREATE TABLE fulfillment_admin_order_timeline_audit_events (
         CHECK (case_reference ~ '^[A-Za-z0-9][A-Za-z0-9._-]{1,62}[A-Za-z0-9]$'),
     reason_code varchar(64) NOT NULL CHECK (reason_code IN (
         'synthetic_order_timeline_review','invalid_case_context','invalid_reason_code',
-        'missing_request_marker','denied_role_or_grant','not_found')),
+        'missing_request_marker','denied_role_or_grant','missing_verified_order_provenance','not_found')),
     outcome varchar(16) NOT NULL CHECK (outcome IN ('succeeded','denied','not-found')),
     correlation_id varchar(128) NOT NULL CHECK (char_length(correlation_id) BETWEEN 1 AND 128),
     result_count integer NOT NULL DEFAULT 0 CHECK (result_count >= 0),

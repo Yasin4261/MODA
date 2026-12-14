@@ -8,6 +8,7 @@ public sealed class AdminOrderTimelineApplication(IFulfillmentStore store)
     public const string InvalidReasonCode = "invalid_reason_code";
     public const string MissingRequestMarker = "missing_request_marker";
     public const string DeniedRoleOrGrant = "denied_role_or_grant";
+    public const string MissingVerifiedOrderProvenance = "missing_verified_order_provenance";
 
     public async Task<FulfillmentOrderTimeline?> ReadAsync(Guid orderId,
         AdminOrderTimelineRequestContext context, CancellationToken cancellationToken)
@@ -16,7 +17,7 @@ public sealed class AdminOrderTimelineApplication(IFulfillmentStore store)
         if (denial is not null)
         {
             await RecordDeniedReadAsync(orderId, context, denial, cancellationToken);
-            var status = denial is MissingRequestMarker or DeniedRoleOrGrant ? 403 : 400;
+            var status = denial is MissingRequestMarker or DeniedRoleOrGrant or MissingVerifiedOrderProvenance ? 403 : 400;
             throw new FulfillmentFailure(status, denial,
                 "The order timeline read request is invalid or unauthorized.");
         }
@@ -39,11 +40,12 @@ public sealed class AdminOrderTimelineApplication(IFulfillmentStore store)
         if (!IsValidCaseReference(context.CaseReference))
             return InvalidCaseContext;
         if (context.ReasonCode != SyntheticReview) return InvalidReasonCode;
+        if (!context.CheckoutVerifiedSynthetic) return MissingVerifiedOrderProvenance;
         return null;
     }
 
     private static bool IsDeniedReasonCode(string? value) => value is InvalidCaseContext or InvalidReasonCode or
-        MissingRequestMarker or DeniedRoleOrGrant;
+        MissingRequestMarker or DeniedRoleOrGrant or MissingVerifiedOrderProvenance;
 
     private static bool IsValidActor(string? value) =>
         value is { Length: > 0 and <= 450 } && !value.Any(char.IsControl);

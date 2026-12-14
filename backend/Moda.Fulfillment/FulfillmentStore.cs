@@ -291,20 +291,36 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
     {
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        bool? isSynthetic;
+        bool hasProjection = false;
+        bool? isSynthetic = null;
         await using (var order = new NpgsqlCommand(
-            "SELECT is_synthetic FROM fulfillment_orders WHERE order_id=$1", connection, transaction))
+            "SELECT is_synthetic FROM fulfillment_orders WHERE order_id=$1 FOR UPDATE", connection, transaction))
         {
             order.Parameters.AddWithValue(orderId);
-            var value = await order.ExecuteScalarAsync(cancellationToken);
-            isSynthetic = value is null or DBNull ? null : (bool)value;
+            await using var row = await order.ExecuteReaderAsync(cancellationToken);
+            if (await row.ReadAsync(cancellationToken))
+            {
+                hasProjection = true;
+                isSynthetic = row.IsDBNull(0) ? null : row.GetBoolean(0);
+            }
         }
-        if (isSynthetic == false)
+        if (hasProjection && isSynthetic == false)
         {
             await InsertAdminOrderTimelineAuditAsync(connection, transaction, audit, "not-found", "not_found", 0,
                 cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return null;
+        }
+        if (hasProjection && isSynthetic is null)
+        {
+            await using var reconcile = new NpgsqlCommand("""
+                UPDATE fulfillment_orders SET is_synthetic=true
+                WHERE order_id=$1 AND is_synthetic IS NULL
+                """, connection, transaction);
+            reconcile.Parameters.AddWithValue(orderId);
+            if (await reconcile.ExecuteNonQueryAsync(cancellationToken) != 1)
+                throw Conflict("order_snapshot_changed", "Checkout provenance could not be reconciled with Fulfillment's projection.");
+            isSynthetic = true;
         }
 
         // Checkout has already established that the exact ID names a synthetic order.
@@ -337,12 +353,14 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
         }
 
         var returns = new List<FulfillmentOrderTimelineReturn>();
+        // Checkout verified this exact parent order as synthetic. Older return rows
+        // defaulted their own provenance to false, so the parent is authoritative here.
         await using (var command = new NpgsqlCommand("""
             SELECT r.id,r.status,r.created_at,i.order_item_id,i.seller_order_id,i.seller_id,i.quantity
             FROM return_requests r
             JOIN fulfillment_orders o ON o.order_id=r.order_id AND o.is_synthetic=true
             JOIN return_request_items i ON i.return_request_id=r.id
-            WHERE r.order_id=$1 AND r.is_synthetic=true
+            WHERE r.order_id=$1
             ORDER BY r.created_at,r.id,i.order_item_id
             """, connection, transaction))
         {
@@ -499,14 +517,36 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
             insert.Parameters.AddWithValue(source.IsSynthetic);
             await insert.ExecuteNonQueryAsync(cancellationToken);
         }
+        string customerId;
+        string sourceStatus;
+        bool? existingSynthetic;
         await using (var row = new NpgsqlCommand(
             "SELECT customer_id,source_status,is_synthetic FROM fulfillment_orders WHERE order_id=$1 FOR UPDATE", connection, transaction))
         {
             row.Parameters.AddWithValue(source.OrderId);
             await using var reader = await row.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken) || reader.GetString(0) != source.CustomerId || reader.GetString(1) != "confirmed" || reader.GetBoolean(2) != source.IsSynthetic)
+            if (!await reader.ReadAsync(cancellationToken))
                 throw Conflict("order_snapshot_changed", "The confirmed order snapshot no longer matches Fulfillment's records.");
+            customerId = reader.GetString(0);
+            sourceStatus = reader.GetString(1);
+            existingSynthetic = reader.IsDBNull(2) ? null : reader.GetBoolean(2);
         }
+        if (customerId != source.CustomerId || sourceStatus != "confirmed")
+            throw Conflict("order_snapshot_changed", "The confirmed order snapshot no longer matches Fulfillment's records.");
+        if (existingSynthetic is null)
+        {
+            await using var reconcile = new NpgsqlCommand("""
+                UPDATE fulfillment_orders SET is_synthetic=$2
+                WHERE order_id=$1 AND is_synthetic IS NULL
+                """, connection, transaction);
+            reconcile.Parameters.AddWithValue(source.OrderId);
+            reconcile.Parameters.AddWithValue(source.IsSynthetic);
+            if (await reconcile.ExecuteNonQueryAsync(cancellationToken) != 1)
+                throw Conflict("order_snapshot_changed", "Checkout provenance could not be reconciled with Fulfillment's projection.");
+            existingSynthetic = source.IsSynthetic;
+        }
+        if (existingSynthetic != source.IsSynthetic)
+            throw Conflict("order_snapshot_changed", "The confirmed order snapshot no longer matches Fulfillment's records.");
 
         foreach (var sellerOrder in source.SellerOrders)
         {

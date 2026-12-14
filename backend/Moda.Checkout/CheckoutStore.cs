@@ -471,7 +471,7 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         CheckoutSyntheticOrderTimeline? timeline = null;
         await using (var order = new NpgsqlCommand("""
-            SELECT id,status,currency,payable_total_minor,created_at
+            SELECT id,status,currency,payable_total_minor,created_at,is_synthetic
             FROM checkout_orders
             WHERE id=$1 AND is_synthetic=true
             """, connection, transaction))
@@ -480,7 +480,8 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             await using var reader = await order.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
                 timeline = new CheckoutSyntheticOrderTimeline(reader.GetGuid(0), reader.GetString(1),
-                    reader.GetString(2), reader.GetInt64(3), reader.GetFieldValue<DateTimeOffset>(4), []);
+                    reader.GetString(2), reader.GetInt64(3), reader.GetFieldValue<DateTimeOffset>(4),
+                    reader.GetBoolean(5), []);
         }
 
         if (timeline is null)

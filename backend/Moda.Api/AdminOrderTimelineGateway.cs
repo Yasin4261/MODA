@@ -66,13 +66,14 @@ sealed class AdminOrderTimelineGateway(IHttpClientFactory clients)
             if (!checkoutResponse.IsSuccessStatusCode) return Unavailable();
             var checkout = await checkoutResponse.Content.ReadFromJsonAsync<CheckoutTimeline>(Json,
                 context.RequestAborted);
-            if (checkout is null || checkout.OrderId != orderId || checkout.StatusEvents is null)
+            if (checkout is null || checkout.OrderId != orderId || !checkout.IsSynthetic || checkout.StatusEvents is null)
                 return Unavailable();
 
             var paymentTask = ReadServiceAsync<PaymentTimeline>("admin-order-timeline-payments",
                 $"internal/v1/admin/orders/{orderId:D}/timeline", context, user, actorId, caseReference);
             var fulfillmentTask = ReadServiceAsync<FulfillmentTimeline>("admin-order-timeline-fulfillment",
-                $"internal/v1/admin/orders/{orderId:D}/timeline", context, user, actorId, caseReference);
+                $"internal/v1/admin/orders/{orderId:D}/timeline", context, user, actorId, caseReference,
+                checkoutVerifiedSynthetic: true);
             await Task.WhenAll(paymentTask, fulfillmentTask);
             var payments = await paymentTask;
             var fulfillment = await fulfillmentTask;
@@ -106,9 +107,10 @@ sealed class AdminOrderTimelineGateway(IHttpClientFactory clients)
     }
 
     private async Task<T> ReadServiceAsync<T>(string clientName, string path, HttpContext context,
-        ClaimsPrincipal user, string actorId, string caseReference)
+        ClaimsPrincipal user, string actorId, string caseReference, bool checkoutVerifiedSynthetic = false)
     {
-        using var request = CreateReadRequest(clientName, path, context, user, actorId, caseReference);
+        using var request = CreateReadRequest(clientName, path, context, user, actorId, caseReference,
+            checkoutVerifiedSynthetic);
         using var response = await clients.CreateClient(clientName).SendAsync(request, context.RequestAborted);
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException("An order timeline service rejected or could not complete the read.",
@@ -130,12 +132,14 @@ sealed class AdminOrderTimelineGateway(IHttpClientFactory clients)
     }
 
     private HttpRequestMessage CreateReadRequest(string clientName, string path, HttpContext context,
-        ClaimsPrincipal user, string actorId, string caseReference)
+        ClaimsPrincipal user, string actorId, string caseReference, bool checkoutVerifiedSynthetic = false)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, path);
         var actorType = user.IsInRole("Admin") ? "admin" : user.IsInRole("Seller") ? "seller" :
             user.IsInRole("Customer") ? "customer" : "other";
         AddTrustedHeaders(request, context, actorId, actorType, caseReference, SyntheticReview);
+        if (checkoutVerifiedSynthetic)
+            request.Headers.TryAddWithoutValidation("X-Moda-Checkout-Verified-Synthetic", "true");
         return request;
     }
 
@@ -165,7 +169,7 @@ sealed record AdminOrderTimelineResponse(Guid OrderId, string Status, string Cur
     long PayableTotalMinor, DateTimeOffset CreatedAt, IReadOnlyList<CheckoutTimelineStatusEvent> StatusEvents,
     PaymentTimeline Payments, FulfillmentTimeline Fulfillment);
 sealed record CheckoutTimeline(Guid OrderId, string Status, string Currency, long PayableTotalMinor,
-    DateTimeOffset CreatedAt, IReadOnlyList<CheckoutTimelineStatusEvent> StatusEvents);
+    DateTimeOffset CreatedAt, bool IsSynthetic, IReadOnlyList<CheckoutTimelineStatusEvent> StatusEvents);
 sealed record CheckoutTimelineStatusEvent(long EventId, string? PreviousStatus, string Status,
     DateTimeOffset OccurredAt, bool IsBaseline);
 sealed record PaymentTimeline(IReadOnlyList<PaymentTimelineAttempt> Attempts,

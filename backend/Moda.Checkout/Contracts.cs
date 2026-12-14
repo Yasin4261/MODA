@@ -90,7 +90,8 @@ public sealed record PendingReservationWork(Guid OrderId, string CustomerId, Gui
 public sealed record CheckoutOrderStatusEvent(long EventId, string? PreviousStatus, string Status,
     DateTimeOffset OccurredAt, bool IsBaseline);
 public sealed record CheckoutSyntheticOrderTimeline(Guid OrderId, string Status, string Currency,
-    long PayableTotalMinor, DateTimeOffset CreatedAt, IReadOnlyList<CheckoutOrderStatusEvent> StatusEvents);
+    long PayableTotalMinor, DateTimeOffset CreatedAt, bool IsSynthetic,
+    IReadOnlyList<CheckoutOrderStatusEvent> StatusEvents);
 public sealed record AdminOrderTimelineRequestContext(bool RequestMarkerPresent, string? ActorId,
     string? ActorType, string? Capability, string? CaseReference, string? ReasonCode, string? CorrelationId);
 public sealed record AdminOrderTimelineAuditContext(string ActorId, string ActorType, Guid OrderId,

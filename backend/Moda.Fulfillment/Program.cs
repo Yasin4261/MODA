@@ -236,7 +236,7 @@ app.MapPost("/internal/v1/admin/orders/{orderId:guid}/timeline/denied-read", asy
             "The order timeline capability is required to record this denial.");
     var reasonCode = request.ReasonCode is AdminOrderTimelineApplication.InvalidCaseContext or
         AdminOrderTimelineApplication.InvalidReasonCode or AdminOrderTimelineApplication.MissingRequestMarker or
-        AdminOrderTimelineApplication.DeniedRoleOrGrant
+        AdminOrderTimelineApplication.DeniedRoleOrGrant or AdminOrderTimelineApplication.MissingVerifiedOrderProvenance
         ? request.ReasonCode
         : AdminOrderTimelineApplication.InvalidReasonCode;
     await timeline.RecordDeniedReadAsync(orderId, request, reasonCode, cancellationToken);
@@ -277,7 +277,8 @@ static AdminOrderTimelineRequestContext ReadAdminTimelineContext(HttpContext con
     context.Request.Headers["X-Moda-Admin-Capability"].ToString(),
     context.Request.Headers["X-Moda-Case-Reference"].ToString(),
     context.Request.Headers["X-Moda-Reason-Code"].ToString(),
-    context.Request.Headers["X-Correlation-ID"].ToString());
+    context.Request.Headers["X-Correlation-ID"].ToString(),
+    context.Request.Headers["X-Moda-Checkout-Verified-Synthetic"] == "true");
 
 static bool TryReadAdminReturnQueueQuery(IQueryCollection query, out int limit, out string? cursor)
 {
