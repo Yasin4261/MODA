@@ -14,9 +14,13 @@ assert.ok(fulfillment?.returnRequestId, 'pilot-restart.json includes the return 
 assert.ok(fulfillment?.customerEmail, 'pilot-restart.json includes the synthetic customer email')
 assert.ok(fulfillment?.sellerOrderIds?.deniz && fulfillment?.sellerOrderIds?.kiyi,
   'pilot-restart.json includes both seller order IDs')
-assert.equal(fulfillment.trackingNumbers?.length, 2,
-  'pilot-restart.json includes both boutique tracking numbers')
+assert.deepEqual(Object.keys(fulfillment.trackingNumbers ?? {}).sort(), ['deniz', 'kiyi'],
+  'pilot-restart.json includes the tracking number for each boutique')
 assert.ok(fulfillment?.returnItemOrderItemId, 'pilot-restart.json includes the returned order item ID')
+assert.ok(fulfillment?.returnSellerOrderId && fulfillment?.returnSellerId,
+  'pilot-restart.json includes the boutique that owns the returned line')
+assert.ok(fulfillment?.returnItemQuantity > 0 && fulfillment?.returnItemOrderedQuantity > fulfillment.returnItemQuantity,
+  'pilot-restart.json describes a genuinely partial return of the delivered line')
 assert.ok(settlement?.startDate && settlement?.endDate && settlement?.report?.runId,
   'pilot-restart.json includes the settlement window and saved report snapshot')
 
@@ -48,17 +52,18 @@ try {
   assert.equal(shipmentResponse.status(), 200, 'Fulfillment serves shipment records after Fulfillment restarts')
   const shipments = (await shipmentResponse.json()).shipments
   assert.equal(shipments.length, 2)
-  assert.deepEqual(
-    shipments.map(shipment => shipment.trackingNumber).sort(),
-    fulfillment.trackingNumbers.slice().sort(),
-    'both boutique tracking numbers survive the service restart',
-  )
   assert.ok(shipments.every(shipment => shipment.status === 'delivered'),
     'both recovered boutique shipments remain delivered')
   assert.deepEqual(
-    shipments.map(shipment => shipment.sellerId).sort(),
-    ['deniz', 'kiyi'],
-    'the recovered tracking entries remain partitioned by boutique',
+    shipments.map(({ sellerId, sellerOrderId, trackingNumber }) => ({ sellerId, sellerOrderId, trackingNumber }))
+      .sort((first, second) => first.sellerId.localeCompare(second.sellerId)),
+    [
+      { sellerId: 'deniz', sellerOrderId: fulfillment.sellerOrderIds.deniz,
+        trackingNumber: fulfillment.trackingNumbers.deniz },
+      { sellerId: 'kiyi', sellerOrderId: fulfillment.sellerOrderIds.kiyi,
+        trackingNumber: fulfillment.trackingNumbers.kiyi },
+    ],
+    'each boutique keeps its own seller order and tracking number after restart',
   )
 
   const returnsResponse = await customer.get(`/api/v1/orders/${fulfillment.orderId}/returns`, { headers })
@@ -69,6 +74,16 @@ try {
   assert.equal(returnRequest.status, 'requested', 'recovery does not approve or reject the request')
   assert.ok(returnRequest.items.some(item => item.orderItemId === fulfillment.returnItemOrderItemId),
     'the recovered request still references the originally returned order line')
+  assert.deepEqual(returnRequest.items.map(({ orderItemId, quantity, sellerId, sellerOrderId }) => ({
+    orderItemId, quantity, sellerId, sellerOrderId,
+  })), [{
+    orderItemId: fulfillment.returnItemOrderItemId,
+    quantity: fulfillment.returnItemQuantity,
+    sellerId: fulfillment.returnSellerId,
+    sellerOrderId: fulfillment.returnSellerOrderId,
+  }], 'the exact single partial line remains requested after restart')
+  assert.ok(fulfillment.returnItemQuantity < fulfillment.returnItemOrderedQuantity,
+    'the requested quantity remains less than the delivered line quantity')
   if (fulfillment.additionalReturnRequestId) {
     const additionalReturn = requests.find(request =>
       request.returnRequestId === fulfillment.additionalReturnRequestId)
@@ -98,6 +113,17 @@ try {
   assert.deepEqual(new Set(report.sellers.map(seller => seller.sellerId)), new Set(['deniz', 'kiyi']),
     'the saved report retains seller aggregates for both boutiques')
   assert.equal(report.moneyTransferExecuted, false, 'the weekly report remains simulation-only after recovery')
+
+  const attemptResponse = await fetch(`http://payments:8080/internal/v1/attempts/${fulfillment.paymentAttemptId}`, {
+    headers: { 'X-Service-Key': process.env.PAYMENTS_KEY, 'X-Moda-Request': '1' },
+  })
+  assert.equal(attemptResponse.status, 200, 'Payments retains the same order attempt after its restart')
+  const attempt = await attemptResponse.json()
+  assert.equal(attempt.status, 'captured')
+  assert.equal(attempt.orderId, fulfillment.orderId)
+  assert.deepEqual(new Set(attempt.sellerSplits.map(split => split.sellerOrderId)),
+    new Set(Object.values(fulfillment.sellerOrderIds)),
+    'the recovered payment attempt still contains both boutique allocations')
 
   console.log('Verified the synthetic multi-boutique order, tracking, requested return and settlement snapshot after service restarts:', fulfillment.orderId)
 } finally {

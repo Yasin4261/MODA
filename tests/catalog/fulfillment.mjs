@@ -922,10 +922,14 @@ try {
     paymentAttemptId: attempt.attemptId,
     customerEmail: `fulfillment-buyer-${runId}@example.test`,
     sellerOrderIds: { deniz: denizOrder.sellerOrderId, kiyi: kiyiOrder.sellerOrderId },
-    trackingNumbers: [`SYN-${runId}`, `KIYI-${runId}`],
+    trackingNumbers: { deniz: `SYN-${runId}`, kiyi: `KIYI-${runId}` },
     returnRequestId: returnRequest.returnRequestId,
     additionalReturnRequestId: secondReturnRequest.returnRequestId,
     returnItemOrderItemId: denizLine.orderItemId,
+    returnItemQuantity: returnRequest.items[0].quantity,
+    returnItemOrderedQuantity: denizLine.quantity,
+    returnSellerOrderId: denizOrder.sellerOrderId,
+    returnSellerId: denizOrder.sellerId,
   }, null, 2), 'utf8')
   console.log('Verified synthetic provenance, read-only case-audited return queue, authorization, privacy, pagination, XSS-safe rendering and responsive Admin views:', slug)
 } catch (error) {
