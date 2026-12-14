@@ -41,6 +41,11 @@ var paymentsUrl = builder.Configuration["PaymentsUrl"] ?? throw new InvalidOpera
 var paymentsKey = builder.Configuration["PaymentsKey"] ?? throw new InvalidOperationException("PaymentsKey is required.");
 var promotionsUrl = builder.Configuration["PromotionsUrl"] ?? throw new InvalidOperationException("PromotionsUrl is required.");
 var promotionsKey = builder.Configuration["PromotionsKey"] ?? throw new InvalidOperationException("PromotionsKey is required.");
+const string localPromotionsKey = "local-promotions-key";
+if (!builder.Environment.IsDevelopment() &&
+    (string.Equals(promotionsKey, localPromotionsKey, StringComparison.Ordinal) ||
+     Encoding.UTF8.GetByteCount(promotionsKey) < 32))
+    throw new InvalidOperationException("PromotionsKey must be a non-local secret of at least 32 bytes outside Development.");
 const string localCheckoutPromotionsKey = "local-checkout-promotions-read-key-please-rotate-0001";
 var checkoutPromotionsKey = builder.Configuration["CheckoutPromotionsKey"];
 if (string.IsNullOrWhiteSpace(checkoutPromotionsKey))

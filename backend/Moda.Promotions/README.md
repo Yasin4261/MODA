@@ -6,7 +6,7 @@ Promotions owns the synthetic social share-link slice for issue [#39](https://gi
 
 Promotions owns `share_links` in its own PostgreSQL database. It has no cross-service foreign keys. Its ports read active seller offers from Inventory, published product slugs from Catalog, and confirmed conversion aggregates from Checkout. It does not write any of those services' data.
 
-The service runs internally on port `8080`. Compose exposes only the API gateway and storefront. Set a distinct `PROMOTIONS_PASSWORD` for the Promotions database, `PROMOTIONS_KEY` for service-to-service calls, and `CHECKOUT_PROMOTIONS_KEY` for the narrow Checkout aggregate read. The Checkout Promotions key must differ from Checkout's general service key. Development defaults in Compose are synthetic-only; production startup rejects missing service keys.
+The service runs internally on port `8080`. Compose exposes only the API gateway and storefront. Set a distinct `PROMOTIONS_PASSWORD` for the Promotions database, `PROMOTIONS_KEY` for service-to-service calls, and `CHECKOUT_PROMOTIONS_KEY` for the narrow Checkout aggregate read. Outside Development, both service keys must be at least 32 bytes and cannot use local defaults; the Checkout Promotions key must also differ from Checkout's general service key. Development defaults in Compose are synthetic-only.
 
 ## Link lifecycle
 

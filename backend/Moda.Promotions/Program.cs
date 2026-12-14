@@ -13,10 +13,17 @@ if (string.IsNullOrWhiteSpace(serviceKey))
     if (!builder.Environment.IsDevelopment()) throw new InvalidOperationException("ServiceKey must be set outside Development.");
     serviceKey = "local-promotions-key";
 }
+const string localPromotionsKey = "local-promotions-key";
+if (!builder.Environment.IsDevelopment() &&
+    (string.Equals(serviceKey, localPromotionsKey, StringComparison.Ordinal) || Encoding.UTF8.GetByteCount(serviceKey) < 32))
+    throw new InvalidOperationException("ServiceKey must be a non-local secret of at least 32 bytes outside Development.");
 var inventoryUrl = builder.Configuration["InventoryUrl"] ?? throw new InvalidOperationException("InventoryUrl is required.");
 var inventoryKey = builder.Configuration["InventoryKey"] ?? throw new InvalidOperationException("InventoryKey is required.");
 var catalogUrl = builder.Configuration["CatalogUrl"] ?? throw new InvalidOperationException("CatalogUrl is required.");
 var catalogKey = builder.Configuration["PromotionsKey"] ?? throw new InvalidOperationException("PromotionsKey is required.");
+if (!builder.Environment.IsDevelopment() &&
+    (string.Equals(catalogKey, localPromotionsKey, StringComparison.Ordinal) || Encoding.UTF8.GetByteCount(catalogKey) < 32))
+    throw new InvalidOperationException("PromotionsKey must be a non-local secret of at least 32 bytes outside Development.");
 var checkoutUrl = builder.Configuration["CheckoutUrl"] ?? throw new InvalidOperationException("CheckoutUrl is required.");
 var checkoutPromotionsKey = builder.Configuration["CheckoutPromotionsKey"]
     ?? throw new InvalidOperationException("CheckoutPromotionsKey is required.");

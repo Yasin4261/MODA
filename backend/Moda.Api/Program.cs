@@ -26,6 +26,11 @@ if (StringComparer.Ordinal.Equals(checkoutAdminKey, checkoutServiceKey))
     throw new InvalidOperationException("CheckoutAdminKey must differ from CheckoutKey.");
 var promotionsServiceKey = builder.Configuration["PromotionsKey"]
     ?? throw new InvalidOperationException("PromotionsKey is required.");
+const string localPromotionsKey = "local-promotions-key";
+if (!builder.Environment.IsDevelopment() &&
+    (string.Equals(promotionsServiceKey, localPromotionsKey, StringComparison.Ordinal) ||
+     Encoding.UTF8.GetByteCount(promotionsServiceKey) < 32))
+    throw new InvalidOperationException("PromotionsKey must be a non-local secret of at least 32 bytes outside Development.");
 var paymentsAdminKey = builder.Configuration["PaymentsAdminKey"];
 if (string.IsNullOrWhiteSpace(paymentsAdminKey))
 {

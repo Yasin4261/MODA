@@ -36,7 +36,7 @@ Set distinct `FULFILLMENT_KEY` and `FULFILLMENT_ADMIN_KEY` deployment secrets. `
 
 Set distinct `CHECKOUT_KEY` and `CHECKOUT_ADMIN_KEY` deployment secrets. `CHECKOUT_ADMIN_KEY` must contain at least 32 UTF-8 bytes and is required outside Development. It is provided only to the API gateway and Checkout service.
 
-Promotions uses its own `PROMOTIONS_PASSWORD` database secret and `PROMOTIONS_KEY` service credential. Set a separate `CHECKOUT_PROMOTIONS_KEY` for the narrow paid-order aggregate read between Checkout and Promotions. Keep all three distinct from other service credentials outside Development.
+Promotions uses its own `PROMOTIONS_PASSWORD` database secret and `PROMOTIONS_KEY` service credential. Outside Development, `PROMOTIONS_KEY` and the separate `CHECKOUT_PROMOTIONS_KEY` (for the narrow paid-order aggregate read) must each be at least 32 bytes and must not use local defaults. Keep all three distinct from other service credentials.
 
 Support-assisted MFA recovery defaults to enabled in Development and disabled in Staging/Production. In Compose, set `MODA_SUPPORT_MFA_RECOVERY_ENABLED=true` only after the marketplace owner approves the independent identity-check methods and evidence-retention policy in [the security decisions](docs/ai/decisions.md).
 
