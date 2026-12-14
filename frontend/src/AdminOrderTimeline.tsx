@@ -28,17 +28,26 @@ type PaymentEvent = {
   processedAt: string | null
 }
 
+type FulfillmentTimelineLine = {
+  orderItemId: string
+  sellerOrderId: string
+  sellerId: string
+  quantity: number
+}
+
 type FulfillmentShipment = {
   shipmentId: string
   status: string
   createdAt: string
   deliveredAt: string | null
+  items: FulfillmentTimelineLine[]
 }
 
 type FulfillmentReturn = {
   returnRequestId: string
   status: string
   createdAt: string
+  items: FulfillmentTimelineLine[]
 }
 
 type OrderTimeline = {
@@ -59,6 +68,7 @@ type TimelineEntry = {
   title: string
   state: string
   transition?: string
+  lines?: FulfillmentTimelineLine[]
 }
 
 const statusLabels: Record<string, string> = {
@@ -142,6 +152,7 @@ function buildEntries(timeline: OrderTimeline, t: (text: string) => string): Tim
       group: 'fulfillment',
       title: t('Shipment'),
       state: displayStatus(shipment.status, t),
+      lines: shipment.items,
     })
     if (shipment.deliveredAt) {
       entries.push({
@@ -161,6 +172,7 @@ function buildEntries(timeline: OrderTimeline, t: (text: string) => string): Tim
       group: 'fulfillment',
       title: t('Return request'),
       state: displayStatus(returnRequest.status, t),
+      lines: returnRequest.items,
     })
   }
 
@@ -305,6 +317,18 @@ export function AdminOrderTimeline({ session }: { session: Session }) {
                   <span className="admin-order-timeline-event-state">{entry.state}</span>
                 </div>
                 {entry.transition && <p className="admin-order-timeline-transition">{entry.transition}</p>}
+                {entry.lines && entry.lines.length > 0 && <ul className="admin-order-timeline-lines"
+                  aria-label={t('Affected order lines')}>
+                  {entry.lines.map(line => <li className="admin-order-timeline-line" key={line.orderItemId}>
+                    <dl>
+                      <div className="admin-order-timeline-line-item">
+                        <dt>{t('Order item ID')}</dt><dd><code>{line.orderItemId}</code></dd>
+                      </div>
+                      <div><dt>{t('Seller ID')}</dt><dd><code>{line.sellerId}</code></dd></div>
+                      <div><dt>{t('Quantity')}</dt><dd>{line.quantity}</dd></div>
+                    </dl>
+                  </li>)}
+                </ul>}
                 <time dateTime={entry.occurredAt}>{formatDate(entry.occurredAt, locale)}</time>
               </article>
             </li>)}

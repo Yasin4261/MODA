@@ -176,9 +176,9 @@ async function readMutationSnapshot(orderId) {
     paymentsDb.query(`SELECT e.attempt_id::text,e.outcome,e.status FROM payment_events e
       JOIN payment_attempts a ON a.id=e.attempt_id WHERE a.order_id=$1 ORDER BY e.attempt_id,e.received_at`, [orderId]),
     fulfillmentDb.query('SELECT id::text,status,delivered_at FROM shipments WHERE order_id=$1 ORDER BY id', [orderId]),
-    fulfillmentDb.query('SELECT i.shipment_id::text,i.order_item_id::text,i.quantity FROM shipment_items i JOIN shipments s ON s.id=i.shipment_id WHERE s.order_id=$1 ORDER BY i.shipment_id,i.order_item_id', [orderId]),
+    fulfillmentDb.query('SELECT i.shipment_id::text,i.seller_order_id::text,s.seller_id,i.order_item_id::text,i.quantity FROM shipment_items i JOIN shipments s ON s.id=i.shipment_id WHERE s.order_id=$1 ORDER BY i.shipment_id,i.order_item_id', [orderId]),
     fulfillmentDb.query('SELECT id::text,status,is_synthetic FROM return_requests WHERE order_id=$1 ORDER BY id', [orderId]),
-    fulfillmentDb.query('SELECT return_request_id::text,order_item_id::text,quantity FROM return_request_items WHERE order_id=$1 ORDER BY return_request_id,order_item_id', [orderId]),
+    fulfillmentDb.query('SELECT return_request_id::text,seller_order_id::text,seller_id,order_item_id::text,quantity FROM return_request_items WHERE order_id=$1 ORDER BY return_request_id,order_item_id', [orderId]),
   ])
   return {
     order: order.rows,
@@ -315,6 +315,52 @@ try {
   assert.deepEqual(new Set(snapshot.fulfillment.shipments.map(item => item.sellerId)), new Set(['deniz', 'kiyi']))
   assert.ok(snapshot.fulfillment.shipments.every(item => item.items.length > 0))
   assert.ok(snapshot.fulfillment.returns.every(item => item.items.length > 0))
+  const expectedShipmentLines = before.shipmentItems.map(item => ({
+    shipmentId: item.shipment_id,
+    sellerOrderId: item.seller_order_id,
+    sellerId: item.seller_id,
+    orderItemId: item.order_item_id,
+    quantity: item.quantity,
+  })).sort((first, second) => [first.shipmentId, first.orderItemId].join(':')
+    .localeCompare([second.shipmentId, second.orderItemId].join(':')))
+  const actualShipmentLines = snapshot.fulfillment.shipments.flatMap(shipment => shipment.items.map(item => ({
+    shipmentId: shipment.shipmentId,
+    sellerOrderId: item.sellerOrderId,
+    sellerId: item.sellerId,
+    orderItemId: item.orderItemId,
+    quantity: item.quantity,
+  }))).sort((first, second) => [first.shipmentId, first.orderItemId].join(':')
+    .localeCompare([second.shipmentId, second.orderItemId].join(':')))
+  assert.deepEqual(actualShipmentLines, expectedShipmentLines,
+    'timeline shipment cards expose each exact seller-owned order line and quantity')
+  const expectedReturnLines = before.returnItems.map(item => ({
+    returnRequestId: item.return_request_id,
+    sellerOrderId: item.seller_order_id,
+    sellerId: item.seller_id,
+    orderItemId: item.order_item_id,
+    quantity: item.quantity,
+  })).sort((first, second) => [first.returnRequestId, first.orderItemId].join(':')
+    .localeCompare([second.returnRequestId, second.orderItemId].join(':')))
+  const actualReturnLines = snapshot.fulfillment.returns.flatMap(returnRequest => returnRequest.items.map(item => ({
+    returnRequestId: returnRequest.returnRequestId,
+    sellerOrderId: item.sellerOrderId,
+    sellerId: item.sellerId,
+    orderItemId: item.orderItemId,
+    quantity: item.quantity,
+  }))).sort((first, second) => [first.returnRequestId, first.orderItemId].join(':')
+    .localeCompare([second.returnRequestId, second.orderItemId].join(':')))
+  assert.deepEqual(actualReturnLines, expectedReturnLines,
+    'timeline return cards expose each exact seller-owned order line and quantity')
+  const partialReturn = snapshot.fulfillment.returns.find(item => item.returnRequestId === fulfillment.returnRequestId)
+  assert.ok(partialReturn, 'the timeline includes the configured partial return')
+  assert.deepEqual(partialReturn.items, [{
+    orderItemId: fulfillment.returnItemOrderItemId,
+    sellerOrderId: fulfillment.returnSellerOrderId,
+    sellerId: fulfillment.returnSellerId,
+    quantity: fulfillment.returnItemQuantity,
+  }], 'the timeline preserves the exact partial-return line identity and requested quantity')
+  assert.ok(partialReturn.items[0].quantity < fulfillment.returnItemOrderedQuantity,
+    'the visible return quantity remains partial relative to the delivered order line')
   const publicBody = JSON.stringify(snapshot)
   for (const forbidden of [fulfillment.customerEmail, ...Object.values(fulfillment.trackingNumbers),
     'customerId', 'customerName', 'sellerName', 'trackingNumber', 'addressLine', 'deliveryAddress',
@@ -407,14 +453,35 @@ try {
     await panel.getByRole('button', { name: 'Search order timeline', exact: true }).click()
     await panel.locator('.admin-order-timeline-events li').first().waitFor()
     assert.ok(await panel.getByText('Current order status', { exact: true }).count())
+    for (const line of [...actualShipmentLines, ...actualReturnLines]) {
+      assert.ok(await panel.locator('.admin-order-timeline-line').getByText(line.orderItemId, { exact: true }).count(),
+        `the timeline visibly identifies order item ${line.orderItemId}`)
+    }
+    const partialReturnCard = panel.locator('.admin-order-timeline-event--fulfillment')
+      .filter({ hasText: 'Return request' }).filter({ hasText: fulfillment.returnItemOrderItemId })
+    const partialReturnLine = partialReturnCard.locator('.admin-order-timeline-line')
+    assert.ok(await panel.getByRole('list', { name: 'Affected order lines' }).count(),
+      'the line details are exposed as an accessibly named list')
+    assert.ok(await panel.getByText('Order item ID', { exact: true }).count())
+    assert.ok(await panel.getByText('Seller ID', { exact: true }).count())
+    assert.equal(await partialReturnLine.count(), 1, 'the partial-return card shows exactly one affected order line')
+    assert.equal(await partialReturnLine.getByText(fulfillment.returnItemOrderItemId, { exact: true }).count(), 1)
+    assert.equal(await partialReturnLine.getByText(fulfillment.returnSellerId, { exact: true }).count(), 1)
+    assert.equal(await partialReturnLine.getByText(String(fulfillment.returnItemQuantity), { exact: true }).count(), 1,
+      'the partial-return card visibly shows the configured returned quantity')
     for (const viewport of [{ width: 320, height: 844 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }]) {
       await ui.setViewportSize(viewport)
-      const overflow = await panel.evaluate(element => element.scrollWidth > element.clientWidth + 1)
-      assert.equal(overflow, false, `the Admin timeline has no horizontal overflow at ${viewport.width}px`)
+      const panelOverflow = await panel.evaluate(element => element.scrollWidth > element.clientWidth + 1)
+      const pageOverflow = await ui.evaluate(() =>
+        document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)
+      assert.equal(panelOverflow, false, `the Admin timeline has no horizontal overflow at ${viewport.width}px`)
+      assert.equal(pageOverflow, false, `the page has no horizontal overflow at ${viewport.width}px`)
     }
     await ui.getByRole('button', { name: 'Türkçe', exact: true }).click()
     await panel.getByRole('heading', { level: 2, name: 'Sipariş zaman çizelgesi', exact: true }).waitFor()
     await panel.getByLabel('Tam sipariş kimliği').waitFor()
+    await panel.getByRole('list', { name: 'İlgili sipariş kalemleri' }).first().waitFor()
+    await panel.getByText('Sipariş kalemi kimliği', { exact: true }).first().waitFor()
 
     await ui.route(/\/api\/v1\/admin\/orders\/[^/]+\/timeline$/, async routeRequest => {
       await routeRequest.fulfill({ status: 503, contentType: 'application/problem+json',

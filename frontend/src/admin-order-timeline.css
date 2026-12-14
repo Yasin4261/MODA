@@ -356,6 +356,66 @@
   line-height: 1.4;
 }
 
+.admin-order-timeline-lines {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: .55rem;
+  margin: .75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.admin-order-timeline-line {
+  min-width: 0;
+  padding: .65rem .75rem;
+  background: #f8faf7;
+  border: 1px solid #e4e9e3;
+  border-radius: 10px;
+}
+
+.admin-order-timeline-line dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .5rem .75rem;
+  min-width: 0;
+  margin: 0;
+}
+
+.admin-order-timeline-line dl > div {
+  min-width: 0;
+}
+
+.admin-order-timeline-line .admin-order-timeline-line-item {
+  grid-column: 1 / -1;
+}
+
+.admin-order-timeline-line dt {
+  margin: 0 0 .2rem;
+  color: #6a756f;
+  font-size: .65rem;
+  font-weight: 800;
+  letter-spacing: .055em;
+  line-height: 1.35;
+  text-transform: uppercase;
+}
+
+.admin-order-timeline-line dd {
+  min-width: 0;
+  margin: 0;
+  color: #293630;
+  font-size: .79rem;
+  font-weight: 650;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.admin-order-timeline-line code {
+  font-size: .74rem;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 @media (max-width: 900px) {
   .admin-order-timeline-form {
     grid-template-columns: repeat(2, minmax(0, 1fr));
