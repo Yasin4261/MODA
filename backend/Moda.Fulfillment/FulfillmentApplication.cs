@@ -181,7 +181,7 @@ public sealed class FulfillmentApplication(
             throw new FulfillmentFailure(status, denial, "The return queue read request is invalid or unauthorized.");
         }
 
-        AdminReturnQueueCursor? cursor = null;
+        AdminReturnRequestCursor? cursor = null;
         if (!AdminReturnQueueCursorCodec.TryDecode(cursorText, out cursor))
             throw new InvalidOperationException("Validated return queue cursor could not be decoded.");
         return await store.ReadSyntheticReturnRequestsAsync(requestedLimit, cursor,
