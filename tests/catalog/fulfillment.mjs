@@ -135,6 +135,27 @@ async function waitForOrder(page, orderId, status) {
   assert.fail(`Order did not reach ${status}; last status was ${last?.status}`)
 }
 
+async function readHorizontalOverflow(page) {
+  return page.evaluate(() => {
+    const offenders = [...document.querySelectorAll('body *')].map(element => {
+      const rect = element.getBoundingClientRect()
+      return {
+        tag: element.tagName.toLowerCase(),
+        className: typeof element.className === 'string' ? element.className : '',
+        left: Math.round(rect.left),
+        right: Math.round(rect.right),
+        text: (element.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 70),
+      }
+    }).filter(element => element.left < -1 || element.right > window.innerWidth + 1)
+    return {
+      hasOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      viewportWidth: window.innerWidth,
+      pageWidth: document.documentElement.scrollWidth,
+      offenders: offenders.slice(0, 8),
+    }
+  })
+}
+
 try {
   const customer = await createCustomer('buyer')
   const otherCustomer = await createCustomer('other-buyer')
@@ -304,8 +325,9 @@ try {
   await customer.getByRole('heading', { name: 'Request a return' }).waitFor()
   for (const width of [320, 768, 1440]) {
     await customer.setViewportSize({ width, height: 900 })
-    const overflow = await customer.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
-    assert.equal(overflow, false, `customer tracking and returns fit at ${width}px`)
+    const overflow = await readHorizontalOverflow(customer)
+    assert.equal(overflow.hasOverflow, false,
+      `customer tracking and returns fit at ${width}px; ${JSON.stringify(overflow)}`)
   }
 
   await deniz.goto('/seller')
