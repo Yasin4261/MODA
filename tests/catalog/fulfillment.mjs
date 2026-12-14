@@ -5,13 +5,20 @@ import { chromium } from 'playwright'
 import pg from 'pg'
 import { signInPage } from './mfa.mjs'
 
+function checkpoint(phase) {
+  console.log(`[fulfillment] ${phase}`)
+}
+
+checkpoint('module loaded; read journey configuration')
 const baseURL = 'http://storefront'
 const slug = process.env.MODA_TEST_SLUG
 assert.ok(slug && /^[a-z0-9-]+$/.test(slug), 'Set MODA_TEST_SLUG to the product and two-offer fixture from journey.mjs')
 const runId = slug + '-fulfillment-' + Date.now().toString(36) + '-' + randomUUID().slice(0, 8)
 const headers = { 'X-Moda-Request': '1' }
 const customerPassword = 'Local-fulfillment-customer-1!'
+checkpoint('test configuration loaded; launching browser')
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
+checkpoint('browser launched; initializing database clients')
 let fulfillmentDbConnected = false
 let checkoutDbConnected = false
 let paymentsDbConnected = false
@@ -41,10 +48,7 @@ const paymentsDb = new pg.Client({
   password: process.env.PAYMENTS_TEST_DB_PASSWORD || 'payments-local',
   connectionTimeoutMillis: 5000,
 })
-
-function checkpoint(phase) {
-  console.log(`[fulfillment] ${phase}`)
-}
+checkpoint('database clients configured; journey helpers initialized')
 
 async function assertPersistedAuditEvent({ correlationId, action, actorType, actorId,
   orderId, sellerOrderId = null, resourceId }) {
