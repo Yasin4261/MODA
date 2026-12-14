@@ -64,7 +64,7 @@ public sealed record SellerOrderView(Guid SellerOrderId, string SellerId, string
 public sealed record OrderView(Guid OrderId, string Status, string Currency, long MerchandiseSubtotalMinor,
     long DeliverySubtotalMinor, long PayableTotalMinor, bool SyntheticPricing, DeliveryAddressSnapshot? DeliveryAddress,
     DateTimeOffset? ReservationExpiresAt, string? FailureCode, IReadOnlyList<SellerOrderView> SellerOrders);
-public sealed record CheckoutFulfillmentOrder(Guid OrderId, string CustomerId, string Status,
+public sealed record CheckoutFulfillmentOrder(Guid OrderId, string CustomerId, string Status, bool IsSynthetic,
     IReadOnlyList<CheckoutFulfillmentSellerOrder> SellerOrders);
 public sealed record CheckoutFulfillmentSellerOrder(Guid SellerOrderId, string SellerId, string SellerName,
     string Status, DeliveryDestinationSnapshot? DeliveryAddress, IReadOnlyList<CheckoutFulfillmentOrderItem> Items);
@@ -106,18 +106,19 @@ public static class CheckoutProblem
 }
 
 public sealed record CheckoutOptions(int QuoteTtlSeconds, int WorkerPollMilliseconds, int WorkerLeaseSeconds,
-    bool SyntheticShippingEnabled, long SyntheticShippingFeeMinor)
+    bool PaymentSimulatorEnabled, bool SyntheticShippingEnabled, long SyntheticShippingFeeMinor)
 {
     public static CheckoutOptions From(IConfiguration configuration)
     {
         var quoteTtl = Read(configuration["QuoteTtlSeconds"], 300, 30, 3600, "QuoteTtlSeconds");
         var poll = Read(configuration["WorkerPollMilliseconds"], 500, 100, 10000, "WorkerPollMilliseconds");
         var lease = Read(configuration["WorkerLeaseSeconds"], 30, 5, 300, "WorkerLeaseSeconds");
+        var paymentSimulatorEnabled = bool.TryParse(configuration["PaymentSimulatorEnabled"], out var simulatorEnabled) && simulatorEnabled;
         var shippingEnabled = bool.TryParse(configuration["SyntheticShippingEnabled"], out var enabled) && enabled;
         var shippingFee = long.TryParse(configuration["SyntheticShippingFeeMinor"], out var parsedFee) ? parsedFee : 6000;
         if (shippingFee <= 0 || shippingFee > 1_000_000)
             throw new InvalidOperationException("SyntheticShippingFeeMinor must be between 1 and 1000000 minor units.");
-        return new(quoteTtl, poll, lease, shippingEnabled, shippingFee);
+        return new(quoteTtl, poll, lease, paymentSimulatorEnabled, shippingEnabled, shippingFee);
     }
 
     private static int Read(string? value, int fallback, int minimum, int maximum, string name)

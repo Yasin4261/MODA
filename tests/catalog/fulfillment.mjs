@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { chromium } from 'playwright'
 import pg from 'pg'
 import { signInPage } from './mfa.mjs'
@@ -12,12 +13,23 @@ const headers = { 'X-Moda-Request': '1' }
 const customerPassword = 'Local-fulfillment-customer-1!'
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 let fulfillmentDbConnected = false
+let checkoutDbConnected = false
+let returnQueueGrantGranted = false
+let returnQueueOperatorId = null
 const fulfillmentDb = new pg.Client({
   host: process.env.FULFILLMENT_TEST_DB_HOST || 'fulfillment-db',
   port: Number(process.env.FULFILLMENT_TEST_DB_PORT || 5432),
   database: process.env.FULFILLMENT_TEST_DB_NAME || 'fulfillment',
   user: process.env.FULFILLMENT_TEST_DB_USER || 'fulfillment',
   password: process.env.FULFILLMENT_TEST_DB_PASSWORD || 'fulfillment-local',
+  connectionTimeoutMillis: 5000,
+})
+const checkoutDb = new pg.Client({
+  host: process.env.CHECKOUT_TEST_DB_HOST || 'checkout-db',
+  port: Number(process.env.CHECKOUT_TEST_DB_PORT || 5432),
+  database: process.env.CHECKOUT_TEST_DB_NAME || 'checkout',
+  user: process.env.CHECKOUT_TEST_DB_USER || 'checkout',
+  password: process.env.CHECKOUT_TEST_DB_PASSWORD || 'checkout-local',
   connectionTimeoutMillis: 5000,
 })
 
@@ -41,6 +53,109 @@ async function assertPersistedAuditEvent({ correlationId, action, actorType, act
     outcome: 'succeeded',
     correlation_id: correlationId,
   }, `${action} audit event records the successful actor and resource`)
+}
+
+async function readReturnAdminAudit(correlationId) {
+  const result = await fulfillmentDb.query(`
+    SELECT actor_id,actor_type,permission,action,target_type,scope_type,scope_id,
+           case_reference,reason_code,outcome,correlation_id,result_count,created_at
+    FROM fulfillment_admin_audit_events WHERE correlation_id=$1
+  `, [correlationId])
+  assert.equal(result.rowCount, 1, 'each authenticated return queue request has one Fulfillment-owned audit row')
+  const row = result.rows[0]
+  assert.equal(row.permission, 'fulfillment.returns.read')
+  assert.equal(row.action, 'return-request-list-read')
+  assert.equal(row.target_type, 'return-request-list')
+  assert.equal(row.scope_type, 'global')
+  assert.equal(row.scope_id, '*')
+  assert.match(row.case_reference, /^[A-Za-z0-9][A-Za-z0-9._-]{1,62}[A-Za-z0-9]$/)
+  assert.ok([
+    'synthetic_return_review', 'invalid_case_context', 'invalid_reason_code',
+    'invalid_pagination', 'missing_request_marker', 'denied_role_or_grant',
+  ].includes(row.reason_code), 'audit reason is a server-selected allowlisted code')
+  return row
+}
+
+async function readReturnAdminAuditCount(correlationId) {
+  const result = await fulfillmentDb.query(
+    'SELECT count(*)::int AS count FROM fulfillment_admin_audit_events WHERE correlation_id=$1',
+    [correlationId])
+  return result.rows[0].count
+}
+
+async function readReturnSnapshot(orderId) {
+  const requests = await fulfillmentDb.query(`
+    SELECT r.id::text AS id,r.status,count(i.return_request_id)::int AS item_count
+    FROM return_requests r LEFT JOIN return_request_items i ON i.return_request_id=r.id
+    WHERE r.order_id=$1 GROUP BY r.id,r.status ORDER BY r.id
+  `, [orderId])
+  const itemCount = await fulfillmentDb.query(`
+    SELECT count(*)::int AS count FROM return_request_items WHERE order_id=$1
+  `, [orderId])
+  return { requests: requests.rows, itemCount: itemCount.rows[0].count }
+}
+
+async function verifyCheckoutProvenanceMigration() {
+  const schema = `checkout_provenance_migration_${randomUUID().replaceAll('-', '')}`
+  const migration = await readFile(new URL('./004_order_is_synthetic.sql', import.meta.url), 'utf8')
+  const legacyOrderId = randomUUID()
+  await checkoutDb.query('BEGIN')
+  try {
+    await checkoutDb.query(`CREATE SCHEMA ${schema}`)
+    await checkoutDb.query(`SET LOCAL search_path TO ${schema}`)
+    await checkoutDb.query('CREATE TABLE checkout_orders (id uuid PRIMARY KEY)')
+    await checkoutDb.query('INSERT INTO checkout_orders (id) VALUES ($1)', [legacyOrderId])
+    await checkoutDb.query(migration)
+    const upgraded = await checkoutDb.query('SELECT is_synthetic FROM checkout_orders WHERE id=$1', [legacyOrderId])
+    assert.equal(upgraded.rows[0]?.is_synthetic, false,
+      'legacy Checkout orders upgrade with safe non-synthetic provenance')
+    await checkoutDb.query('INSERT INTO checkout_orders (id) VALUES ($1)', [randomUUID()])
+    await assert.rejects(
+      checkoutDb.query('UPDATE checkout_orders SET is_synthetic=true WHERE id=$1', [legacyOrderId]),
+      error => error.code === '23514',
+      'the migration installs an immutable provenance trigger',
+    )
+  } finally {
+    await checkoutDb.query('ROLLBACK')
+  }
+}
+
+async function verifyFulfillmentReturnQueueMigration() {
+  const schema = `fulfillment_return_queue_migration_${randomUUID().replaceAll('-', '')}`
+  const migration = await readFile(new URL('./002_synthetic_return_queue.sql', import.meta.url), 'utf8')
+  const legacyReturnId = randomUUID()
+  await fulfillmentDb.query('BEGIN')
+  try {
+    await fulfillmentDb.query(`CREATE SCHEMA ${schema}`)
+    await fulfillmentDb.query(`SET LOCAL search_path TO ${schema}`)
+    await fulfillmentDb.query('CREATE TABLE return_requests (id uuid PRIMARY KEY, created_at timestamptz NOT NULL)')
+    await fulfillmentDb.query('INSERT INTO return_requests (id,created_at) VALUES ($1,clock_timestamp())', [legacyReturnId])
+    await fulfillmentDb.query(migration)
+    const upgraded = await fulfillmentDb.query('SELECT is_synthetic FROM return_requests WHERE id=$1', [legacyReturnId])
+    assert.equal(upgraded.rows[0]?.is_synthetic, false,
+      'legacy Fulfillment return requests upgrade with safe non-synthetic provenance')
+    const auditColumns = await fulfillmentDb.query(`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_schema=$1 AND table_name='fulfillment_admin_audit_events'
+    `, [schema])
+    assert.ok(auditColumns.rows.some(row => row.column_name === 'reason_code'))
+    assert.equal(auditColumns.rows.some(row => row.column_name === 'reason'), false,
+      'the Fulfillment access audit has no free-text reason column')
+  } finally {
+    await fulfillmentDb.query('ROLLBACK')
+  }
+}
+
+async function assertReturnAdminDenial(response, actorId, actorType, reasonCode, caseReference = null) {
+  const correlationId = response.headers()['x-correlation-id']
+  assert.match(correlationId || '', /^[0-9a-f]{32}$/, 'the gateway returns its denied-read correlation ID')
+  const audit = await readReturnAdminAudit(correlationId)
+  assert.equal(audit.actor_id, actorId)
+  assert.equal(audit.actor_type, actorType)
+  assert.equal(audit.outcome, 'denied')
+  assert.equal(audit.reason_code, reasonCode)
+  if (caseReference !== null) assert.equal(audit.case_reference, caseReference)
+  return audit
 }
 
 async function newPage() {
@@ -343,7 +458,10 @@ try {
   const otherCustomerView = await otherCustomer.request.get(`/api/v1/orders/${accepted.orderId}/shipments`, { headers })
   assert.equal(otherCustomerView.status(), 404, 'another customer cannot view this order shipment')
 
-  const returnInput = { reason: 'Synthetic partial return', items: [{ orderItemId: denizLine.orderItemId, quantity: 1 }] }
+  const returnInput = {
+    reason: 'Synthetic partial return <script>alert(1)</script> customer@example.test',
+    items: [{ orderItemId: denizLine.orderItemId, quantity: 1 }],
+  }
   const returnKey = randomUUID()
   const returnUrl = `/api/v1/orders/${accepted.orderId}/returns`
   const returnResponse = await customer.request.post(returnUrl, {
@@ -355,6 +473,16 @@ try {
   const returnRequest = await returnResponse.json()
   assert.equal(returnRequest.status, 'requested', 'the customer request is recorded without issuing a refund')
   assert.equal(returnRequest.items[0].quantity, 1)
+  const secondReturnInput = {
+    reason: 'Synthetic boutique return for a separate order line',
+    items: [{ orderItemId: kiyiLine.orderItemId, quantity: 1 }],
+  }
+  const secondReturnResponse = await customer.request.post(returnUrl, {
+    headers: { ...headers, 'Idempotency-Key': randomUUID() }, data: secondReturnInput,
+  })
+  assert.equal(secondReturnResponse.status(), 201)
+  const secondReturnRequest = await secondReturnResponse.json()
+  assert.equal(secondReturnRequest.status, 'requested')
   const returnReplay = await customer.request.post(returnUrl, {
     headers: { ...headers, 'Idempotency-Key': returnKey }, data: returnInput,
   })
@@ -385,30 +513,410 @@ try {
 
   await fulfillmentDb.connect()
   fulfillmentDbConnected = true
+  await checkoutDb.connect()
+  checkoutDbConnected = true
+  await verifyCheckoutProvenanceMigration()
+  await verifyFulfillmentReturnQueueMigration()
+  await assertPersistedAuditEvent({
+    correlationId: shipmentAuditCorrelation,
+    action: 'shipment-created',
+    actorType: 'seller',
+    actorId: 'deniz',
+    orderId: accepted.orderId,
+    sellerOrderId: denizOrder.sellerOrderId,
+    resourceId: shipment.shipmentId,
+  })
+  await assertPersistedAuditEvent({
+    correlationId: returnAuditCorrelation,
+    action: 'return-requested',
+    actorType: 'customer',
+    actorId: customerSession.id,
+    orderId: accepted.orderId,
+    resourceId: returnRequest.returnRequestId,
+  })
+
+  const checkoutProvenance = await checkoutDb.query(
+    'SELECT is_synthetic FROM checkout_orders WHERE id=$1', [accepted.orderId])
+  assert.equal(checkoutProvenance.rows[0]?.is_synthetic, true,
+    'Checkout derives immutable synthetic provenance from the Development-only payment simulator')
+  await checkoutDb.query('BEGIN')
   try {
-    await assertPersistedAuditEvent({
-      correlationId: shipmentAuditCorrelation,
-      action: 'shipment-created',
-      actorType: 'seller',
-      actorId: 'deniz',
-      orderId: accepted.orderId,
-      sellerOrderId: denizOrder.sellerOrderId,
-      resourceId: shipment.shipmentId,
-    })
-    await assertPersistedAuditEvent({
-      correlationId: returnAuditCorrelation,
-      action: 'return-requested',
-      actorType: 'customer',
-      actorId: customerSession.id,
-      orderId: accepted.orderId,
-      resourceId: returnRequest.returnRequestId,
-    })
+    await checkoutDb.query('UPDATE checkout_orders SET is_synthetic=false WHERE id=$1', [accepted.orderId])
+    assert.fail('Checkout synthetic provenance must be immutable after order creation')
+  } catch (error) {
+    assert.equal(error.code, '23514', 'the database trigger rejects provenance changes')
   } finally {
-    await fulfillmentDb.end()
-    fulfillmentDbConnected = false
+    await checkoutDb.query('ROLLBACK')
+  }
+  const fulfillmentProvenance = await fulfillmentDb.query(
+    'SELECT is_synthetic FROM return_requests WHERE id=ANY($1::uuid[]) ORDER BY id',
+    [[returnRequest.returnRequestId, secondReturnRequest.returnRequestId]])
+  assert.equal(fulfillmentProvenance.rowCount, 2)
+  assert.ok(fulfillmentProvenance.rows.every(row => row.is_synthetic === true),
+    'Fulfillment copies the Checkout provenance onto each request')
+
+  const returnSnapshotBeforeReads = await readReturnSnapshot(accepted.orderId)
+  const caseReference = `CASE-${randomUUID().replaceAll('-', '').slice(0, 24)}`
+  const caseHeaders = { ...headers, 'X-Moda-Case-Reference': caseReference,
+    'X-Moda-Reason-Code': 'synthetic_return_review' }
+  const adminPage = await newPage()
+  const operatorPage = await newPage()
+  const anonymousPage = await newPage()
+  try {
+    await signInPage(adminPage, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local')
+    await signInPage(operatorPage, 'operator', process.env.MODA_OPERATOR_PASSWORD || 'operator-local')
+    await adminPage.goto('/admin', { waitUntil: 'domcontentloaded' })
+    await operatorPage.locator('.admin-access').waitFor()
+    await adminPage.locator('.admin-access').waitFor()
+    const adminSession = await (await adminPage.request.get('/api/v1/auth/session', { headers })).json()
+    const operatorSession = await (await operatorPage.request.get('/api/v1/auth/session', { headers })).json()
+    const denizSession = await (await deniz.request.get('/api/v1/auth/session', { headers })).json()
+    assert.equal(adminSession.role, 'Admin')
+    assert.ok(adminSession.adminGrants?.some(grant => grant.capability === 'fulfillment.returns.read' &&
+      grant.scopeType === 'global' && grant.scopeId === '*'), 'the bootstrap Admin has the exact global read grant')
+    assert.equal(operatorSession.role, 'Admin')
+    assert.ok(!operatorSession.adminGrants?.some(grant => grant.capability === 'fulfillment.returns.read'),
+      'a regular Admin begins without the return queue grant')
+    assert.equal(await operatorPage.locator('.admin-return-requests').count(), 0,
+      'the Admin UI hides the queue when the global read grant is absent')
+    const operatorDenied = await operatorPage.request.get('/api/v1/admin/return-requests', {
+      headers: caseHeaders,
+    })
+    assert.equal(operatorDenied.status(), 403)
+    await assertReturnAdminDenial(operatorDenied, operatorSession.id, 'admin', 'denied_role_or_grant', caseReference)
+    returnQueueOperatorId = operatorSession.id
+    const invalidScopeGrant = await adminPage.request.put(
+      `/api/v1/admin/accounts/${returnQueueOperatorId}/grants`, {
+        headers,
+        data: { changes: [{ capability: 'fulfillment.returns.read', scopeType: 'seller',
+          scopeId: 'deniz', granted: true, reason: 'Verify return review is global-only' }] },
+      })
+    assert.equal(invalidScopeGrant.status(), 400,
+      'Identity rejects a seller-scoped grant for the global return queue capability')
+    const grant = await adminPage.request.put(`/api/v1/admin/accounts/${returnQueueOperatorId}/grants`, {
+      headers,
+      data: { changes: [{ capability: 'fulfillment.returns.read', scopeType: 'global', scopeId: '*',
+        granted: true, reason: 'Review synthetic returns in the local simulator' }] },
+    })
+    assert.equal(grant.status(), 204, 'only the separate global read capability is granted')
+    returnQueueGrantGranted = true
+    await operatorPage.reload({ waitUntil: 'domcontentloaded' })
+    await operatorPage.locator('.admin-return-requests')
+      .getByRole('heading', { name: 'Return request review queue', exact: true }).waitFor()
+    const grantedOperatorSession = await (await operatorPage.request.get('/api/v1/auth/session', { headers })).json()
+    assert.ok(grantedOperatorSession.adminGrants?.some(grant => grant.capability === 'fulfillment.returns.read' &&
+      grant.scopeType === 'global' && grant.scopeId === '*'))
+    assert.equal(await operatorPage.locator('.admin-return-requests').count(), 1,
+      'the queue appears after the exact global grant is added')
+
+    const anonymousResponse = await anonymousPage.request.get('/api/v1/admin/return-requests', {
+      headers: caseHeaders,
+    })
+    assert.equal(anonymousResponse.status(), 401)
+    assert.equal(await readReturnAdminAuditCount(anonymousResponse.headers()['x-correlation-id']), 0,
+      'anonymous queue requests do not create Fulfillment audit rows')
+    const customerDenied = await customer.request.get('/api/v1/admin/return-requests', { headers: caseHeaders })
+    assert.equal(customerDenied.status(), 403)
+    await assertReturnAdminDenial(customerDenied, customerSession.id, 'customer', 'denied_role_or_grant', caseReference)
+    const fulfillmentKey = process.env.FULFILLMENT_KEY
+    assert.ok(fulfillmentKey, 'FULFILLMENT_KEY is required for internal credential tests')
+    const sellerDenied = await deniz.request.get('/api/v1/admin/return-requests', { headers: {
+      ...caseHeaders,
+      'X-Moda-Admin-Id': adminSession.id,
+      'X-Moda-Admin-Actor-Type': 'admin',
+      'X-Moda-Admin-Capability': 'fulfillment.returns.read',
+      'X-Service-Key': fulfillmentKey,
+      'X-Moda-Fulfillment-Admin-Key': fulfillmentKey,
+    } })
+    assert.equal(sellerDenied.status(), 403)
+    await assertReturnAdminDenial(sellerDenied, denizSession.subjectId, 'seller', 'denied_role_or_grant', caseReference)
+    const forgedInternalHeaders = {
+      ...headers,
+      'X-Service-Key': fulfillmentKey,
+      'X-Moda-Admin-Id': adminSession.id,
+      'X-Moda-Admin-Actor-Type': 'admin',
+      'X-Moda-Admin-Capability': 'fulfillment.returns.read',
+      'X-Moda-Case-Reference': caseReference,
+      'X-Moda-Reason-Code': 'synthetic_return_review',
+    }
+    const internalPath = 'http://fulfillment:8080/internal/v1/admin/return-requests?limit=1'
+    const missingAdminKey = await fetch(internalPath, { headers: forgedInternalHeaders })
+    assert.equal(missingAdminKey.status, 401,
+      'the shared Fulfillment key and forged Admin headers cannot read the internal queue')
+    const sharedKeyAsAdminCredential = await fetch(internalPath, { headers: {
+      ...forgedInternalHeaders, 'X-Moda-Fulfillment-Admin-Key': fulfillmentKey,
+    } })
+    assert.equal(sharedKeyAsAdminCredential.status, 401,
+      'the shared Fulfillment key is rejected as the separate Admin credential')
+
+    const invalidCase = await adminPage.request.get('/api/v1/admin/return-requests', {
+      headers: { ...headers, 'X-Moda-Reason-Code': 'synthetic_return_review' },
+    })
+    assert.equal(invalidCase.status(), 400)
+    await assertReturnAdminDenial(invalidCase, adminSession.id, 'admin', 'invalid_case_context')
+    const invalidReason = await adminPage.request.get('/api/v1/admin/return-requests', {
+      headers: { ...headers, 'X-Moda-Case-Reference': caseReference,
+        'X-Moda-Reason-Code': 'customer@example.test payment 4111-1111-1111-1111' },
+    })
+    assert.equal(invalidReason.status(), 400)
+    const invalidReasonAudit = await assertReturnAdminDenial(invalidReason, adminSession.id,
+      'admin', 'invalid_reason_code', caseReference)
+    assert.ok(!JSON.stringify(invalidReasonAudit).includes('customer@example.test'),
+      'caller supplied reason text never enters the audit event')
+    const invalidPagination = await adminPage.request.get('/api/v1/admin/return-requests?limit=51', {
+      headers: caseHeaders,
+    })
+    assert.equal(invalidPagination.status(), 400)
+    await assertReturnAdminDenial(invalidPagination, adminSession.id, 'admin', 'invalid_pagination', caseReference)
+    const duplicatePagination = await adminPage.request.get('/api/v1/admin/return-requests?limit=1&limit=2', {
+      headers: caseHeaders,
+    })
+    assert.equal(duplicatePagination.status(), 400)
+    await assertReturnAdminDenial(duplicatePagination, adminSession.id,
+      'admin', 'invalid_pagination', caseReference)
+    const missingRequestMarker = await adminPage.request.get('/api/v1/admin/return-requests', {
+      headers: { 'X-Moda-Case-Reference': caseReference, 'X-Moda-Reason-Code': 'synthetic_return_review' },
+    })
+    assert.equal(missingRequestMarker.status(), 403)
+    await assertReturnAdminDenial(missingRequestMarker, adminSession.id,
+      'admin', 'missing_request_marker', caseReference)
+
+    const nonSyntheticReturnId = randomUUID()
+    await fulfillmentDb.query(`
+      INSERT INTO return_requests
+        (id,order_id,customer_id,idempotency_key,payload_fingerprint,reason,status)
+      VALUES ($1,$2,$3,$4,$5,$6,'requested')
+    `, [nonSyntheticReturnId, accepted.orderId, customerSession.id, `non-synthetic-${randomUUID()}`,
+      '0'.repeat(64), 'Legacy non-synthetic queue exclusion fixture'])
+    const nonSyntheticItems = await fulfillmentDb.query(`
+      INSERT INTO return_request_items
+        (return_request_id,order_id,seller_order_id,seller_id,order_item_id,quantity)
+      SELECT $1,order_id,seller_order_id,seller_id,order_item_id,quantity
+      FROM return_request_items WHERE return_request_id=$2
+    `, [nonSyntheticReturnId, returnRequest.returnRequestId])
+    assert.equal(nonSyntheticItems.rowCount, 1)
+    let hiddenNonSyntheticResponse
+    try {
+      hiddenNonSyntheticResponse = await adminPage.request.get('/api/v1/admin/return-requests?limit=50', {
+        headers: caseHeaders,
+      })
+      assert.equal(hiddenNonSyntheticResponse.status(), 200)
+      const hiddenPage = await hiddenNonSyntheticResponse.json()
+      assert.ok(!hiddenPage.items.some(item => item.returnRequestId === nonSyntheticReturnId),
+        'a legacy return request that defaults to non-synthetic is excluded from the queue')
+    } finally {
+      await fulfillmentDb.query('DELETE FROM return_request_items WHERE return_request_id=$1', [nonSyntheticReturnId])
+      await fulfillmentDb.query('DELETE FROM return_requests WHERE id=$1', [nonSyntheticReturnId])
+    }
+    const hiddenAudit = await readReturnAdminAudit(hiddenNonSyntheticResponse.headers()['x-correlation-id'])
+    assert.equal(hiddenAudit.outcome, 'succeeded')
+    assert.ok(!JSON.stringify(hiddenAudit).includes(returnInput.reason))
+
+    const firstPageResponse = await adminPage.request.get('/api/v1/admin/return-requests?limit=1', {
+      headers: caseHeaders,
+    })
+    assert.equal(firstPageResponse.status(), 200)
+    assert.equal(firstPageResponse.headers()['cache-control'], 'no-store')
+    const firstPage = await firstPageResponse.json()
+    assert.equal(firstPage.items.length, 1)
+    assert.ok(firstPage.nextCursor, 'a bounded page returns a stable cursor when more synthetic returns exist')
+    const secondPageResponse = await adminPage.request.get(
+      '/api/v1/admin/return-requests?' + new URLSearchParams({ limit: '1', cursor: firstPage.nextCursor }), {
+        headers: caseHeaders,
+      })
+    assert.equal(secondPageResponse.status(), 200)
+    const secondPage = await secondPageResponse.json()
+    assert.equal(secondPage.items.length, 1)
+    const pagedRequests = [...firstPage.items, ...secondPage.items]
+    assert.deepEqual(new Set(pagedRequests.map(item => item.returnRequestId)),
+      new Set([returnRequest.returnRequestId, secondReturnRequest.returnRequestId]),
+      'stable descending pagination includes both new return requests exactly once')
+    for (const returnItem of pagedRequests) {
+      assert.equal(returnItem.status, 'requested')
+      const expectedSellerId = returnItem.returnRequestId === secondReturnRequest.returnRequestId ? 'kiyi' : 'deniz'
+      assert.deepEqual(new Set(returnItem.items.map(item => item.sellerId)), new Set([expectedSellerId]),
+        'each return request contains only its selected seller order items')
+      assert.deepEqual(Object.keys(returnItem).sort(),
+        ['createdAt', 'items', 'orderId', 'reason', 'returnRequestId', 'status'])
+      for (const item of returnItem.items) {
+        assert.deepEqual(Object.keys(item).sort(),
+          ['orderItemId', 'quantity', 'sellerId', 'sellerName', 'sellerOrderId'])
+      }
+    }
+    const safeProjection = JSON.stringify(pagedRequests)
+    for (const forbidden of ['customerId', 'customerName', 'email', 'phone', 'address', 'payment', 'productName'])
+      assert.equal(safeProjection.includes(forbidden), false, `the queue omits ${forbidden}`)
+    const firstPageAudit = await readReturnAdminAudit(firstPageResponse.headers()['x-correlation-id'])
+    const secondPageAudit = await readReturnAdminAudit(secondPageResponse.headers()['x-correlation-id'])
+    assert.equal(firstPageAudit.outcome, 'succeeded')
+    assert.equal(firstPageAudit.result_count, 1)
+    assert.equal(secondPageAudit.result_count, 1)
+    for (const audit of [firstPageAudit, secondPageAudit]) {
+      assert.equal(audit.case_reference, caseReference)
+      assert.ok(!JSON.stringify(audit).includes(returnInput.reason), 'customer reason text is not persisted in audit data')
+      assert.ok(!JSON.stringify(audit).includes('customer@example.test'))
+    }
+
+    const operatorWorkspace = operatorPage.locator('.admin-return-requests')
+    await operatorWorkspace.getByRole('heading', { name: 'Return request review queue', exact: true }).waitFor()
+    const queueRoutePattern = '**/api/v1/admin/return-requests*'
+    const emptyQueueRoute = async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const requestHeaders = request.headers()
+      assert.equal(url.searchParams.get('limit'), '25')
+      assert.equal(url.searchParams.has('cursor'), false, 'the initial page omits an empty cursor')
+      assert.equal(requestHeaders['x-moda-request'], '1')
+      assert.equal(requestHeaders['x-moda-case-reference'], caseReference)
+      assert.equal(requestHeaders['x-moda-reason-code'], 'synthetic_return_review')
+      await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Cache-Control': 'no-store' },
+        body: JSON.stringify({ items: [], nextCursor: null, limit: 25 }) })
+    }
+    await operatorPage.route(queueRoutePattern, emptyQueueRoute)
+    try {
+      await operatorWorkspace.getByLabel('Support case reference').fill(caseReference)
+      const emptyResponsePromise = operatorPage.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/v1/admin/return-requests' && response.request().method() === 'GET')
+      await operatorWorkspace.getByRole('button', { name: 'Load return requests', exact: true }).click()
+      const emptyResponse = await emptyResponsePromise
+      assert.equal(emptyResponse.status(), 200)
+      await operatorWorkspace.getByRole('status').filter({ hasText: 'No synthetic return requests are available.' }).waitFor()
+    } finally {
+      await operatorPage.unroute(queueRoutePattern, emptyQueueRoute)
+    }
+
+    let failureAttempts = 0
+    const failedThenRecoveredRoute = async route => {
+      failureAttempts++
+      const requestHeaders = route.request().headers()
+      assert.equal(requestHeaders['x-moda-request'], '1')
+      assert.equal(requestHeaders['x-moda-case-reference'], caseReference)
+      if (failureAttempts === 1) {
+        await route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{}' })
+        return
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Cache-Control': 'no-store' },
+        body: JSON.stringify({ items: [], nextCursor: null, limit: 25 }) })
+    }
+    await operatorPage.route(queueRoutePattern, failedThenRecoveredRoute)
+    try {
+      const failedResponsePromise = operatorPage.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/v1/admin/return-requests' && response.request().method() === 'GET')
+      await operatorWorkspace.getByRole('button', { name: 'Load return requests', exact: true }).click()
+      assert.equal((await failedResponsePromise).status(), 503)
+      await operatorWorkspace.getByRole('alert')
+        .filter({ hasText: 'Could not load return requests. Check the grant and case details, then try again.' }).waitFor()
+
+      const recoveredResponsePromise = operatorPage.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/v1/admin/return-requests' && response.request().method() === 'GET')
+      await operatorWorkspace.getByRole('button', { name: 'Load return requests', exact: true }).click()
+      assert.equal((await recoveredResponsePromise).status(), 200)
+      await operatorWorkspace.getByRole('status')
+        .filter({ hasText: 'No synthetic return requests are available.' }).waitFor()
+      assert.equal(failureAttempts, 2, 'the queue can be retried after a service error')
+    } finally {
+      await operatorPage.unroute(queueRoutePattern, failedThenRecoveredRoute)
+    }
+
+    const olderFixture = {
+      returnRequestId: randomUUID(),
+      orderId: accepted.orderId,
+      createdAt: new Date(Date.now() - 86_400_000).toISOString(),
+      status: 'requested',
+      reason: 'Synthetic older return page fixture',
+      items: [{ orderItemId: kiyiLine.orderItemId, sellerOrderId: kiyiOrder.sellerOrderId,
+        sellerId: 'kiyi', sellerName: 'Kıyı Studio', quantity: 1 }],
+    }
+    const pagedQueueRoute = async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const requestHeaders = request.headers()
+      assert.equal(url.searchParams.get('limit'), '25')
+      assert.equal(requestHeaders['x-moda-request'], '1')
+      assert.equal(requestHeaders['x-moda-case-reference'], caseReference)
+      assert.equal(requestHeaders['x-moda-reason-code'], 'synthetic_return_review')
+      if (url.searchParams.has('cursor')) {
+        assert.equal(url.searchParams.get('cursor'), 'ui-older-page-cursor')
+        await new Promise(resolve => setTimeout(resolve, 200))
+        await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Cache-Control': 'no-store' },
+          body: JSON.stringify({ items: [olderFixture], nextCursor: null, limit: 25 }) })
+        return
+      }
+      assert.equal(url.searchParams.has('cursor'), false)
+      await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Cache-Control': 'no-store' },
+        body: JSON.stringify({ items: pagedRequests, nextCursor: 'ui-older-page-cursor', limit: 25 }) })
+    }
+    await operatorPage.route(queueRoutePattern, pagedQueueRoute)
+    try {
+      const populatedResponsePromise = operatorPage.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/v1/admin/return-requests' && response.request().method() === 'GET')
+      await operatorWorkspace.getByRole('button', { name: 'Load return requests', exact: true }).click()
+      const populatedResponse = await populatedResponsePromise
+      assert.equal(populatedResponse.status(), 200)
+      const populatedPage = await populatedResponse.json()
+      assert.equal(populatedPage.items.length, 2)
+      assert.ok(populatedPage.nextCursor)
+      await operatorWorkspace.getByText(returnInput.reason, { exact: true }).waitFor()
+      assert.equal(await operatorWorkspace.locator('script').count(), 0,
+        'customer-supplied markup is rendered as escaped text')
+      assert.equal(await operatorWorkspace.getByRole('button',
+        { name: /approve|reject|refund|onayla|reddet|geri öde/i }).count(), 0,
+      'the return review queue exposes no mutation controls')
+      assert.equal(await operatorWorkspace.getByRole('button', { name: 'Load older requests', exact: true }).count(), 1,
+        'the UI exposes an older-page action when the server returns a cursor')
+      for (const width of [320, 768, 1440]) {
+        await operatorPage.setViewportSize({ width, height: 900 })
+        assert.ok(await operatorPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+          `Admin return queue fits ${width}px without horizontal scrolling`)
+      }
+      const olderPageResponsePromise = operatorPage.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/v1/admin/return-requests' && response.request().method() === 'GET')
+      await operatorWorkspace.getByRole('button', { name: 'Load older requests', exact: true }).click()
+      await operatorWorkspace.getByText('Loading older requests…', { exact: true }).waitFor()
+      const olderPageResponse = await olderPageResponsePromise
+      assert.equal(olderPageResponse.status(), 200)
+      assert.equal((await olderPageResponse.json()).nextCursor, null)
+      await operatorWorkspace.getByText(olderFixture.reason, { exact: true }).waitFor()
+      assert.equal(await operatorWorkspace.getByRole('button', { name: 'Load older requests', exact: true }).count(), 0,
+        'the older-page action disappears at the end of the result set')
+      await operatorPage.getByRole('button', { name: 'Türkçe', exact: true }).click()
+      await operatorWorkspace.getByRole('heading', { name: 'İade talebi inceleme kuyruğu', exact: true }).waitFor()
+      await operatorWorkspace.getByText('Talep edildi · yalnızca inceleme', { exact: true }).first().waitFor()
+    } finally {
+      await operatorPage.unroute(queueRoutePattern, pagedQueueRoute)
+    }
+
+    for (let index = 0; index < 2; index++) {
+      const acceptedRead = await adminPage.request.get('/api/v1/admin/return-requests?limit=25', {
+        headers: caseHeaders,
+      })
+      assert.equal(acceptedRead.status(), 200)
+      const acceptedAudit = await readReturnAdminAudit(acceptedRead.headers()['x-correlation-id'])
+      assert.equal(acceptedAudit.outcome, 'succeeded')
+      assert.equal(acceptedAudit.actor_id, adminSession.id)
+    }
+    const rateLimited = await adminPage.request.get('/api/v1/admin/return-requests', { headers: caseHeaders })
+    assert.equal(rateLimited.status(), 429,
+      'the eleventh queue read is rate-limited by verified Admin account identity')
+    assert.equal(await readReturnAdminAuditCount(rateLimited.headers()['x-correlation-id']), 0,
+      'a rate-limited attempt does not create another Fulfillment audit write')
+  } finally {
+    if (returnQueueGrantGranted && returnQueueOperatorId) {
+      const revoke = await adminPage.request.put(`/api/v1/admin/accounts/${returnQueueOperatorId}/grants`, {
+        headers,
+        data: { changes: [{ capability: 'fulfillment.returns.read', scopeType: 'global', scopeId: '*',
+          granted: false, reason: 'Revoke temporary synthetic return review grant' }] },
+      })
+      assert.equal(revoke.status(), 204)
+      returnQueueGrantGranted = false
+    }
+    await Promise.all([adminPage.close(), operatorPage.close(), anonymousPage.close()])
   }
 
-  console.log('Verified confirmed two-seller fulfillment, partial shipment, ownership, idempotency, customer view, request-only partial return and persisted audit events:', slug)
+  const returnSnapshotAfterReads = await readReturnSnapshot(accepted.orderId)
+  assert.deepEqual(returnSnapshotAfterReads, returnSnapshotBeforeReads,
+    'read-only Admin review leaves return request/item counts and statuses unchanged')
+  console.log('Verified synthetic provenance, read-only case-audited return queue, authorization, privacy, pagination, XSS-safe rendering and responsive Admin views:', slug)
 } catch (error) {
   const detail = String(error instanceof Error ? error.stack ?? error.message : error)
     .split('\n').slice(0, 5).join(' | ').slice(0, 1200)
@@ -418,5 +926,6 @@ try {
   throw error
 } finally {
   if (fulfillmentDbConnected) await fulfillmentDb.end()
+  if (checkoutDbConnected) await checkoutDb.end()
   await browser.close()
 }

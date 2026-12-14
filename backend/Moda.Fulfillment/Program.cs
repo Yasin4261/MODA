@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Http.Json;
@@ -9,6 +10,24 @@ var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
 var serviceKey = builder.Configuration["ServiceKey"]
     ?? throw new InvalidOperationException("ServiceKey is required.");
+const string localFulfillmentAdminKey = "local-fulfillment-admin-key-please-rotate-0001";
+var fulfillmentAdminKey = builder.Configuration["FulfillmentAdminKey"];
+if (string.IsNullOrWhiteSpace(fulfillmentAdminKey))
+{
+    if (!builder.Environment.IsDevelopment())
+        throw new InvalidOperationException("FulfillmentAdminKey must be set outside Development.");
+    fulfillmentAdminKey = localFulfillmentAdminKey;
+}
+if (!builder.Environment.IsDevelopment() &&
+    string.Equals(fulfillmentAdminKey, localFulfillmentAdminKey, StringComparison.Ordinal))
+    throw new InvalidOperationException("The local FulfillmentAdminKey cannot be used outside Development.");
+var serviceKeyForAdminCheck = Encoding.UTF8.GetBytes(serviceKey);
+var fulfillmentAdminKeyBytes = Encoding.UTF8.GetBytes(fulfillmentAdminKey);
+if (fulfillmentAdminKeyBytes.Length < 32)
+    throw new InvalidOperationException("FulfillmentAdminKey must contain at least 32 UTF-8 bytes.");
+if (serviceKeyForAdminCheck.Length == fulfillmentAdminKeyBytes.Length &&
+    CryptographicOperations.FixedTimeEquals(serviceKeyForAdminCheck, fulfillmentAdminKeyBytes))
+    throw new InvalidOperationException("FulfillmentAdminKey must differ from ServiceKey.");
 var checkoutUrl = builder.Configuration["CheckoutUrl"]
     ?? throw new InvalidOperationException("CheckoutUrl is required.");
 var checkoutKey = builder.Configuration["CheckoutKey"]
@@ -37,13 +56,26 @@ app.Use(async (context, next) =>
         return;
     }
 
+    if (context.Request.Path.StartsWithSegments("/internal/v1/admin"))
+    {
+        var providedAdminKey = Encoding.UTF8.GetBytes(
+            context.Request.Headers["X-Moda-Fulfillment-Admin-Key"].ToString());
+        if (fulfillmentAdminKeyBytes.Length != providedAdminKey.Length ||
+            !CryptographicOperations.FixedTimeEquals(fulfillmentAdminKeyBytes, providedAdminKey))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+    }
+
     var provided = Encoding.UTF8.GetBytes(context.Request.Headers["X-Service-Key"].ToString());
     if (serviceKeyBytes.Length != provided.Length || !CryptographicOperations.FixedTimeEquals(serviceKeyBytes, provided))
     {
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
         return;
     }
-    if (!HttpMethods.IsGet(context.Request.Method) && context.Request.Headers["X-Moda-Request"] != "1")
+    if (!HttpMethods.IsGet(context.Request.Method) && context.Request.Headers["X-Moda-Request"] != "1" &&
+        context.Request.Path != "/internal/v1/admin/return-requests/denied-read")
     {
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
         return;
@@ -95,6 +127,26 @@ app.Use(async (context, next) =>
 });
 
 app.MapHealthChecks("/health");
+
+app.MapGet("/internal/v1/admin/return-requests", async (
+    HttpContext context,
+    FulfillmentApplication fulfillment,
+    CancellationToken cancellationToken) =>
+{
+    var validQuery = TryReadAdminReturnQueueQuery(context.Request.Query, out var limit, out var cursor);
+    var auditContext = ReadAdminReturnQueueContext(context);
+    return Results.Ok(await fulfillment.ReadSyntheticReturnQueueAsync(limit, cursor, validQuery, auditContext,
+        cancellationToken));
+});
+
+app.MapPost("/internal/v1/admin/return-requests/denied-read", async (
+    HttpContext context,
+    FulfillmentApplication fulfillment,
+    CancellationToken cancellationToken) =>
+{
+    await fulfillment.RecordAdminReturnQueueDeniedReadAsync(ReadAdminReturnQueueContext(context), cancellationToken);
+    return Results.NoContent();
+});
 
 app.MapPost("/api/v1/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments", async (
     Guid orderId,
@@ -183,6 +235,37 @@ app.MapGet("/api/v1/orders/{orderId:guid}/returns", async (
 });
 
 app.Run();
+
+static bool TryReadAdminReturnQueueQuery(IQueryCollection query, out int limit, out string? cursor)
+{
+    limit = FulfillmentApplication.DefaultAdminReturnQueueLimit;
+    cursor = null;
+    if (query.Keys.Any(key => key is not ("limit" or "cursor"))) return false;
+
+    if (query.TryGetValue("limit", out var limitValues))
+    {
+        if (limitValues.Count != 1 || !int.TryParse(limitValues[0], NumberStyles.None,
+                CultureInfo.InvariantCulture, out limit))
+            return false;
+    }
+
+    if (query.TryGetValue("cursor", out var cursorValues))
+    {
+        if (cursorValues.Count != 1 || cursorValues[0] is not { Length: <= 512 }) return false;
+        cursor = cursorValues[0];
+    }
+
+    return true;
+}
+
+static AdminReturnQueueRequestContext ReadAdminReturnQueueContext(HttpContext context) => new(
+    context.Request.Headers["X-Moda-Request"] == "1",
+    context.Request.Headers["X-Moda-Admin-Id"].ToString(),
+    context.Request.Headers["X-Moda-Admin-Actor-Type"].ToString(),
+    context.Request.Headers["X-Moda-Admin-Capability"].ToString(),
+    context.Request.Headers["X-Moda-Case-Reference"].ToString(),
+    context.Request.Headers["X-Moda-Reason-Code"].ToString(),
+    CorrelationId(context));
 
 static string RequireIdentity(HttpContext context, string header, int maxLength, string failureCode)
 {

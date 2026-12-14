@@ -152,7 +152,8 @@ public sealed class CheckoutApplication(
         var currentAddress = await addresses.GetAddressAsync(customerId, shipping.Value.AddressId, cancellationToken);
         if (currentAddress is null || currentAddress.AddressVersion != shipping.Value.AddressVersion)
             throw new CheckoutFailure(409, "quote_changed", "The delivery address changed after you reviewed the quote.");
-        return await store.CreateOrderAsync(customerId, idempotencyKey, fingerprint, quoteId, cancellationToken);
+        return await store.CreateOrderAsync(customerId, idempotencyKey, fingerprint, quoteId,
+            options.PaymentSimulatorEnabled, cancellationToken);
     }
 
     public Task<OrderView?> GetOrderAsync(string customerId, Guid orderId, CancellationToken cancellationToken) =>
