@@ -41,8 +41,12 @@ let adminId
 let operatorId
 let ui
 
-const paymentFilters = { action: 'payment-exception-list-read', targetType: 'payment-exception-list' }
-const fulfillmentFilters = { action: 'return-request-list-read', targetType: 'return-request-list' }
+const paymentFilters = {
+  action: 'payment-exception-list-read', targetType: 'payment-exception-list', correlationId: runId,
+}
+const fulfillmentFilters = {
+  action: 'return-request-list-read', targetType: 'return-request-list', correlationId: runId,
+}
 
 function queryParams(filters = paymentFilters, cursor = undefined, extra = {}) {
   return {
@@ -60,14 +64,20 @@ async function seedServiceEvents() {
     (id,actor_id,actor_type,permission,action,target_type,scope_type,scope_id,case_reference,
      reason_code,outcome,correlation_id,result_count,created_at)
     SELECT gen_random_uuid(),$1,'admin','payments.reconciliation.read','payment-exception-list-read',
-      'payment-exception-list','global','*',$2,'late_capture_review','succeeded',$3 || '-' || n,1,
+      'payment-exception-list','global','*',$2,'late_capture_review','succeeded',$3,1,
       clock_timestamp()-make_interval(secs => n::double precision)
     FROM generate_series(1,40) AS series(n)`, [operatorId, caseReference, runId])
+  await paymentsDb.query(`INSERT INTO payment_admin_audit_events
+    (id,actor_id,actor_type,permission,action,target_type,scope_type,scope_id,case_reference,
+     reason,correlation_id,result_count,created_at)
+    VALUES (gen_random_uuid(),$1,'admin','payments.reconciliation.read','payment-exception-list-read',
+      'payment-exception-list','global','*',$2,'late_capture_review',$3 || '-1',1,clock_timestamp())`,
+  [operatorId, caseReference, runId])
   await fulfillmentDb.query(`INSERT INTO fulfillment_admin_audit_events
     (id,actor_id,actor_type,permission,action,target_type,scope_type,scope_id,case_reference,
      reason_code,outcome,correlation_id,result_count,created_at)
     SELECT gen_random_uuid(),$1,'admin','fulfillment.returns.read','return-request-list-read',
-      'return-request-list','global','*',$2,'synthetic_return_review','succeeded',$3 || '-' || n,1,
+      'return-request-list','global','*',$2,'synthetic_return_review','succeeded',$3,1,
       clock_timestamp()-make_interval(secs => n::double precision)
     FROM generate_series(1,40) AS series(n)`, [operatorId, caseReference, runId])
 }
