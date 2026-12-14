@@ -967,6 +967,15 @@ try {
     await operatorPage.reload({ waitUntil: 'domcontentloaded' })
     await operatorPage.locator('.admin-return-requests')
       .getByRole('heading', { name: 'Return request review queue', exact: true }).waitFor()
+    const paymentNumberLikeCase = await operatorPage.request.get('/api/v1/admin/return-requests', {
+      headers: { ...headers, 'X-Moda-Case-Reference': 'ORDER_4111_1111_1111_1111',
+        'X-Moda-Reason-Code': 'synthetic_return_review' },
+    })
+    assert.equal(paymentNumberLikeCase.status(), 400)
+    const invalidPaymentCaseAudit = await assertReturnAdminDenial(paymentNumberLikeCase,
+      operatorSession.id, 'admin', 'invalid_case_context')
+    assert.equal(invalidPaymentCaseAudit.case_reference, 'missing-case',
+      'invalid payment-number-like return context is not written to the Fulfillment audit')
     const grantedOperatorSession = await (await operatorPage.request.get('/api/v1/auth/session', { headers })).json()
     assert.ok(grantedOperatorSession.adminGrants?.some(grant => grant.capability === 'fulfillment.returns.read' &&
       grant.scopeType === 'global' && grant.scopeId === '*'))
@@ -1018,15 +1027,6 @@ try {
     })
     assert.equal(invalidCase.status(), 400)
     await assertReturnAdminDenial(invalidCase, adminSession.id, 'admin', 'invalid_case_context')
-    const paymentNumberLikeCase = await adminPage.request.get('/api/v1/admin/return-requests', {
-      headers: { ...headers, 'X-Moda-Case-Reference': 'ORDER_4111_1111_1111_1111',
-        'X-Moda-Reason-Code': 'synthetic_return_review' },
-    })
-    assert.equal(paymentNumberLikeCase.status(), 400)
-    const invalidPaymentCaseAudit = await assertReturnAdminDenial(paymentNumberLikeCase,
-      adminSession.id, 'admin', 'invalid_case_context')
-    assert.equal(invalidPaymentCaseAudit.case_reference, 'missing-case',
-      'invalid payment-number-like return context is not written to the Fulfillment audit')
     const invalidReason = await adminPage.request.get('/api/v1/admin/return-requests', {
       headers: { ...headers, 'X-Moda-Case-Reference': caseReference,
         'X-Moda-Reason-Code': 'customer@example.test payment 4111-1111-1111-1111' },
