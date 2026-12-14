@@ -408,7 +408,6 @@ try {
     event: successfulEvent,
     signature: signEvent(successfulEvent),
     offerIds: [deniz.id, kiyi.id],
-    inventoryAfterCapture: capturedInventory.map(({ id, onHand, reserved }) => ({ id, onHand, reserved })),
   }), 'utf8')
   console.log('Verified local payment attempt idempotency, two-seller split, signed amount checks, callback replay and consume-after-capture:', order.orderId)
 } finally {
