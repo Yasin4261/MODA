@@ -181,20 +181,26 @@ sealed partial class PostgresCatalog : ISellerCatalogRequests
             existing.Parameters.AddWithValue(sellerId);
             existing.Parameters.AddWithValue(submissionKey);
             existing.Parameters.AddWithValue(fingerprint);
-            await using var row = await existing.ExecuteReaderAsync(cancellationToken);
-            if (!await row.ReadAsync(cancellationToken))
+            Guid? existingId = null;
+            string? existingHash = null;
+            await using (var row = await existing.ExecuteReaderAsync(cancellationToken))
+            {
+                if (await row.ReadAsync(cancellationToken))
+                {
+                    existingId = row.GetGuid(0);
+                    existingHash = row.GetString(1).Trim();
+                }
+            }
+            if (existingId is null)
             {
                 await transaction.RollbackAsync(cancellationToken);
                 return (SellerCatalogRequestSubmitResult.Conflict, null);
             }
-            var existingId = row.GetGuid(0);
-            var existingHash = row.GetString(1).Trim();
-            await row.CloseAsync();
             await transaction.RollbackAsync(cancellationToken);
             if (!string.Equals(existingHash, payloadHash, StringComparison.Ordinal))
                 return (SellerCatalogRequestSubmitResult.Conflict, null);
             return (SellerCatalogRequestSubmitResult.Existing,
-                (await MineById(sellerId, existingId, cancellationToken)));
+                await MineById(sellerId, existingId.Value, cancellationToken));
         }
 
         await InsertEvent(connection, transaction, id.Value, sellerId, 0, "seller", actorId, "submitted", null, json,
@@ -213,8 +219,9 @@ sealed partial class PostgresCatalog : ISellerCatalogRequests
         var json = SellerCatalogRequestRules.Payload(normalized);
         await using var connection = await db.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        int revision;
-        string status;
+        var found = false;
+        var revision = 0;
+        var status = string.Empty;
         using (var select = new NpgsqlCommand("""
             SELECT revision,status FROM seller_catalog_requests
             WHERE id=$1 AND seller_id=$2 FOR UPDATE
@@ -223,13 +230,17 @@ sealed partial class PostgresCatalog : ISellerCatalogRequests
             select.Parameters.AddWithValue(id);
             select.Parameters.AddWithValue(sellerId);
             await using var row = await select.ExecuteReaderAsync(cancellationToken);
-            if (!await row.ReadAsync(cancellationToken))
+            if (await row.ReadAsync(cancellationToken))
             {
-                await transaction.RollbackAsync(cancellationToken);
-                return (SellerCatalogRequestRevisionResult.Missing, null);
+                revision = row.GetInt32(0);
+                status = row.GetString(1);
+                found = true;
             }
-            revision = row.GetInt32(0);
-            status = row.GetString(1);
+        }
+        if (!found)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return (SellerCatalogRequestRevisionResult.Missing, null);
         }
         using (var replay = new NpgsqlCommand("""
             SELECT e.payload_hash FROM seller_catalog_request_events e
@@ -282,10 +293,11 @@ sealed partial class PostgresCatalog : ISellerCatalogRequests
     {
         await using var connection = await db.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        int revision;
-        string status;
-        string sellerId;
-        string payload;
+        var found = false;
+        var revision = 0;
+        var status = string.Empty;
+        var sellerId = string.Empty;
+        var payload = string.Empty;
         using (var select = new NpgsqlCommand("""
             SELECT revision,status,seller_id,brand,model,color,category,suggested_name,suggested_description,
                 measurement_method,variants::text,images::text
@@ -294,19 +306,23 @@ sealed partial class PostgresCatalog : ISellerCatalogRequests
         {
             select.Parameters.AddWithValue(id);
             await using var row = await select.ExecuteReaderAsync(cancellationToken);
-            if (!await row.ReadAsync(cancellationToken))
+            if (await row.ReadAsync(cancellationToken))
             {
-                await transaction.RollbackAsync(cancellationToken);
-                return SellerCatalogRequestDecisionResult.Missing;
+                revision = row.GetInt32(0);
+                status = row.GetString(1);
+                sellerId = row.GetString(2);
+                var requestInput = new SellerCatalogRequestInput(row.GetString(3), row.GetString(4), row.GetString(5), row.GetString(6),
+                    row.GetString(7), row.GetString(8), row.GetString(9),
+                    JsonSerializer.Deserialize<SellerCatalogRequestVariantInput[]>(row.GetString(10), RequestJson),
+                    JsonSerializer.Deserialize<SellerCatalogRequestImageInput[]>(row.GetString(11), RequestJson));
+                payload = SellerCatalogRequestRules.Payload(requestInput);
+                found = true;
             }
-            revision = row.GetInt32(0);
-            status = row.GetString(1);
-            sellerId = row.GetString(2);
-            var requestInput = new SellerCatalogRequestInput(row.GetString(3), row.GetString(4), row.GetString(5), row.GetString(6),
-                row.GetString(7), row.GetString(8), row.GetString(9),
-                JsonSerializer.Deserialize<SellerCatalogRequestVariantInput[]>(row.GetString(10), RequestJson),
-                JsonSerializer.Deserialize<SellerCatalogRequestImageInput[]>(row.GetString(11), RequestJson));
-            payload = SellerCatalogRequestRules.Payload(requestInput);
+        }
+        if (!found)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return SellerCatalogRequestDecisionResult.Missing;
         }
         if (status is not ("pending" or "changes_required") || revision != expectedRevision)
         {

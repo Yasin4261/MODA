@@ -80,6 +80,9 @@ try {
   assert.equal(firstRequest.status, 'pending')
   assert.equal(firstRequest.revision, 0)
   assert.equal(firstRequest.images[0].rightsConfirmed, true)
+  assert.equal((await admin.post(`/api/v1/admin/catalog-requests/${randomUUID()}/decisions`, {
+    headers, data: { action: 'request-changes', expectedRevision: 0, reason: 'Verify a missing request returns not found.' },
+  })).status(), 404, 'Admin decisions on a missing request return not found')
 
   const existingProduct = await (await seller.get('/api/catalog/products/canvas-tote')).json()
   const scopedRead = await admin.put(`/api/v1/admin/accounts/${operatorId}/grants`, { headers, data: { changes: [
