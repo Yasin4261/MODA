@@ -385,6 +385,13 @@ try {
   }
 
   console.log('Verified confirmed two-seller fulfillment, partial shipment, ownership, idempotency, customer view, request-only partial return and persisted audit events:', slug)
+} catch (error) {
+  const detail = String(error instanceof Error ? error.stack ?? error.message : error)
+    .split('\n').slice(0, 5).join(' | ').slice(0, 1200)
+  const annotation = detail.replace(/%/g, '%25').replace(/\r/g, '%0D')
+    .replace(/\n/g, '%0A').replace(/:/g, '%3A').replace(/,/g, '%2C')
+  console.log(`::error title=Fulfillment journey failed::${annotation}`)
+  throw error
 } finally {
   if (fulfillmentDbConnected) await fulfillmentDb.end()
   await browser.close()
