@@ -40,6 +40,21 @@ async function gotoDomContentLoaded(page, target, stage) {
   }
 }
 
+async function reloadDomContentLoaded(page, target, stage) {
+  const targetUrl = new URL(target, baseURL)
+  assert.equal(targetUrl.origin, new URL(baseURL).origin, `${stage} remains on the storefront origin`)
+  const targetPath = targetUrl.pathname
+  await page.evaluate(path => window.history.replaceState({}, '', path), targetUrl.pathname + targetUrl.search + targetUrl.hash)
+  checkpoint(`${stage} full reload started`)
+  try {
+    const response = await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 })
+    checkpoint(`${stage} DOM content loaded`)
+    return response
+  } catch (error) {
+    throw new Error(`${stage} reload at ${targetPath} failed before DOMContentLoaded (${error?.name ?? 'Error'})`)
+  }
+}
+
 async function waitForMail(email) {
   for (let attempt = 0; attempt < 30; attempt++) {
     const response = await fetch('http://mailpit:8025/api/v1/message/latest')
@@ -422,12 +437,12 @@ try {
     })
     assert.equal((await revokedView.json()).counted, false, 'a revoked code cannot add page-load events')
     const revokedProductView = waitForViewResponse(anonymous, 'Revoked TikTok link')
-    await gotoDomContentLoaded(anonymous, tiktok.shareUrl, 'Revoked TikTok product')
+    await reloadDomContentLoaded(anonymous, tiktok.shareUrl, 'Revoked TikTok product')
     await waitForProductVariant(anonymous, 'M', 'Revoked TikTok product')
     assert.equal((await revokedProductView).counted, false, 'a revoked campaign link still opens its product and variant without counting a load')
     const invalidCode = 'X'.repeat(43)
     const invalidProductView = waitForViewResponse(anonymous, 'Invalid campaign link')
-    await gotoDomContentLoaded(anonymous, `/products/${slug}?variant=${variant.id}#campaign=${invalidCode}`, 'Invalid-link product')
+    await reloadDomContentLoaded(anonymous, `/products/${slug}?variant=${variant.id}#campaign=${invalidCode}`, 'Invalid-link product')
     await waitForProductVariant(anonymous, 'M', 'Invalid-link product')
     assert.equal((await invalidProductView).counted, false, 'an invalid campaign code does not block the product or count a load')
 
