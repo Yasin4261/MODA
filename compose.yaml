@@ -31,9 +31,12 @@ services:
       - PAYMENTS_KEY=${PAYMENTS_KEY:-local-payments-key}
       - PAYMENTS_ADMIN_KEY=${PAYMENTS_ADMIN_KEY:-local-payments-admin-gateway-key-please-rotate-0001}
       - PAYMENT_WEBHOOK_SECRET=${PAYMENT_WEBHOOK_SECRET:-local-payments-webhook-secret-please-rotate-0001}
+      - PROMOTIONS_KEY=${PROMOTIONS_KEY:-local-promotions-key}
+      - CHECKOUT_PROMOTIONS_KEY=${CHECKOUT_PROMOTIONS_KEY:-local-checkout-promotions-read-key-please-rotate-0001}
       - FULFILLMENT_KEY=${FULFILLMENT_KEY:-local-fulfillment-key}
       - FULFILLMENT_ADMIN_KEY=${FULFILLMENT_ADMIN_KEY:-local-fulfillment-admin-key-please-rotate-0001}
       - CHECKOUT_TEST_DB_PASSWORD=${CHECKOUT_PASSWORD:-checkout-local}
+      - PROMOTIONS_TEST_DB_PASSWORD=${PROMOTIONS_PASSWORD:-promotions-local}
       - FULFILLMENT_TEST_DB_PASSWORD=${FULFILLMENT_PASSWORD:-fulfillment-local}
       - PAYMENTS_TEST_DB_PASSWORD=${PAYMENTS_PASSWORD:-payments-local}
     volumes:
@@ -65,6 +68,8 @@ services:
       IdentityKey: ${IDENTITY_KEY:-local-identity-key}
       CheckoutUrl: http://checkout:8080/
       CheckoutKey: ${CHECKOUT_KEY:-local-checkout-key}
+      PromotionsUrl: http://promotions:8080/
+      PromotionsKey: ${PROMOTIONS_KEY:-local-promotions-key}
       CheckoutAdminKey: ${CHECKOUT_ADMIN_KEY:-local-checkout-admin-gateway-key-please-rotate-0001}
       FulfillmentUrl: http://fulfillment:8080/
       FulfillmentKey: ${FULFILLMENT_KEY:-local-fulfillment-key}
@@ -81,6 +86,8 @@ services:
       identity:
         condition: service_healthy
       checkout:
+        condition: service_healthy
+      promotions:
         condition: service_healthy
       fulfillment:
         condition: service_healthy
@@ -108,6 +115,9 @@ services:
       SyntheticShippingEnabled: ${MODA_SYNTHETIC_SHIPPING_ENABLED:-false}
       SyntheticShippingFeeMinor: ${MODA_SYNTHETIC_SHIPPING_FEE_MINOR:-6000}
       QuoteTtlSeconds: ${MODA_QUOTE_TTL_SECONDS:-300}
+      PromotionsUrl: http://promotions:8080/
+      PromotionsKey: ${PROMOTIONS_KEY:-local-promotions-key}
+      CheckoutPromotionsKey: ${CHECKOUT_PROMOTIONS_KEY:-local-checkout-promotions-read-key-please-rotate-0001}
     depends_on:
       checkout-db:
         condition: service_healthy
@@ -117,7 +127,42 @@ services:
         condition: service_healthy
       inventory:
         condition: service_healthy
+      promotions:
+        condition: service_healthy
     healthcheck: *http-healthcheck
+
+  promotions:
+    build:
+      context: .
+      dockerfile: backend/Moda.Promotions/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${MODA_ASPNETCORE_ENVIRONMENT:-Development}
+      ConnectionStrings__Store: Host=promotions-db;Database=promotions;Username=promotions;Password=${PROMOTIONS_PASSWORD:-promotions-local}
+      ServiceKey: ${PROMOTIONS_KEY:-local-promotions-key}
+      PromotionsKey: ${PROMOTIONS_KEY:-local-promotions-key}
+      InventoryUrl: http://inventory:8080/
+      InventoryKey: ${INVENTORY_KEY:-local-inventory-key}
+      CatalogUrl: http://api:8080/
+      CheckoutUrl: http://checkout:8080/
+      CheckoutPromotionsKey: ${CHECKOUT_PROMOTIONS_KEY:-local-checkout-promotions-read-key-please-rotate-0001}
+    depends_on:
+      promotions-db:
+        condition: service_healthy
+    healthcheck: *http-healthcheck
+
+  promotions-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: promotions
+      POSTGRES_USER: promotions
+      POSTGRES_PASSWORD: ${PROMOTIONS_PASSWORD:-promotions-local}
+    volumes:
+      - promotions-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U promotions -d promotions -c 'SELECT 1' >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
 
   checkout-db:
     image: postgres:17-alpine
@@ -306,3 +351,4 @@ volumes:
   identity-keys:
   inventory-data:
   postgres-data:
+  promotions-data:

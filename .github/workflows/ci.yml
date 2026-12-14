@@ -52,10 +52,35 @@ jobs:
           docker compose run --rm -e MODA_TEST_SLUG=route-stability-2 --entrypoint node catalog-test journey.mjs routes-only
           docker compose run --rm -e MODA_TEST_SLUG=route-stability-3 --entrypoint node catalog-test journey.mjs routes-only
       - name: Verify catalog restart persistence
+        id: catalog_restart
         run: |
-          docker compose restart inventory api
-          docker compose up -d --wait
-          docker compose run --rm catalog-test verify-restart
+          log_file="$RUNNER_TEMP/catalog-restart.log"
+          : > "$log_file"
+          set +e
+          run_logged() {
+            "$@" 2>&1 | tee -a "$log_file"
+            command_status=${PIPESTATUS[0]}
+            return "$command_status"
+          }
+          run_logged docker compose restart inventory api
+          test_status=$?
+          if [ "$test_status" -eq 0 ]; then
+            run_logged docker compose up -d --wait
+            test_status=$?
+          fi
+          if [ "$test_status" -eq 0 ]; then
+            run_logged docker compose run --rm catalog-test verify-restart
+            test_status=$?
+          fi
+          exit "$test_status"
+      - name: Upload catalog restart failure diagnostics
+        if: failure() && steps.catalog_restart.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: catalog-restart-failure
+          path: ${{ runner.temp }}/catalog-restart.log
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Verify managed accounts and Admin catalog editing
         run: |
           docker compose run --rm --entrypoint node catalog-test identity.mjs
@@ -69,6 +94,41 @@ jobs:
         run: docker compose run --rm --entrypoint node catalog-test inventory.mjs
       - name: Verify customer checkout
         run: docker compose run --rm --entrypoint node catalog-test checkout.mjs
+      - name: Verify synthetic social share links and restart persistence
+        id: social_links
+        timeout-minutes: 15
+        run: |
+          log_file="$RUNNER_TEMP/social-links.log"
+          : > "$log_file"
+          set +e
+          run_logged() {
+            "$@" 2>&1 | tee -a "$log_file"
+            command_status=${PIPESTATUS[0]}
+            return "$command_status"
+          }
+          run_logged docker compose run --rm --entrypoint node catalog-test social-links.mjs
+          test_status=$?
+          if [ "$test_status" -eq 0 ]; then
+            run_logged docker compose restart promotions
+            test_status=$?
+          fi
+          if [ "$test_status" -eq 0 ]; then
+            run_logged docker compose up -d --wait
+            test_status=$?
+          fi
+          if [ "$test_status" -eq 0 ]; then
+            run_logged docker compose run --rm --entrypoint node catalog-test social-links.mjs verify-restart
+            test_status=$?
+          fi
+          exit "$test_status"
+      - name: Upload social-link failure diagnostics
+        if: failure() && steps.social_links.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: social-links-failure
+          path: ${{ runner.temp }}/social-links.log
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Verify payment simulator and callbacks
         run: |
           # Checkout expiry is tested above with an 8-second hold. Payment retries,

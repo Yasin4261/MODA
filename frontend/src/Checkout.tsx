@@ -112,7 +112,7 @@ function checkoutMessage(error: unknown) {
     : error instanceof Error ? error.message : 'Request failed.'
 }
 
-export function AddToCart({ offer, language }: { offer: Offer; language: Language }) {
+export function AddToCart({ offer, language, campaignCode }: { offer: Offer; language: Language; campaignCode?: string }) {
   const t = useText()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -127,7 +127,7 @@ export function AddToCart({ offer, language }: { offer: Offer; language: Languag
         setMessage(messages.offer_unavailable)
         return
       }
-      await request('cart/items/' + offer.id + '?lang=' + language, 'PUT', { quantity })
+      await request('cart/items/' + offer.id + '?lang=' + language, 'PUT', { quantity, campaignCode })
       setMessage('Added to cart.')
     } catch (error) {
       setMessage(checkoutMessage(error))

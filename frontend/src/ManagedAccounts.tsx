@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { hasAdminGrant, request, type Session } from './catalog'
 import { useText } from './language'
+import { readSafeReturnTo, safeProductReturnPath } from './socialLinks'
 
 export const accountPages = {
   '/register': { title: 'Create a customer account', endpoint: 'auth/customers/register', button: 'Create account', success: 'Check your email to verify your account.' },
@@ -15,8 +16,10 @@ export type AccountPath = keyof typeof accountPages
 
 export function AccountLinks() {
   const t = useText()
+  const returnTo = readSafeReturnTo(window.location.hash)
+  const customerRegistration = returnTo ? '/register#returnTo=' + encodeURIComponent(returnTo) : '/register'
   return <nav className="account-links" aria-label={t('Account options')}>
-    <a href="/register">{t('Create a customer account')}</a>
+    <a href={customerRegistration}>{t('Create a customer account')}</a>
     <a href="/register/boutique">{t('Apply as a boutique')}</a>
     <a href="/verify-email/resend">{t('Resend verification email')}</a>
     <a href="/recover">{t('Forgot password?')}</a>
@@ -29,6 +32,9 @@ export function AccountPage({ path }: { path: AccountPath }) {
   const registering = path === '/register' || path === '/register/boutique'
   const tokenForm = path === '/verify-email' || path === '/reset-password'
   const [params] = useState(() => new URLSearchParams(window.location.search))
+  const returnTo = useState(() => readSafeReturnTo(window.location.hash))[0]
+  const returnToFragment = returnTo ? '#returnTo=' + encodeURIComponent(returnTo) : ''
+  const signInPath = '/sign-in' + returnToFragment
   const hasToken = Boolean(params.get('userId') && params.get('token'))
   const [status, setStatus] = useState<'idle' | 'submitting' | 'done'>('idle')
   const [message, setMessage] = useState('')
@@ -40,7 +46,7 @@ export function AccountPage({ path }: { path: AccountPath }) {
     setMessage('')
     try {
       await request(page.endpoint, 'POST', fields)
-      if (tokenForm) window.history.replaceState(null, '', path)
+      if (tokenForm) window.history.replaceState(null, '', path + returnToFragment)
       setStatus('done')
       setMessage(page.success)
     } catch (error) {
@@ -65,6 +71,7 @@ export function AccountPage({ path }: { path: AccountPath }) {
         <input type="hidden" name="userId" value={params.get('userId') ?? ''} />
         <input type="hidden" name="token" value={params.get('token') ?? ''} />
       </>}
+      {path === '/register' && returnTo && <input type="hidden" name="returnTo" value={safeProductReturnPath(returnTo) ?? ''} />}
       {(registering || path === '/reset-password') && <label>{t('New password')}
         <input name={registering ? 'password' : 'newPassword'} type="password" minLength={12} autoComplete="new-password" aria-describedby="password-requirements" required />
         <small id="password-requirements">{t('Use at least 12 characters, including uppercase and lowercase letters, a number, and a symbol.')}</small>
@@ -72,7 +79,7 @@ export function AccountPage({ path }: { path: AccountPath }) {
       <button disabled={status === 'submitting'}>{t(page.button)}</button>
     </form>}
     <p role="status">{t(message)}</p>
-    <a href="/sign-in">{t('Back to sign in')}</a>
+    <a href={signInPath}>{t('Back to sign in')}</a>
   </section>
 }
 
