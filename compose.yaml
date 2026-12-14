@@ -125,6 +125,7 @@ services:
       context: .
       dockerfile: backend/Moda.Fulfillment/Dockerfile
     environment:
+      ASPNETCORE_ENVIRONMENT: ${MODA_ASPNETCORE_ENVIRONMENT:-Development}
       ConnectionStrings__Store: Host=fulfillment-db;Database=fulfillment;Username=fulfillment;Password=${FULFILLMENT_PASSWORD:-fulfillment-local}
       ServiceKey: ${FULFILLMENT_KEY:-local-fulfillment-key}
       CheckoutUrl: http://checkout:8080/
