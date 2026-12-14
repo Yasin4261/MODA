@@ -1,6 +1,6 @@
 # Social share links and synthetic campaign attribution
 
-Issue [#39](https://github.com/Yasin4261/MODA/issues/39) delivers a synthetic-only vertical slice for Instagram and TikTok boutiques. It tests a mobile product link from seller setup through authenticated return, cart, quote, order, local payment capture and aggregate conversion reporting.
+PR #42 merged and closed issue [#39](https://github.com/Yasin4261/MODA/issues/39), delivering a synthetic-only vertical slice for Instagram and TikTok boutiques. It tests a mobile product link from seller setup through authenticated return, cart, quote, order, local payment capture and aggregate conversion reporting.
 
 ## Included contract
 
@@ -17,19 +17,19 @@ Issue [#39](https://github.com/Yasin4261/MODA/issues/39) delivers a synthetic-on
 
 Promotions owns share-link digests, seller IDs, channel, exact product/variant target, revocation timestamp and the raw page-load aggregate. Checkout owns campaign IDs on carts, quotes and orders and calculates paid/confirmed conversion aggregates. Inventory confirms offer ownership/activity; Catalog confirms published product targets. PostgreSQL ownership stays local to each service; no cross-service foreign keys are added.
 
-Everything is exercised with synthetic sellers, products, customers, orders and a local payment simulator. This does not authorize a real boutique pilot. Keep external commerce gated on provider/merchant terms, real seller/support ownership, address and shipping fee clarity, return/fulfillment procedures, permissioned product photos, and any operational abuse protection needed before interpreting counters. No real checkout, payouts, discount, commission, platform API or ad-buy path is introduced.
+Everything is exercised with synthetic sellers, products, customers, orders and a provider-neutral local payment simulator. The owner chose 0% MODA commission for the first 12 months after live launch, boutique-entered shipping/tracking, return requests through MODA, and weekly settlement as a report-only simulation. These choices do not authorize real commerce. Keep the pilot synthetic until provider/merchant terms, real seller/support ownership, address and shipping fee clarity, return/fulfillment procedures, permissioned product photos, and any operational abuse protection needed before interpreting counters are in place. No real checkout, payouts, discount, commission, platform API or ad-buy path is introduced.
 
 ## Review and verification
 
 `social-links.mjs` exercises seller isolation, first-time code visibility, digest persistence, invalid/revoked links, page-load replay protection within a render, safe account-return flow, UI localization, keyboard access and narrow/mobile/tablet/desktop widths. `payments.mjs` exercises first-touch persistence through quote/order, suppression before capture, confirmed-payment conversion, replay idempotency and purchased-boutique aggregates. CI restarts Promotions and verifies digest and counter durability.
 
-Local prerequisites: Docker Compose, Node-based Playwright runner in `catalog-test`, seeded synthetic two-boutique fixtures, and the MFA test secret. The feature branch has no live dependency on Instagram or TikTok. When this pull request is based on the merge of PR #40, first rerun the complete Compose CI suite on the merged baseline; then handle any integration conflict with #40 in a focused follow-up before considering a pilot gate.
+Local prerequisites: Docker Compose, Node-based Playwright runner in `catalog-test`, seeded synthetic two-boutique fixtures, and the MFA test secret. The feature has no live dependency on Instagram or TikTok. PR #42's Compose CI run #120 passed, including the social journey and restart persistence. No live campaign or channel-demand result has been validated.
 
-## Next milestones after PR #40 merges
+## Remaining pilot gates
 
-1. Rebase the social-link pull request onto the merged `main` and resolve the shared `compose.yaml` and storefront files by preserving both issues' independently owned routes and tests. Run the whole Compose smoke and browser suite from fresh volumes.
-2. Keep this feature synthetic until the already tracked payment/provider, operations, checkout-total and image-rights gates are complete. Request provider proposals and confirm operational ownership rather than hardcoding a live provider or carrier.
-3. Recruit permissioned pilot boutiques and product assets only after those gates. Record a separate pilot decision with customer support owner, fulfillment/return process, counter semantics and rollout/rollback date.
-4. Review observed channel funnel and seller workload before adding paid distribution, discounts, commission or platform APIs. Preserve source-boutique and purchased-boutique seller-order counts as separate aggregates; do not present them as shipment or delivery metrics.
+1. Keep the feature synthetic until the provider, merchant, legal, operations, checkout-total and image-rights gates are complete. Use a local provider-neutral simulator meanwhile; do not implement a live provider or carrier adapter from public feature descriptions alone.
+2. Recruit permissioned pilot boutiques and obtain authorized product, stock, measurement and photo data. Name the customer-support and release/recovery owners, document the fulfillment/return process, and set rollout/rollback criteria before real trading.
+3. Decide whether the real pilot needs funnel metrics beyond raw page loads and paid conversions. Page loads are replayable events, not unique visitors or billable reach. Define each metric's numerator, denominator, retention and abuse controls before persisting or reporting additional events.
+4. Review measured channel funnel and seller workload before paid distribution, discounts, commission or platform APIs. Preserve source-boutique and purchased-boutique seller-order counts as separate aggregates; do not present them as shipment or delivery metrics.
 
-Do not edit the release roadmap while PR #40 owns that file. Add this feature to a subsequent roadmap update after the competing PR has merged.
+The real pilot remains open under issues #26 and #28. Synthetic attribution does not demonstrate that a product category is popular on Instagram or TikTok.
