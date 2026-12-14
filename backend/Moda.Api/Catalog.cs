@@ -213,3 +213,28 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
     private static object OptionalTextParameter(string? value) =>
         string.IsNullOrWhiteSpace(value) ? DBNull.Value : value.Trim();
 }
+
+record CatalogTargetRequest(Guid[]? VariantIds);
+record CatalogShareTarget(Guid VariantId, string ProductSlug);
+record CatalogTargetResponse(CatalogShareTarget[] Items);
+
+static class CatalogShareTargets
+{
+    public static async Task<IResult> Read(CatalogTargetRequest input, NpgsqlDataSource database,
+        CancellationToken cancellationToken)
+    {
+        if (input.VariantIds is not { Length: > 0 and <= 100 } || input.VariantIds.Any(id => id == Guid.Empty))
+            return Results.BadRequest(new { code = "invalid_variant_ids" });
+        await using var command = database.CreateCommand("""
+            SELECT v.id,p.slug
+            FROM variants v JOIN products p ON p.id=v.product_id
+            WHERE v.id=ANY($1) AND v.active AND p.status='published'
+            ORDER BY v.id
+            """);
+        command.Parameters.AddWithValue(input.VariantIds);
+        var items = new List<CatalogShareTarget>();
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+        while (await rows.ReadAsync(cancellationToken)) items.Add(new(rows.GetGuid(0), rows.GetString(1)));
+        return Results.Ok(new CatalogTargetResponse(items.ToArray()));
+    }
+}

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHmac, randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
+import { Pool } from 'pg'
 import { chromium } from 'playwright'
 import { signInPage } from './mfa.mjs'
 
@@ -14,6 +15,9 @@ const paymentsKey = process.env.PAYMENTS_KEY
 const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET
 assert.ok(paymentsKey, 'PAYMENTS_KEY is required for internal local payment tests')
 assert.ok(webhookSecret && Buffer.byteLength(webhookSecret) >= 32, 'PAYMENT_WEBHOOK_SECRET must contain at least 32 bytes')
+const checkoutDb = new Pool({
+  host: 'checkout-db', database: 'checkout', user: 'checkout', password: process.env.CHECKOUT_TEST_DB_PASSWORD,
+})
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 
 async function newEnglishPage() {
@@ -90,6 +94,24 @@ async function readInventory(offerIds) {
   return (await response.json()).offers
 }
 
+async function createCampaign(seller, offerId, channel) {
+  const response = await seller.request.post('/api/v1/seller/share-links', {
+    headers, data: { offerId, channel },
+  })
+  assert.equal(response.status(), 201)
+  const link = await response.json()
+  const code = new URL(link.shareUrl, baseURL).hash.slice('#campaign='.length)
+  assert.match(code, /^[A-Za-z0-9_-]{43}$/)
+  assert.equal(link.code, code, 'the raw code is shown only in the create response')
+  return { id: link.id, code, channel }
+}
+
+async function readCampaignReport(seller) {
+  const response = await seller.request.get('/api/v1/seller/share-links', { headers })
+  assert.equal(response.status(), 200)
+  return response.json()
+}
+
 function signEvent(event) {
   const canonical = [event.eventId, event.attemptId, String(event.amountMinor), event.currency, event.outcome].join('\n')
   return 'sha256=' + createHmac('sha256', webhookSecret).update(canonical, 'utf8').digest('hex')
@@ -150,6 +172,16 @@ try {
   const kiyi = variant.offers.find(offer => offer.sellerId === 'kiyi')
   assert.ok(deniz && kiyi, 'the fixture must include offers from both sellers')
 
+  const seller = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
+  await signInPage(seller, 'deniz', process.env.MODA_DENIZ_PASSWORD || 'deniz-local')
+  const firstCampaign = await createCampaign(seller, deniz.id, 'instagram')
+  const laterCampaign = await createCampaign(seller, deniz.id, 'tiktok')
+  assert.notEqual(firstCampaign.code, laterCampaign.code)
+  const visit = await customer.request.post('/api/v1/share-links/views', {
+    headers, data: { code: firstCampaign.code, slug, variantId: variant.id },
+  })
+  assert.equal((await visit.json()).counted, true)
+
   // A prior checkout test may have left a short reservation; wait until both offers are sellable again.
   let startingInventory
   const availabilityDeadline = Date.now() + 20000
@@ -164,17 +196,24 @@ try {
   for (const offer of [deniz, kiyi]) {
     const added = await customer.request.put('/api/v1/cart/items/' + offer.id, {
       headers,
-      data: { quantity: 1 },
+      data: { quantity: 1, campaignCode: offer.id === deniz.id ? firstCampaign.code : laterCampaign.code },
     })
     assert.equal(added.status(), 200)
   }
   const cart = await (await customer.request.get('/api/v1/cart?lang=en', { headers })).json()
+  assert.equal(Object.hasOwn(cart, 'campaignId'), false, 'cart responses do not expose internal campaign IDs')
+  const cartAttribution = await checkoutDb.query('SELECT campaign_id,campaign_capture_closed FROM carts WHERE id=$1', [cart.id])
+  assert.equal(cartAttribution.rows[0]?.campaign_id, firstCampaign.id, 'the first valid code wins even when a later seller offer carries another code')
+  assert.equal(cartAttribution.rows[0]?.campaign_capture_closed, true)
   const quoteResponse = await customer.request.post('/api/v1/checkout/quote', {
     headers,
     data: { cartVersion: cart.version, addressId: deliveryAddress.id },
   })
   assert.equal(quoteResponse.status(), 200)
   const quote = await quoteResponse.json()
+  assert.equal(Object.hasOwn(quote, 'campaignId'), false, 'quote responses do not expose internal campaign IDs')
+  const quoteAttribution = await checkoutDb.query('SELECT campaign_id FROM checkout_quotes WHERE id=$1', [quote.quoteId])
+  assert.equal(quoteAttribution.rows[0]?.campaign_id, firstCampaign.id, 'the immutable quote retains the first campaign')
   assert.equal(quote.sellerGroups.length, 2)
   assert.equal(quote.merchandiseSubtotalMinor,
     quote.sellerGroups.reduce((sum, seller) => sum + seller.merchandiseSubtotalMinor, 0))
@@ -188,7 +227,15 @@ try {
   const accepted = await acceptedResponse.json()
   const order = await waitForOrder(customer, accepted.orderId, ['awaiting_payment', 'expired'])
   assert.equal(order.status, 'awaiting_payment')
+  assert.equal(Object.hasOwn(order, 'campaignId'), false, 'customer order responses do not expose internal campaign IDs')
+  const orderAttribution = await checkoutDb.query('SELECT campaign_id FROM checkout_orders WHERE id=$1', [order.orderId])
+  assert.equal(orderAttribution.rows[0]?.campaign_id, firstCampaign.id, 'the order retains the campaign through reservation')
   assert.deepEqual(order.sellerOrders.map(seller => seller.sellerId).sort(), ['deniz', 'kiyi'])
+
+  const preCaptureReport = await readCampaignReport(seller)
+  assert.equal(preCaptureReport.items.find(item => item.id === firstCampaign.id)?.confirmedOrders, 0,
+    'a quoted or awaiting-payment order is not yet a conversion')
+  assert.equal(preCaptureReport.items.find(item => item.id === laterCampaign.id)?.confirmedOrders, 0)
 
   const orderLines = order.sellerOrders.flatMap(seller => seller.lines)
   const reservedInventory = await readInventory([deniz.id, kiyi.id])
@@ -352,6 +399,36 @@ try {
     assert.equal(result.body.status, 'processed', 'repeated callback returns the already processed payment event')
   }
 
+  const wrongReportKey = await fetch('http://checkout:8080/internal/v1/campaign-conversions', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'X-Service-Key': process.env.CHECKOUT_KEY || 'local-checkout-key', 'X-Moda-Request': '1' },
+    body: JSON.stringify({ campaignIds: [firstCampaign.id] }),
+  })
+  assert.equal(wrongReportKey.status, 401, 'campaign reporting has a key separate from the general Checkout service key')
+  const internalReport = await fetch('http://checkout:8080/internal/v1/campaign-conversions', {
+    method: 'POST', headers: {
+      'content-type': 'application/json',
+      'X-Moda-Checkout-Promotions-Key': process.env.CHECKOUT_PROMOTIONS_KEY || 'local-checkout-promotions-read-key-please-rotate-0001',
+      'X-Moda-Request': '1',
+    },
+    body: JSON.stringify({ campaignIds: [firstCampaign.id, laterCampaign.id] }),
+  })
+  assert.equal(internalReport.status, 200)
+  const paidCounts = (await internalReport.json()).items
+  assert.equal(paidCounts.find(item => item.campaignId === firstCampaign.id)?.confirmedOrders, 1,
+    'campaign conversion becomes visible only after capture and confirmed paid state')
+  assert.equal(paidCounts.find(item => item.campaignId === laterCampaign.id), undefined,
+    'the later touch does not receive a conversion')
+  const finalCampaignReport = await readCampaignReport(seller)
+  const convertedCampaign = finalCampaignReport.items.find(item => item.id === firstCampaign.id)
+  assert.equal(convertedCampaign.confirmedOrders, 1, 'seller report counts one captured and confirmed order')
+  assert.equal(convertedCampaign.productPageLoads, 1)
+  assert.equal(convertedCampaign.purchasedBoutiques.find(item => item.sellerId === 'deniz')?.confirmedOrders, 1,
+    'the campaign report identifies the source boutique separately from purchased-boutique seller-order counts')
+  assert.equal(convertedCampaign.purchasedBoutiques.find(item => item.sellerId === 'kiyi')?.confirmedOrders, 1,
+    'purchased boutiques appear only as aggregate seller-order counts')
+  assert.equal(JSON.stringify(finalCampaignReport).includes(order.orderId), false, 'seller reports never reveal customer order identifiers')
+  assert.equal(finalCampaignReport.items.find(item => item.id === laterCampaign.id)?.confirmedOrders, 0)
+
   const capturedInventory = await readInventory([deniz.id, kiyi.id])
   for (const before of startingInventory) {
     const after = capturedInventory.find(item => item.id === before.id)
@@ -411,5 +488,6 @@ try {
   }), 'utf8')
   console.log('Verified local payment attempt idempotency, two-seller split, signed amount checks, callback replay and consume-after-capture:', order.orderId)
 } finally {
+  await checkoutDb.end()
   await browser.close()
 }

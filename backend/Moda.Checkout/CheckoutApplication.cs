@@ -11,6 +11,7 @@ public sealed class CheckoutApplication(
     IActiveSellerDirectory sellers,
     ICustomerAddressDirectory addresses,
     IPaymentsClient payments,
+    ICampaignAttributionValidator campaignAttribution,
     CheckoutOptions options)
 {
     private const string Currency = "TRY";
@@ -24,10 +25,23 @@ public sealed class CheckoutApplication(
     }
 
     public async Task<CartView> SetCartItemAsync(string customerId, Guid offerId, int quantity,
-        string? language, CancellationToken cancellationToken)
+        string? campaignCode, string? language, CancellationToken cancellationToken)
     {
         var selectedLanguage = ParseLanguage(language);
-        await store.SetCartItemAsync(customerId, offerId, quantity, cancellationToken);
+        Guid? campaignId = null;
+        if (IsCampaignCode(campaignCode))
+        {
+            try
+            {
+                var offer = (await inventory.LookupAsync([offerId], cancellationToken)).Offers
+                    .SingleOrDefault(candidate => candidate.Id == offerId);
+                if (offer is { Active: true })
+                    campaignId = await campaignAttribution.ResolveAsync(campaignCode!, offer.VariantId, cancellationToken);
+            }
+            catch (HttpRequestException) { }
+            catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+        }
+        await store.SetCartItemAsync(customerId, offerId, quantity, campaignId, cancellationToken);
         return await GetCartAsync(customerId, selectedLanguage, cancellationToken);
     }
 
@@ -350,6 +364,9 @@ public sealed class CheckoutApplication(
         if (normalized is "tr" or "en") return normalized;
         throw new CheckoutFailure(400, "invalid_language", "lang must be 'tr' or 'en'.");
     }
+
+    private static bool IsCampaignCode(string? code) => code is { Length: 43 } &&
+        code.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
 
     private sealed record ResolvedCartLine(CartLineRow CartLine, InventoryOffer? Offer,
         VariantText? Variant, bool SellerIsActive);

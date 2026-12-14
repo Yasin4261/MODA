@@ -7,11 +7,11 @@ MODA will use independently deployable ASP.NET Core services. Each service appli
 | Identity and Sellers | Accounts, seller approval, memberships and permissions |
 | Catalog | Admin-managed products, categories, variants and media |
 | Offers and Inventory | Seller offers, prices in TRY, stock and reservations |
-| Checkout and Orders | Carts, customer orders, seller orders, purchase snapshots and checkout coordination |
+| Checkout and Orders | Carts, customer orders, seller orders, purchase snapshots, campaign attribution IDs and checkout coordination |
 | Payments and Settlements | Payment attempts, provider callbacks, refunds and seller ledger |
 | Fulfillment | Shipments, tracking and returns |
 | Customer Engagement | Favorites, verified reviews and rewards ledger |
-| Promotions | Campaigns, eligibility and discount rules |
+| Promotions | Campaigns, eligibility and discount rules; opaque social share links and page-load aggregates |
 | Support | Conversation membership, chat history and support assignment |
 
 Admin screens call the service that owns the relevant action. For example, Catalog authorizes product publishing and Offers and Inventory authorizes boutique staff to update their own offers. A catalog read model can combine published variants and available offers for browse pages. Checkout revalidates offer terms and availability with Offers and Inventory.
@@ -33,6 +33,8 @@ Identity owns account credentials, verification, boutique applications, membersh
 Catalog serves localized published products and active variants. Admins stage edits, photos, and variant changes in a persisted draft before publishing them. Variant IDs survive label changes and archiving so Inventory can retain its offer references.
 
 Checkout and Orders owns carts, quotes, order snapshots and the reservation command worker in a separate PostgreSQL store. The gateway passes the verified Customer ID with an internal service credential. Checkout reads offer terms from Inventory, labels from Catalog, and active boutique status from Identity. Inventory owns held quantities, contention and expiry. Checkout reconciles order status from Inventory's reservation result. [Checkout contract](checkout-milestone.md)
+
+For issue [#39](https://github.com/Yasin4261/MODA/issues/39), Promotions creates seller-owned Instagram and TikTok share links after Inventory confirms an active offer and Catalog confirms a published product target. It stores only a SHA-256 digest of each 256-bit random code. A valid same-origin product load increments one raw aggregate counter; no visitor identity, cookie, IP-derived profile or event-level visit row is created. Checkout validates the code through the Promotions port on a customer's first successful cart add, then carries the campaign ID through its cart, quote and order records. Conversion counts come from paid, confirmed Checkout orders. Seller reports are scoped to campaign owners and contain aggregate counts by source campaign and purchased boutique, using Checkout seller-order rows; they never include buyer or order identifiers and do not represent shipment or delivery status. This slice does not create discounts, commission or live social-platform integrations.
 
 ## Checkout coordination
 
