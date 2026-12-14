@@ -474,6 +474,8 @@ try {
     total + sellerOrder.merchandiseSubtotalMinor, 0)
   const sellerDeliveryTotalMinor = confirmed.sellerOrders.reduce((total, sellerOrder) =>
     total + sellerOrder.deliveryFeeMinor, 0)
+  assert.equal(confirmed.merchandiseSubtotalMinor, merchandiseSubtotalMinor,
+    'the order merchandise total equals the sum of the boutique line groups')
   assert.ok(confirmed.sellerOrders.every(sellerOrder => sellerOrder.deliveryFeeMinor > 0),
     'each boutique order includes its own positive synthetic delivery fee')
   assert.equal(confirmed.deliverySubtotalMinor, sellerDeliveryTotalMinor,
@@ -487,6 +489,18 @@ try {
     const group = visibleSellerGroups.filter({ hasText: sellerOrder.sellerName })
     assert.equal(await group.count(), 1, `${sellerOrder.sellerName} has one visible order breakdown`)
     await group.getByRole('heading', { name: sellerOrder.sellerName, exact: true }).waitFor()
+    assert.equal(await group.locator('ul > li').count(), sellerOrder.lines.length,
+      `${sellerOrder.sellerName}'s purchased lines are visible in the order breakdown`)
+    for (const line of sellerOrder.lines) {
+      const lineRow = group.locator('ul > li').filter({ hasText: line.productName })
+      assert.equal(await lineRow.count(), 1, `${line.productName} appears under ${sellerOrder.sellerName}`)
+      const lineText = await lineRow.textContent()
+      assert.ok(lineText.includes(line.variantLabel), `${sellerOrder.sellerName}'s order line shows its variant`)
+      assert.ok(lineText.includes(`${line.quantity} ×`), `${sellerOrder.sellerName}'s order line shows its quantity`)
+      assert.equal((await lineRow.locator('strong').textContent()).trim(),
+        await formatMoney(customer, line.lineSubtotalMinor),
+        `${sellerOrder.sellerName}'s visible line amount matches its order snapshot`)
+    }
     const feeRow = group.locator('.delivery-total-line')
     assert.equal(await feeRow.count(), 1, `${sellerOrder.sellerName} has a visible per-boutique delivery fee`)
     assert.ok((await feeRow.textContent()).includes('Delivery fee'))
