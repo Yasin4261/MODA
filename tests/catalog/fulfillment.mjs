@@ -303,6 +303,68 @@ async function readHorizontalOverflow(page) {
   })
 }
 
+async function findSellerOrderCard(page, orderId, sellerOrder) {
+  const card = page.locator('.seller-order-card').filter({ hasText: orderId.slice(0, 8) })
+  assert.equal(await card.count(), 1,
+    `${sellerOrder.sellerName} has one visible card for the current synthetic order`)
+  await card.getByRole('heading', { name: sellerOrder.sellerName, exact: true }).waitFor()
+  return card
+}
+
+async function assertSellerShipmentFormResponsive(page, card, sellerName) {
+  const form = card.locator('form.shipment-form')
+  assert.equal(await form.isVisible(), true, `${sellerName}'s tracking form is available before shipping`)
+  for (const width of [320, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    const overflow = await readHorizontalOverflow(page)
+    assert.equal(overflow.hasOverflow, false,
+      `${sellerName}'s order and tracking form fit at ${width}px; ${JSON.stringify(overflow)}`)
+    const controlsFit = await form.locator('input,button').evaluateAll(elements =>
+      elements.length >= 4 && elements.every(element => {
+        const rect = element.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0 && rect.left >= -1 && rect.right <= window.innerWidth + 1
+      }))
+    assert.equal(controlsFit, true, `${sellerName}'s tracking controls fit the ${width}px viewport`)
+  }
+}
+
+async function createShipmentInSellerUi(page, card, sellerOrder, line, carrier, trackingNumber, quantity) {
+  const form = card.locator('form.shipment-form')
+  await form.getByLabel('Carrier').fill(carrier)
+  await form.getByLabel('Tracking number').fill(trackingNumber)
+  await form.locator(`input[name="qty-${line.orderItemId}"]`).fill(String(quantity))
+  const responsePromise = page.waitForResponse(response =>
+    new URL(response.url()).pathname === `/api/v1/seller/orders/${sellerOrder.orderId}/${sellerOrder.sellerOrderId}/shipments` &&
+    response.request().method() === 'POST')
+  await form.getByRole('button', { name: 'Save tracking', exact: true }).click()
+  const response = await responsePromise
+  assert.equal(response.status(), 200, `${sellerOrder.sellerName} submits tracking through its order form`)
+  const correlationId = response.headers()['x-correlation-id']
+  assert.match(correlationId || '', /^[0-9a-f]{32}$/,
+    `${sellerOrder.sellerName}'s UI shipment returns its persisted correlation ID`)
+  const idempotencyKey = response.request().headers()['idempotency-key']
+  assert.ok(idempotencyKey, `${sellerOrder.sellerName}'s shipment form sends an idempotency key`)
+  const shipment = await response.json()
+  assert.equal(shipment.status, 'in_transit')
+  assert.equal(shipment.items.length, 1)
+  assert.equal(shipment.items[0].orderItemId, line.orderItemId)
+  assert.equal(shipment.items[0].quantity, quantity)
+  await card.locator('.shipment-card').filter({ hasText: trackingNumber }).waitFor()
+  return { shipment, correlationId, idempotencyKey }
+}
+
+async function markShipmentDeliveredInSellerUi(page, card, sellerOrder, shipment) {
+  const shipmentCard = card.locator('.shipment-card').filter({ hasText: shipment.trackingNumber })
+  const deliveredPromise = page.waitForResponse(response =>
+    new URL(response.url()).pathname === `/api/v1/seller/orders/${sellerOrder.orderId}/${sellerOrder.sellerOrderId}/shipments/${shipment.shipmentId}/delivered` &&
+    response.request().method() === 'POST')
+  await shipmentCard.getByRole('button', { name: 'Mark as delivered', exact: true }).click()
+  const response = await deliveredPromise
+  assert.equal(response.status(), 200, `${sellerOrder.sellerName} reports delivery through its order card`)
+  assert.equal((await response.json()).status, 'delivered')
+  await shipmentCard.getByText('Reported delivered', { exact: true }).waitFor()
+}
+
 try {
   const customer = await createCustomer('buyer')
   const otherCustomer = await createCustomer('other-buyer')
@@ -377,22 +439,23 @@ try {
   assert.deepEqual(currentKiyiOrders.map(order => order.sellerId), ['kiyi'])
   assert.equal(currentKiyiOrders[0].deliveryAddress.neighborhood, 'Moda')
 
+  const shipmentUrl = `/api/v1/seller/orders/${accepted.orderId}/${denizOrder.sellerOrderId}/shipments`
+  await deniz.goto('/seller')
+  await deniz.getByRole('button', { name: 'Orders and shipping' }).click()
+  await deniz.getByRole('heading', { name: 'Orders and shipping' }).waitFor()
+  const denizOrderCard = await findSellerOrderCard(deniz, accepted.orderId, denizOrder)
+  await assertSellerShipmentFormResponsive(deniz, denizOrderCard, denizOrder.sellerName)
   const shipmentInput = {
     carrier: 'Synthetic Carrier',
     trackingNumber: `SYN-${runId}`,
     items: [{ orderItemId: denizLine.orderItemId, quantity: 1 }],
   }
-  const shipmentUrl = `/api/v1/seller/orders/${accepted.orderId}/${denizOrder.sellerOrderId}/shipments`
-  const shipmentKey = randomUUID()
-  const shipmentResponse = await deniz.request.post(shipmentUrl, {
-    headers: { ...headers, 'Idempotency-Key': shipmentKey }, data: shipmentInput,
-  })
-  assert.equal(shipmentResponse.status(), 200)
-  const shipmentAuditCorrelation = shipmentResponse.headers()['x-correlation-id']
-  assert.match(shipmentAuditCorrelation || '', /^[0-9a-f]{32}$/, 'the gateway returns its persisted shipment correlation ID')
-  const shipment = await shipmentResponse.json()
-  assert.equal(shipment.status, 'in_transit')
-  assert.equal(shipment.items[0].quantity, 1, 'the seller can ship part of its two-piece line')
+  const denizUiShipment = await createShipmentInSellerUi(
+    deniz, denizOrderCard, denizOrder, denizLine,
+    shipmentInput.carrier, shipmentInput.trackingNumber, shipmentInput.items[0].quantity)
+  const shipment = denizUiShipment.shipment
+  const shipmentAuditCorrelation = denizUiShipment.correlationId
+  assert.equal(shipment.items[0].quantity, 1, 'the seller form can ship part of its two-piece line')
 
   const crossSeller = await deniz.request.post(
     `/api/v1/seller/orders/${accepted.orderId}/${kiyiOrder.sellerOrderId}/shipments`, {
@@ -417,48 +480,36 @@ try {
   assert.equal((await denizShipmentsAfterOverflow.json()).shipments.length, 1,
     'a rejected oversized shipment is not persisted')
 
-  const kiyiShipmentInput = {
-    carrier: 'Synthetic Carrier',
-    trackingNumber: `KIYI-${runId}`,
-    items: [{ orderItemId: kiyiLine.orderItemId, quantity: 1 }],
-  }
-  const kiyiShipmentResponse = await kiyi.request.post(
-    `/api/v1/seller/orders/${accepted.orderId}/${kiyiOrder.sellerOrderId}/shipments`, {
-      headers: { ...headers, 'Idempotency-Key': randomUUID() }, data: kiyiShipmentInput,
-    },
-  )
-  assert.equal(kiyiShipmentResponse.status(), 200,
-    'the second boutique can create its own shipment after the first boutique')
-  const kiyiShipment = await kiyiShipmentResponse.json()
+  await kiyi.goto('/seller')
+  await kiyi.getByRole('button', { name: 'Orders and shipping' }).click()
+  await kiyi.getByRole('heading', { name: 'Orders and shipping' }).waitFor()
+  const kiyiOrderCard = await findSellerOrderCard(kiyi, accepted.orderId, kiyiOrder)
+  await assertSellerShipmentFormResponsive(kiyi, kiyiOrderCard, kiyiOrder.sellerName)
+  const kiyiUiShipment = await createShipmentInSellerUi(
+    kiyi, kiyiOrderCard, kiyiOrder, kiyiLine, 'Synthetic Carrier', `KIYI-${runId}`, 1)
+  const kiyiShipment = kiyiUiShipment.shipment
+
   const crossSellerShipmentRead = await deniz.request.get(
     `/api/v1/seller/orders/${accepted.orderId}/${kiyiOrder.sellerOrderId}/shipments`, { headers },
   )
   assert.equal(crossSellerShipmentRead.status(), 404,
     'one seller cannot read another boutique\'s shipment history')
-  const kiyiDeliveredResponse = await kiyi.request.post(
-    `/api/v1/seller/orders/${accepted.orderId}/${kiyiOrder.sellerOrderId}/shipments/${kiyiShipment.shipmentId}/delivered`,
-    { headers },
-  )
-  assert.equal(kiyiDeliveredResponse.status(), 200)
-  assert.equal((await kiyiDeliveredResponse.json()).status, 'delivered')
 
+  const shipmentKey = denizUiShipment.idempotencyKey
   const replayResponse = await deniz.request.post(shipmentUrl, {
     headers: { ...headers, 'Idempotency-Key': shipmentKey }, data: shipmentInput,
   })
   assert.equal(replayResponse.status(), 200)
-  assert.equal((await replayResponse.json()).shipmentId, shipment.shipmentId, 'same key and payload returns the same shipment')
+  assert.equal((await replayResponse.json()).shipmentId, shipment.shipmentId,
+    'the API replays the exact shipment created through the seller form')
   const reusedKey = await deniz.request.post(shipmentUrl, {
     headers: { ...headers, 'Idempotency-Key': shipmentKey },
     data: { ...shipmentInput, trackingNumber: `CHANGED-${runId}` },
   })
   assert.equal(reusedKey.status(), 409, 'same key with a changed payload conflicts')
 
-  const deliveredResponse = await deniz.request.post(
-    `/api/v1/seller/orders/${accepted.orderId}/${denizOrder.sellerOrderId}/shipments/${shipment.shipmentId}/delivered`,
-    { headers },
-  )
-  assert.equal(deliveredResponse.status(), 200, 'the synthetic seller can record carrier delivery confirmation')
-  assert.equal((await deliveredResponse.json()).status, 'delivered')
+  await markShipmentDeliveredInSellerUi(kiyi, kiyiOrderCard, kiyiOrder, kiyiShipment)
+  await markShipmentDeliveredInSellerUi(deniz, denizOrderCard, denizOrder, shipment)
 
   const customerShipmentsResponse = await customer.request.get(`/api/v1/orders/${accepted.orderId}/shipments`, { headers })
   assert.equal(customerShipmentsResponse.status(), 200)
@@ -469,6 +520,7 @@ try {
   await customer.goto(`/orders/${accepted.orderId}`)
   await customer.getByRole('heading', { name: 'Boutique shipping and tracking' }).waitFor()
   await customer.getByText(`SYN-${runId}`).waitFor()
+  await customer.getByText(`KIYI-${runId}`).waitFor()
   await customer.getByRole('heading', { name: 'Request a return' }).waitFor()
   const merchandiseSubtotalMinor = confirmed.sellerOrders.reduce((total, sellerOrder) =>
     total + sellerOrder.merchandiseSubtotalMinor, 0)
@@ -534,16 +586,6 @@ try {
         return rect.width > 0 && rect.height > 0 && rect.left >= -1 && rect.right <= window.innerWidth + 1
       }))
     assert.equal(controlsFit, true, `all return controls fit the ${width}px viewport`)
-  }
-
-  await deniz.goto('/seller')
-  await deniz.getByRole('button', { name: 'Orders and shipping' }).click()
-  await deniz.getByRole('heading', { name: 'Orders and shipping' }).waitFor()
-  await deniz.getByText(`SYN-${runId}`).waitFor()
-  for (const width of [320, 768, 1440]) {
-    await deniz.setViewportSize({ width, height: 900 })
-    const overflow = await deniz.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
-    assert.equal(overflow, false, `seller order operations fit at ${width}px`)
   }
 
   const otherCustomerView = await otherCustomer.request.get(`/api/v1/orders/${accepted.orderId}/shipments`, { headers })
@@ -662,6 +704,15 @@ try {
     orderId: accepted.orderId,
     sellerOrderId: denizOrder.sellerOrderId,
     resourceId: shipment.shipmentId,
+  })
+  await assertPersistedAuditEvent({
+    correlationId: kiyiUiShipment.correlationId,
+    action: 'shipment-created',
+    actorType: 'seller',
+    actorId: 'kiyi',
+    orderId: accepted.orderId,
+    sellerOrderId: kiyiOrder.sellerOrderId,
+    resourceId: kiyiShipment.shipmentId,
   })
   await assertPersistedAuditEvent({
     correlationId: uiReturnCorrelation,
