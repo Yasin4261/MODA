@@ -97,7 +97,8 @@ jobs:
         run: |
           log_file="$RUNNER_TEMP/fulfillment.log"
           set +e
-          docker compose run --rm --entrypoint node catalog-test fulfillment.mjs 2>&1 | tee "$log_file"
+          timeout --signal=TERM --kill-after=30s 15m \
+            docker compose run --rm --entrypoint node catalog-test fulfillment.mjs 2>&1 | tee "$log_file"
           test_status=${PIPESTATUS[0]}
           exit "$test_status"
       - name: Upload seller fulfillment failure diagnostics
