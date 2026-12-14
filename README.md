@@ -1,13 +1,13 @@
 # MODA
 
-MODA is a multi-seller marketplace starter with ASP.NET Core 10 Catalog, Inventory, Identity, and Checkout services, separate PostgreSQL stores, and a React storefront. Customers search published products and compare offers in TRY by size.
+MODA is a multi-seller marketplace starter with ASP.NET Core 10 Catalog, Inventory, Identity, Checkout, Payments, and Fulfillment services, separate PostgreSQL stores, and a React storefront. Customers search published products and compare offers in TRY by size.
 
 ## Run with Docker
 
 Start Docker and run from the repository root.
 
 ```sh
-docker compose up --build -d
+MODA_PAYMENT_SIMULATOR_ENABLED=true MODA_SYNTHETIC_SHIPPING_ENABLED=true MODA_SYNTHETIC_SHIPPING_FEE_MINOR=6000 docker compose up --build -d
 docker compose ps
 ```
 
@@ -22,7 +22,7 @@ Nginx forwards same-origin API requests to Catalog. Catalog reads matching publi
 
 Browse as a visitor or select **Sign in**. Compose enables development-only staff accounts. Use `admin` with `admin-local` to publish a product with comma-separated sizes. Use `deniz` with `deniz-local` and `kiyi` with `kiyi-local` to list the same size from separate boutiques. Sign out and search by product name to compare both offers. Sellers can update their own prices and stock. A stale version or mismatched owner returns a conflict and preserves the stored offer.
 
-Each service applies numbered SQL migrations at startup. The initial migrations preserve the three starter products. The service databases persist across `docker compose down`.
+Each service applies numbered SQL migrations at startup. The initial migrations preserve the three starter products. The service databases persist across `docker compose down`. The payment simulator and synthetic shipping are opt-in local test fixtures, disabled by default and blocked outside Development. The TRY 60 per-boutique amount is a synthetic test fee, not a carrier quote or production rate. Delivery amounts are shown separately and remain unallocated in seller settlement until the fee bearer is decided. Neither fixture accepts live money or enables a real pilot.
 
 ### Managed accounts
 
@@ -31,6 +31,8 @@ Choose **Create a customer account** or **Apply as a boutique** on the sign-in p
 Suspending a boutique hides its offers from browsing, revokes its current sessions, and prevents sign-in and offer writes while suspended. Reactivation restores access through a new sign-in. Password reset revokes existing account sessions. Follow the recovery email link to choose a new password.
 
 Seller and Admin accounts must enroll an authenticator before receiving a privileged session. The first password login starts enrollment; later logins require a time-based code or one of the single-use recovery codes. Keep the Identity data-protection key volume persistent so stored authenticator secrets remain readable after redeploys. For staging, set `MODA_IDENTITY_ENVIRONMENT=Staging`, `MODA_SESSION_SECURE_COOKIE=true`, `MODA_PUBLIC_BASE_URL` to the storefront HTTPS origin, and configure `MODA_EMAIL_FROM_ADDRESS`, `MODA_SMTP_HOST`, `MODA_SMTP_PORT`, `MODA_SMTP_USE_SSL`, and any SMTP credentials. Supply separate values for `POSTGRES_PASSWORD`, `INVENTORY_PASSWORD`, `IDENTITY_PASSWORD`, `CHECKOUT_PASSWORD`, `INVENTORY_KEY`, `IDENTITY_KEY`, and `CHECKOUT_KEY` through deployment secrets. Bring up `storefront` and its dependencies, with the staging SMTP service configured. Use the local Mailpit service for development.
+
+Support-assisted MFA recovery defaults to enabled in Development and disabled in Staging/Production. In Compose, set `MODA_SUPPORT_MFA_RECOVERY_ENABLED=true` only after the marketplace owner approves the independent identity-check methods and evidence-retention policy in [the security decisions](docs/ai/decisions.md).
 
 Provision the first staging admin with `MODA_BOOTSTRAP_ADMIN_EMAIL` and `MODA_BOOTSTRAP_ADMIN_PASSWORD`. Identity creates the admin on startup if that email is unused. Remove the bootstrap password from the deployment environment after confirming access. Existing administrator passwords are managed through account recovery.
 
@@ -44,9 +46,11 @@ For API clients, `GET /api/v1/products?q=keten&lang=en` searches all catalog tex
 
 Admin catalog writes require a `reason` of up to 500 characters. The Catalog audit store records it with the actor, permission, action, target, outcome, and trusted correlation ID. The staged Admin API accepts `POST /api/v1/admin/products/drafts`, `PUT /api/v1/admin/products/{id}/draft`, and `GET /api/v1/admin/products/{id}/preview?lang=en`. Publish and archive with `POST /api/v1/admin/products/{id}/publish` and `/archive`, passing `{ "reason": "..." }` to each write endpoint. Draft variants carry IDs from published variants; deactivating a variant keeps its ID attached to existing boutique offers.
 
+Sellers can search the shared catalog from **Request catalog products** on `/seller`. If the exact model is missing, they submit brand, model, color, category, suggested copy, sizes and measurements, plus HTTPS image links with a usage-right basis and explicit attestation. Repeated submissions are idempotent per boutique and similar model/color combinations remain separate. Admins review requests at `/admin`: attach an exact match to an existing published product, create an unpublished bilingual draft, or ask the seller for corrections. The seller can revise a request only after corrections are requested. When an Admin draft includes request images, the Admin must confirm usage-right review; Catalog records the attestation and the decision history. This confirmation does not replace keeping licence evidence required for a live pilot.
+
 ### Cart and reservations
 
-Sign in as a customer, open a product, and add an available boutique offer to the cart. The cart groups offers by boutique. **Review quote** rechecks current prices and available stock. **Reserve stock** opens an order with one seller order per boutique and the hold deadline once Inventory accepts it. Expiry releases stock for another customer. The local quote lasts five minutes and the stock hold defaults to fifteen minutes. See the [checkout contract](docs/ai/checkout-milestone.md) for state transitions and configuration.
+Sign in as a customer, open a product, and add an available boutique offer to the cart. The cart groups offers by boutique. **Review quote** rechecks current prices and available stock. **Reserve stock** opens an order with one seller order per boutique and the hold deadline once Inventory accepts it. Expiry releases stock for another customer. After the reservation, the local sandbox can simulate payment success or decline. Confirmed orders appear in each boutique's **Orders and shipping** panel; customers can see boutique-entered tracking and request a return for delivered items. Return requests await review and do not trigger a refund. Weekly seller settlement runs are report-only simulations: no funds are transferred. The local quote lasts five minutes and the stock hold defaults to fifteen minutes. See the [checkout contract](docs/ai/checkout-milestone.md) for state transitions and configuration.
 
 ### Browser verification
 
@@ -67,12 +71,13 @@ docker compose run --rm --entrypoint node catalog-test identity.mjs
 docker compose run --rm --entrypoint node catalog-test admin-audit-failures.mjs
 docker compose run --rm --entrypoint node catalog-test management.mjs
 docker compose run --rm --entrypoint node catalog-test catalog-admin.mjs
+docker compose run --rm --entrypoint node catalog-test catalog-requests.mjs
 docker compose run --rm --entrypoint node catalog-test inventory.mjs
 docker compose run --rm --entrypoint node catalog-test checkout.mjs
 docker compose down --volumes
 ```
 
-The checks cover bilingual publishing, Admin drafts and photo previews, scoped access, durable audits for authorized conflicts and invalid references, responsive browse and detail, offer updates, account recovery, boutique approval, and customer checkout. They verify restart persistence, checkout idempotency, stock contention, and expiry. See the [end-to-end plan](docs/ai/README.md) for subsequent releases.
+The checks cover bilingual publishing, Admin drafts and photo previews, seller product requests, idempotency, seller isolation, image-rights attestations, responsive request flows, scoped access, durable audits for authorized conflicts and invalid references, responsive browse and detail, offer updates, account recovery, boutique approval, and customer checkout. They verify restart persistence, checkout idempotency, stock contention, and expiry. See the [end-to-end plan](docs/ai/README.md) for subsequent releases.
 
 ## PostgreSQL database plan
 
@@ -81,7 +86,7 @@ Give each service its own PostgreSQL database and version its schema with servic
 | Area | Proposed tables and relationships |
 | --- | --- |
 | Accounts | ASP.NET Core Identity users and roles. `customer_addresses` belong to users. `sellers` own offers, and `seller_members` link staff accounts to sellers with a role. |
-| Catalog | `brands` and hierarchical `categories` organize `products`. `product_translations` stores Turkish and English names and categories; legacy `products.name` and `products.category` remain the fallback. The starter uses `variants`, `product_images`, and persisted `product_drafts` for unpublished content; variant IDs stay stable as labels change or a variant is deactivated. Define category attributes and allowed values for searchable filters. |
+| Catalog | `brands` and hierarchical `categories` organize `products`. `product_translations` stores Turkish and English names and categories; legacy `products.name` and `products.category` remain the fallback. The starter uses `variants`, `product_images`, and persisted `product_drafts` for unpublished content; variant IDs stay stable as labels change or a variant is deactivated. `seller_catalog_requests` stores seller-scoped product requests and `seller_catalog_request_events` stores submission, revision, image-rights and Admin decision history. Define category attributes and allowed values for searchable filters. |
 | Offers and inventory | `seller_offers` link sellers to variants and hold seller SKU, price, currency, and listing status. `inventory` stores on-hand and reserved quantities per offer. `inventory_reservations` record quantity, order line, expiry, and status. |
 | Shopping cart | `carts` belong to customers. `cart_items` reference offers and store quantities. Revalidate prices and stock at checkout. |
 | Orders | `orders` represent customer checkouts and hold delivery and billing snapshots. `seller_orders` split each checkout by seller. `order_items` belong to seller orders and retain purchased SKU, product name, variant, unit price, taxes, discounts, and commission snapshots. |

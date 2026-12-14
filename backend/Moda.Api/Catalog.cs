@@ -74,7 +74,7 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
             WHERE p.status='published' AND ($3='' OR p.slug=$3) AND ($1='' OR EXISTS (
                 SELECT FROM product_translations searchable
                 WHERE searchable.product_id=p.id
-                    AND strpos(lower(searchable.name || ' ' || searchable.category),lower($1))>0
+                    AND strpos(lower(searchable.name || ' ' || searchable.category || ' ' || COALESCE(searchable.color,'')),lower($1))>0
             ) OR (NOT EXISTS (SELECT FROM product_translations turkish WHERE turkish.product_id=p.id AND turkish.language='tr')
                 AND strpos(lower(p.name || ' ' || p.category),lower($1))>0))
             ORDER BY lower(COALESCE(t.name,fallback.name,p.name)),p.id,v.label

@@ -114,6 +114,27 @@ async function requestQuote(page) {
   return quote
 }
 
+async function createAddressFromCart(page) {
+  await page.getByRole('button', { name: 'Add address', exact: true }).click()
+  await page.getByLabel('Recipient name').fill('Checkout Buyer')
+  await page.getByLabel('Phone number').fill('+905551112233')
+  await page.getByLabel('City').fill('İstanbul')
+  await page.getByLabel('District').fill('Kadıköy')
+  await page.getByLabel('Neighborhood').fill('Moda')
+  await page.getByLabel('Postal code').fill('34710')
+  await page.getByLabel('Street address').fill('Test Sokak 12')
+  await page.getByLabel('Apartment, floor, or unit').fill('Daire 3')
+  await page.getByLabel('Delivery instructions').fill('Sentetik test adresi')
+  const responsePromise = page.waitForResponse(response =>
+    response.url().includes('/api/v1/customer/addresses') && response.request().method() === 'POST',
+  { timeout: 15000 })
+  await page.getByRole('button', { name: 'Save address', exact: true }).click()
+  const response = await responsePromise
+  assert.equal(response.status(), 201, 'the customer saves an owned delivery address')
+  const saved = await response.json()
+  return saved.id
+}
+
 async function submitQuote(page) {
   const requestPromise = page.waitForRequest(request =>
     request.url().includes('/api/v1/orders') && request.method() === 'POST',
@@ -238,6 +259,58 @@ try {
   assert.equal(readyCart.lines.find(line => line.offerId === deniz.id).quantity, 2)
   assert.equal(readyCart.lines.find(line => line.offerId === kiyi.id).quantity, 1)
 
+  const deliveryAddressId = await createAddressFromCart(customer)
+  const addressList = await customer.request.get('/api/v1/customer/addresses', { headers })
+  assert.equal(addressList.status(), 200)
+  const ownAddresses = (await addressList.json()).items
+  assert.ok(ownAddresses.some(address => address.id === deliveryAddressId))
+  const otherAddresses = await otherCustomer.request.get('/api/v1/customer/addresses', { headers })
+  assert.equal(otherAddresses.status(), 200)
+  assert.equal((await otherAddresses.json()).items.some(address => address.id === deliveryAddressId), false,
+    'customer address reads are owner-scoped')
+  const otherAddressQuote = await otherCustomer.request.post('/api/v1/checkout/quote', {
+    headers, data: { cartVersion: 0, addressId: deliveryAddressId },
+  })
+  assert.ok([404, 409].includes(otherAddressQuote.status()), 'checkout rejects an address owned by another customer')
+  const otherAddressResponse = await otherCustomer.request.post('/api/v1/customer/addresses', { headers, data: {
+    recipient: 'Checkout Fixture buyer-b', phone: '+905551112244', countryCode: 'TR',
+    city: 'İzmir', district: 'Konak', neighborhood: 'Alsancak', postalCode: '35220',
+    addressLine1: 'Test Cadde 8', addressLine2: 'Kat 2', deliveryInstructions: 'Başka sentetik fixture',
+  } })
+  assert.equal(otherAddressResponse.status(), 201)
+  const otherAddressId = (await otherAddressResponse.json()).id
+
+  const staleAddressQuote = await requestQuote(customer)
+  assert.equal(staleAddressQuote.deliveryAddress.neighborhood, 'Moda')
+  assert.equal(staleAddressQuote.sellerGroups.length, 2)
+  assert.ok(staleAddressQuote.sellerGroups.every(group => group.deliveryFeeMinor === 6000))
+  assert.equal(staleAddressQuote.deliverySubtotalMinor, 12000)
+  assert.equal(staleAddressQuote.payableTotalMinor, staleAddressQuote.merchandiseSubtotalMinor + 12000)
+  assert.equal(await customer.getByText('Development test fee', { exact: true }).count(), 3,
+    'both boutique fee rows and the delivery total are explicitly marked as a Development test fixture')
+  for (const width of [320, 768, 1440]) {
+    await customer.setViewportSize({ width, height: 900 })
+    const addressPanelFits = await customer.locator('.delivery-address-book').evaluate(element => element.scrollWidth <= element.clientWidth)
+    assert.equal(addressPanelFits, true, `delivery address editor fits a ${width}px viewport`)
+  }
+  await customer.setViewportSize({ width: 390, height: 844 })
+  const addressVersion = ownAddresses.find(address => address.id === deliveryAddressId).version
+  const changedAddressResponse = await customer.request.put('/api/v1/customer/addresses/' + deliveryAddressId, {
+    headers, data: {
+      recipient: 'Checkout Buyer', phone: '+905551112233', countryCode: 'TR', city: 'İstanbul',
+      district: 'Kadıköy', neighborhood: 'Moda', postalCode: '34710', addressLine1: 'New Test Sokak 15',
+      addressLine2: 'Daire 3', deliveryInstructions: 'Sentetik test adresi', expectedVersion: addressVersion,
+    },
+  })
+  assert.equal(changedAddressResponse.status(), 200)
+  const staleAddressSubmit = await customer.request.post('/api/v1/orders', {
+    headers: { ...headers, 'Idempotency-Key': 'stale-address-' + runId },
+    data: { quoteId: staleAddressQuote.quoteId },
+  })
+  assert.equal(staleAddressSubmit.status(), 409, 'address edits invalidate an old quote')
+  assert.equal((await staleAddressSubmit.json()).code, 'quote_changed')
+  await customer.reload()
+
   const staleQuote = await requestQuote(customer)
   assert.equal(staleQuote.cartVersion, readyCart.version)
   assert.equal(staleQuote.sellerGroups.length, 2)
@@ -292,6 +365,10 @@ try {
   assert.equal(activeOrder.status, 'awaiting_payment', 'stock is reserved before expiry')
   assert.deepEqual(activeOrder.sellerOrders.map(group => group.sellerId).sort(), ['deniz', 'kiyi'])
   assert.equal(activeOrder.merchandiseSubtotalMinor, freshQuote.merchandiseSubtotalMinor)
+  assert.equal(activeOrder.deliverySubtotalMinor, 12000)
+  assert.equal(activeOrder.payableTotalMinor, freshQuote.payableTotalMinor)
+  assert.equal(activeOrder.deliveryAddress.addressLine1, 'New Test Sokak 15', 'the order captures the current address snapshot')
+  assert.ok(activeOrder.sellerOrders.every(group => group.deliveryFeeMinor === 6000))
   assert.equal(activeOrder.sellerOrders.find(group => group.sellerId === 'deniz').lines[0].quantity, 2)
   assert.equal(activeOrder.sellerOrders.find(group => group.sellerId === 'kiyi').lines[0].quantity, 1)
 
@@ -324,6 +401,7 @@ try {
   }
 
   const competingQuotes = await Promise.all([requestQuote(customer), requestQuote(otherCustomer)])
+  assert.ok(competingQuotes[1].deliveryAddress.addressId === otherAddressId)
   assert.ok(competingQuotes.every(quote => quote.sellerGroups.length === 1))
   assert.ok(competingQuotes.every(quote => quote.sellerGroups[0].lines[0].quantity === 1))
 

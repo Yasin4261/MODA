@@ -1,0 +1,33 @@
+.admin-settlement { display: grid; gap: 1.1rem; width: 100%; max-width: 76rem; }
+.admin-settlement-heading, .settlement-report-title { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
+.admin-settlement-heading > div { display: grid; gap: .5rem; }
+.admin-settlement-heading > div > p:last-child, .settlement-report-title p:last-child { color: #625e58; line-height: 1.5; overflow-wrap: anywhere; }
+.settlement-simulation-badge { display: inline-flex; align-items: center; border: 1px solid #c9aa78; border-radius: 999px; padding: .45rem .75rem; color: #714f22; background: #fbf3e4; font-size: .78rem; font-weight: 650; white-space: nowrap; }
+.settlement-policy-note { display: grid; gap: .4rem; padding: 1rem 1.1rem; border-inline-start: 3px solid #9c6d37; border-radius: .6rem; background: #f8f4ec; line-height: 1.5; }
+.settlement-policy-note p { color: #5d5851; overflow-wrap: anywhere; }
+.settlement-date-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); align-items: end; gap: .8rem; }
+.settlement-date-form input { width: 100%; }
+.settlement-actions { display: flex; grid-column: 1 / -1; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.settlement-actions .button-secondary { background: white; color: #25231f; }
+.settlement-form-error { color: #9a342b; line-height: 1.5; }
+.settlement-success { color: #27684b; line-height: 1.5; }
+.settlement-report { display: grid; gap: 1rem; min-width: 0; padding-top: 1.2rem; border-top: 1px solid #e2ded8; }
+.settlement-report-title > div { display: grid; gap: .4rem; min-width: 0; }
+.settlement-report-title h3 { margin: 0; color: #25231f; font-size: 1.2rem; }
+.settlement-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .7rem; }
+.settlement-summary-grid article { min-width: 0; display: grid; gap: .45rem; padding: .85rem; border: 1px solid #e0ddd7; border-radius: .75rem; background: #fff; }
+.settlement-summary-grid span { color: #68645e; font-size: .78rem; line-height: 1.35; }
+.settlement-summary-grid strong { font-size: 1.05rem; font-weight: 600; overflow-wrap: anywhere; }
+.settlement-table-wrap { max-width: 100%; overflow-x: auto; border: 1px solid #e2ded8; border-radius: .7rem; }
+.settlement-table { width: 100%; min-width: 40rem; border-collapse: collapse; font-size: .85rem; }
+.settlement-table caption { padding: .75rem 1rem; font-weight: 650; text-align: start; background: #f8f7f4; }
+.settlement-table th, .settlement-table td { max-width: 18rem; padding: .65rem .8rem; border-top: 1px solid #e8e5e0; text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+.settlement-table thead th { color: #625e58; font-size: .75rem; font-weight: 600; }
+.settlement-table tbody th { font-weight: 550; }
+.settlement-table code { white-space: normal; }
+.settlement-review-flag { display: inline-flex; border-radius: 999px; padding: .3rem .55rem; color: #8c382c; background: #fce9e5; font-size: .76rem; font-weight: 650; }
+.settlement-report-footnote { color: #68645e; font-size: .82rem; line-height: 1.5; overflow-wrap: anywhere; }
+@media (max-width: 520px) {
+  .admin-settlement .settlement-actions { display: grid; grid-template-columns: 1fr; }
+  .admin-settlement .settlement-actions button { width: 100%; justify-self: stretch; }
+}

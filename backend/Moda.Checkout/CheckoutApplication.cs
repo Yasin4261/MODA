@@ -9,6 +9,8 @@ public sealed class CheckoutApplication(
     IInventoryClient inventory,
     ICatalogClient catalog,
     IActiveSellerDirectory sellers,
+    ICustomerAddressDirectory addresses,
+    IPaymentsClient payments,
     CheckoutOptions options)
 {
     private const string Currency = "TRY";
@@ -37,12 +39,20 @@ public sealed class CheckoutApplication(
         return await GetCartAsync(customerId, selectedLanguage, cancellationToken);
     }
 
-    public async Task<QuoteView> CreateQuoteAsync(string customerId, long requestedCartVersion,
+    public async Task<QuoteView> CreateQuoteAsync(string customerId, long requestedCartVersion, Guid addressId,
         string? language, CancellationToken cancellationToken)
     {
         var selectedLanguage = ParseLanguage(language);
         if (requestedCartVersion < 0)
             throw new CheckoutFailure(400, "invalid_cart_version", "Cart version must be non-negative.");
+        if (!options.SyntheticShippingEnabled)
+            throw new CheckoutFailure(503, "shipping_fee_not_configured", "Delivery pricing is not configured for this environment.");
+        if (addressId == Guid.Empty)
+            throw new CheckoutFailure(400, "invalid_address_id", "Choose a saved delivery address.");
+
+        var address = await addresses.GetAddressAsync(customerId, addressId, cancellationToken);
+        if (address is null)
+            throw new CheckoutFailure(404, "address_not_found", "The delivery address was not found.");
 
         var cart = await store.GetCartAsync(customerId, cancellationToken);
         if (cart.Lines.Count == 0)
@@ -81,16 +91,35 @@ public sealed class CheckoutApplication(
         if (subtotal <= 0)
             throw new CheckoutFailure(409, "offer_unavailable", "One or more cart offers can no longer be quoted.");
 
+        var sellerCount = quoteLines.Select(line => line.SellerId).Distinct(StringComparer.Ordinal).Count();
+        long deliverySubtotal;
+        long payableTotal;
+        try
+        {
+            deliverySubtotal = checked(options.SyntheticShippingFeeMinor * sellerCount);
+            payableTotal = checked(subtotal + deliverySubtotal);
+        }
+        catch (OverflowException)
+        {
+            throw new CheckoutFailure(409, "order_total_invalid", "The checkout total is outside the supported range.");
+        }
+        var deliveryAddress = address;
         var quote = await store.CreateQuoteAsync(new QuoteToCreate(Guid.NewGuid(), customerId, cart.Id,
-            cart.Version, subtotal, options.QuoteTtlSeconds, quoteLines), cancellationToken);
+            cart.Version, subtotal, deliverySubtotal, payableTotal, deliveryAddress,
+            options.SyntheticShippingFeeMinor, options.SyntheticShippingEnabled, options.QuoteTtlSeconds, quoteLines), cancellationToken);
         var groups = quote.Lines.GroupBy(line => line.SellerId, StringComparer.Ordinal)
             .OrderBy(group => group.Key, StringComparer.Ordinal)
-            .Select(group => new QuoteSellerGroup(group.Key, group.First().SellerName,
-                group.Aggregate(0L, (sum, line) => checked(sum + line.LineSubtotalMinor)),
-                group.OrderBy(line => line.ProductName, StringComparer.Ordinal).ThenBy(line => line.VariantLabel, StringComparer.Ordinal).ToArray()))
+            .Select(group =>
+            {
+                var merchandise = group.Aggregate(0L, (sum, line) => checked(sum + line.LineSubtotalMinor));
+                return new QuoteSellerGroup(group.Key, group.First().SellerName, merchandise,
+                    quote.TestDeliveryFeeMinor, checked(merchandise + quote.TestDeliveryFeeMinor),
+                    group.OrderBy(line => line.ProductName, StringComparer.Ordinal).ThenBy(line => line.VariantLabel, StringComparer.Ordinal).ToArray());
+            })
             .ToArray();
         return new QuoteView(quote.Id, quote.CartVersion, quote.IssuedAt, quote.ExpiresAt,
-            Currency, quote.MerchandiseSubtotalMinor, groups);
+            Currency, quote.MerchandiseSubtotalMinor, quote.DeliverySubtotalMinor, quote.PayableTotalMinor,
+            options.SyntheticShippingEnabled, quote.DeliveryAddress, groups);
     }
 
     public async Task<OrderAccepted> PlaceOrderAsync(string customerId, string? idempotencyKey,
@@ -104,11 +133,139 @@ public sealed class CheckoutApplication(
 
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             JsonSerializer.Serialize(new { quoteId }, CheckoutSerialization.Web))));
+
+        var existing = await store.GetOrderForIdempotencyKeyAsync(customerId, idempotencyKey, cancellationToken);
+        if (existing is not null)
+        {
+            if (!string.Equals(existing.Value.Fingerprint, fingerprint, StringComparison.Ordinal))
+                throw new CheckoutFailure(409, "idempotency_key_reused", "This idempotency key was already used for a different request.");
+            var replay = await store.GetOrderAsync(customerId, existing.Value.OrderId, cancellationToken)
+                ?? throw new InvalidOperationException("The order for a valid idempotency key is missing.");
+            return new OrderAccepted(replay, true);
+        }
+
+        var shipping = await store.GetQuoteShippingSnapshotAsync(customerId, quoteId, cancellationToken);
+        if (shipping is null)
+            throw new CheckoutFailure(404, "quote_not_found", "The quote does not exist.");
+        if (!options.SyntheticShippingEnabled || shipping.Value.TestDeliveryFeeMinor != options.SyntheticShippingFeeMinor)
+            throw new CheckoutFailure(409, "quote_changed", "Delivery pricing changed after you reviewed the quote.");
+        var currentAddress = await addresses.GetAddressAsync(customerId, shipping.Value.AddressId, cancellationToken);
+        if (currentAddress is null || currentAddress.AddressVersion != shipping.Value.AddressVersion)
+            throw new CheckoutFailure(409, "quote_changed", "The delivery address changed after you reviewed the quote.");
         return await store.CreateOrderAsync(customerId, idempotencyKey, fingerprint, quoteId, cancellationToken);
     }
 
     public Task<OrderView?> GetOrderAsync(string customerId, Guid orderId, CancellationToken cancellationToken) =>
         store.GetOrderAsync(customerId, orderId, cancellationToken);
+
+    public Task<CheckoutFulfillmentOrder?> GetFulfillmentOrderAsync(Guid orderId, string? sellerId,
+        CancellationToken cancellationToken) => store.GetFulfillmentOrderAsync(orderId, sellerId, cancellationToken);
+
+    public Task<IReadOnlyList<SellerOrderHistoryView>> GetSellerOrdersAsync(string sellerId,
+        CancellationToken cancellationToken) => store.GetSellerOrdersAsync(sellerId, cancellationToken);
+
+    public async Task<PaymentAttemptView> CreatePaymentAttemptAsync(string customerId, Guid orderId,
+        string? idempotencyKey, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length > 128 ||
+            idempotencyKey.Trim() != idempotencyKey || idempotencyKey.Any(char.IsControl))
+            throw new CheckoutFailure(400, "invalid_idempotency_key", "Provide an Idempotency-Key with 1 to 128 printable characters.");
+        if (orderId == Guid.Empty)
+            throw new CheckoutFailure(400, "invalid_order_id", "An order ID is required.");
+
+        var order = await store.GetOrderAsync(customerId, orderId, cancellationToken);
+        if (order is null)
+            throw new CheckoutFailure(404, "order_not_found", "The order was not found.");
+        if (order.Status != "awaiting_payment" || order.ReservationExpiresAt is null ||
+            order.ReservationExpiresAt <= DateTimeOffset.UtcNow)
+            throw new CheckoutFailure(409, "order_not_payable", "The order is no longer awaiting payment.");
+
+        await EnsureOrderSellersActiveAsync(order, cancellationToken);
+
+        var reservation = await inventory.GetReservationByOrderAsync(orderId, cancellationToken);
+        if (reservation is null || reservation.Status != "active" || reservation.ExpiresAt <= DateTimeOffset.UtcNow)
+            throw new CheckoutFailure(409, "reservation_not_active", "The order no longer has an active stock reservation.");
+
+        var splits = order.SellerOrders.Select(sellerOrder => new PaymentSellerSplit(
+            sellerOrder.SellerOrderId, sellerOrder.SellerId, sellerOrder.MerchandiseSubtotalMinor)).ToArray();
+        long splitTotal;
+        try { splitTotal = splits.Aggregate(0L, (sum, split) => checked(sum + split.AmountMinor)); }
+        catch (OverflowException)
+        {
+            throw new CheckoutFailure(409, "order_total_invalid", "The stored seller totals exceed the supported payment amount.");
+        }
+        if (splits.Length == 0 || splitTotal != order.MerchandiseSubtotalMinor ||
+            checked(splitTotal + order.DeliverySubtotalMinor) != order.PayableTotalMinor || splits.Any(split => split.AmountMinor <= 0))
+            throw new CheckoutFailure(409, "order_total_invalid", "The stored seller totals do not match the order total.");
+
+        return await payments.CreateAttemptAsync(new CreatePaymentAttemptRequest(order.OrderId, customerId,
+            idempotencyKey, order.PayableTotalMinor, order.Currency, order.ReservationExpiresAt.Value, splits,
+            order.DeliverySubtotalMinor), cancellationToken);
+    }
+
+    public async Task<SimulatedPaymentResult> SimulatePaymentAsync(string customerId, Guid orderId, Guid attemptId,
+        CancellationToken cancellationToken)
+    {
+        var order = await store.GetOrderAsync(customerId, orderId, cancellationToken);
+        if (order is null)
+            throw new CheckoutFailure(404, "order_not_found", "The order was not found.");
+        // A lost simulator response may be retried after capture confirmed the order;
+        // Payments validates the order/attempt pair and replays its deterministic event.
+        if (order.Status == "confirmed")
+            return await payments.SimulateCaptureAsync(orderId, attemptId, cancellationToken);
+        if (order.Status != "awaiting_payment")
+            throw new CheckoutFailure(409, "order_not_payable", "The order is no longer awaiting payment.");
+        await EnsureOrderSellersActiveAsync(order, cancellationToken);
+        return await payments.SimulateCaptureAsync(orderId, attemptId, cancellationToken);
+    }
+
+    public async Task<SimulatedPaymentResult> SimulatePaymentFailureAsync(string customerId, Guid orderId, Guid attemptId,
+        CancellationToken cancellationToken)
+    {
+        var order = await store.GetOrderAsync(customerId, orderId, cancellationToken);
+        if (order is null)
+            throw new CheckoutFailure(404, "order_not_found", "The order was not found.");
+        if (order.Status != "awaiting_payment")
+            throw new CheckoutFailure(409, "order_not_payable", "The order is no longer awaiting payment.");
+        return await payments.SimulateFailureAsync(orderId, attemptId, cancellationToken);
+    }
+
+    public async Task<OrderView> CapturePaymentAsync(Guid orderId, CapturePaymentCommand command,
+        CancellationToken cancellationToken)
+    {
+        if (command.AttemptId == Guid.Empty || orderId == Guid.Empty || string.IsNullOrWhiteSpace(command.EventId))
+            throw new CheckoutFailure(400, "invalid_payment_event", "The payment event is missing its order, attempt or event ID.");
+        var order = await store.GetOrderByIdForPaymentAsync(orderId, cancellationToken);
+        if (order is null)
+            throw new CheckoutFailure(404, "order_not_found", "The order was not found.");
+        if (command.AmountMinor != order.PayableTotalMinor ||
+            !string.Equals(command.Currency, order.Currency, StringComparison.Ordinal))
+            throw new CheckoutFailure(409, "payment_amount_mismatch", "The captured amount does not match the stored order total.");
+
+        if (order.Status == "confirmed")
+        {
+            await store.ConfirmPaymentAsync(orderId, command.EventId, command.AmountMinor, command.Currency, cancellationToken);
+            return order;
+        }
+        if (order.Status != "awaiting_payment" || order.ReservationExpiresAt is null ||
+            order.ReservationExpiresAt <= DateTimeOffset.UtcNow)
+            throw new CheckoutFailure(409, "order_not_payable", "The order reservation has expired or is no longer payable.");
+
+        await EnsureOrderSellersActiveAsync(order, cancellationToken);
+
+        var reservation = await inventory.ConsumeAsync(orderId, new ConsumeReservationCommand(command.EventId), cancellationToken);
+        if (reservation.Status != "consumed" || reservation.Code is not null)
+        {
+            if (reservation.Status == "expired" && reservation.ReservationId != Guid.Empty)
+                await store.MarkOrderExpiredAsync(orderId, reservation.ReservationId, cancellationToken);
+            throw new CheckoutFailure(409, reservation.Code ?? "reservation_not_consumable",
+                "The stock reservation could not be consumed for this payment event.");
+        }
+
+        await store.ConfirmPaymentAsync(orderId, command.EventId, command.AmountMinor, command.Currency, cancellationToken);
+        return await store.GetOrderByIdForPaymentAsync(orderId, cancellationToken)
+            ?? throw new CheckoutFailure(404, "order_not_found", "The order was not found.");
+    }
 
     public async Task<string?> ValidateReservationCommandAsync(ReservationCommand command, CancellationToken cancellationToken)
     {
@@ -156,6 +313,16 @@ public sealed class CheckoutApplication(
             return new ResolvedCartLine(line, offer, variant,
                 offer is not null && activeSellerIds.Contains(offer.SellerId));
         }).ToArray();
+    }
+
+    private async Task EnsureOrderSellersActiveAsync(OrderView order, CancellationToken cancellationToken)
+    {
+        var sellerIds = order.SellerOrders.Select(sellerOrder => sellerOrder.SellerId)
+            .Distinct(StringComparer.Ordinal).ToArray();
+        var activeSellerIds = await sellers.GetActiveSellersAsync(sellerIds, cancellationToken);
+        if (sellerIds.Any(sellerId => !activeSellerIds.Contains(sellerId)))
+            throw new CheckoutFailure(409, "seller_unavailable",
+                "One or more boutiques can no longer accept payment for this order.");
     }
 
     private static CartView ToCartView(CartSnapshot cart, IReadOnlyList<ResolvedCartLine> resolved) =>

@@ -15,6 +15,7 @@ Use the [project brief](project-brief.md) and [open decisions](decisions.md) to 
 | Issues, branching, pull requests and releases | [GitHub workflow](github-workflow.md) |
 | Testing, release and operations | [Delivery and verification](delivery.md) |
 | Implementation order and acceptance | [Roadmap](roadmap.md) |
+| Market position and social-boutique pilot | [Competitive position](competitive-position.md) |
 
 For each increment, confirm the decisions it depends on, describe its acceptance examples in the [task template](task-template.md), and consult the relevant skill in [AGENTS.md](../../AGENTS.md) before writing application code.
 

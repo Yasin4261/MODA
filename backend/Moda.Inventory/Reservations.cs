@@ -15,12 +15,14 @@ record ReservationLineResult(Guid OrderItemId, Guid OfferId, string SellerId, st
     int Quantity, long UnitPriceMinor, string Currency, string Status);
 record ReservationResult(Guid ReservationId, Guid OrderId, string Status, string? Code,
     DateTimeOffset? ExpiresAt, ReservationLineResult[] Lines);
+record ConsumeReservationCommand(string EventId);
 
 interface IReservations
 {
     Task<OfferLookupResponse> Lookup(Guid[] offerIds);
     Task<ReservationResult> Reserve(ReservationCommand input);
     Task<ReservationResult?> GetByOrder(Guid orderId);
+    Task<ReservationResult> Consume(Guid orderId, ConsumeReservationCommand input);
     Task<int> ExpireDue();
 }
 
@@ -254,6 +256,129 @@ sealed class PostgresReservations(NpgsqlDataSource db, ReservationOptions option
         var after = await ReadByOrder(connection, transaction, orderId);
         await transaction.CommitAsync();
         return after?.Result;
+    }
+
+    public async Task<ReservationResult> Consume(Guid orderId, ConsumeReservationCommand input)
+    {
+        if (orderId == Guid.Empty || string.IsNullOrWhiteSpace(input.EventId) || input.EventId.Length > 160 || input.EventId.Any(char.IsControl))
+            throw new ArgumentException("A valid order ID and payment event ID are required.");
+
+        await using var connection = await db.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        Guid reservationId;
+        string reservationStatus;
+        Guid[] offerIds;
+        using (var find = new NpgsqlCommand("""
+            SELECT r.id,r.status,COALESCE(array_agg(l.offer_id ORDER BY l.offer_id) FILTER (WHERE l.offer_id IS NOT NULL),ARRAY[]::uuid[])
+            FROM inventory_reservations r
+            LEFT JOIN inventory_reservation_lines l ON l.reservation_id=r.id
+            WHERE r.order_id=$1
+            GROUP BY r.id,r.status
+            """, connection, transaction))
+        {
+            find.Parameters.AddWithValue(orderId);
+            await using var rows = await find.ExecuteReaderAsync();
+            if (!await rows.ReadAsync())
+            {
+                await rows.CloseAsync();
+                await transaction.CommitAsync();
+                return new(Guid.Empty, orderId, "rejected", "reservation_not_found", null, []);
+            }
+            reservationId = rows.GetGuid(0);
+            reservationStatus = rows.GetString(1);
+            offerIds = (Guid[])rows.GetValue(2);
+        }
+
+        // Expiry and consumption serialize through offer locks in the same UUID order.
+        var locked = await ReservationDb.LockOffers(connection, transaction, offerIds);
+        await ReservationDb.ReclaimExpired(connection, transaction, locked);
+        await using var reservation = new NpgsqlCommand("""
+            SELECT status,expires_at,consumed_event_id
+            FROM inventory_reservations WHERE id=$1 FOR UPDATE
+            """, connection, transaction);
+        reservation.Parameters.AddWithValue(reservationId);
+        await using var reservationRow = await reservation.ExecuteReaderAsync();
+        if (!await reservationRow.ReadAsync()) throw new InvalidOperationException("Locked inventory reservation disappeared.");
+        reservationStatus = reservationRow.GetString(0);
+        var expiresAt = reservationRow.IsDBNull(1) ? (DateTime?)null : reservationRow.GetDateTime(1);
+        var consumedEventId = reservationRow.IsDBNull(2) ? null : reservationRow.GetString(2);
+        await reservationRow.CloseAsync();
+
+        if (reservationStatus == "consumed")
+        {
+            if (!string.Equals(consumedEventId, input.EventId, StringComparison.Ordinal))
+            {
+                var consumed = await ReadByOrder(connection, transaction, orderId);
+                await transaction.CommitAsync();
+                return consumed is null
+                    ? new(reservationId, orderId, "consumed", "reservation_already_consumed", expiresAt, [])
+                    : consumed.Value.Result with { Code = "reservation_already_consumed" };
+            }
+            var replay = await ReadByOrder(connection, transaction, orderId);
+            await transaction.CommitAsync();
+            return replay?.Result ?? new(reservationId, orderId, "consumed", null, expiresAt, []);
+        }
+
+        if (reservationStatus != "active" || expiresAt is null || expiresAt <= DateTime.UtcNow)
+        {
+            var result = await ReadByOrder(connection, transaction, orderId);
+            await transaction.CommitAsync();
+            var code = reservationStatus == "expired" ? "reservation_expired" : "reservation_not_active";
+            return result is null
+                ? new(reservationId, orderId, reservationStatus, code, expiresAt, [])
+                : result.Value.Result with { Code = code };
+        }
+
+        var quantities = new Dictionary<Guid, int>();
+        using (var readLines = new NpgsqlCommand("""
+            SELECT offer_id,quantity
+            FROM inventory_reservation_lines
+            WHERE reservation_id=$1 AND status='active'
+            ORDER BY offer_id FOR UPDATE
+            """, connection, transaction))
+        {
+            readLines.Parameters.AddWithValue(reservationId);
+            await using var rows = await readLines.ExecuteReaderAsync();
+            while (await rows.ReadAsync()) quantities.Add(rows.GetGuid(0), rows.GetInt32(1));
+        }
+        if (quantities.Count == 0 || quantities.Keys.Any(id => !locked.Contains(id)))
+            throw new InvalidOperationException("An active reservation must have locked stock lines.");
+
+        foreach (var (offerId, quantity) in quantities.OrderBy(entry => entry.Key))
+        {
+            await using var updateOffer = new NpgsqlCommand("""
+                UPDATE offers SET stock=stock-$1,reserved=reserved-$1,version=version+1
+                WHERE id=$2 AND stock >= $1 AND reserved >= $1
+                """, connection, transaction);
+            updateOffer.Parameters.AddWithValue(quantity);
+            updateOffer.Parameters.AddWithValue(offerId);
+            if (await updateOffer.ExecuteNonQueryAsync() != 1)
+                throw new InvalidOperationException("Captured payment could not consume its reserved stock safely.");
+        }
+
+        await using (var consumeLines = new NpgsqlCommand("""
+            UPDATE inventory_reservation_lines SET status='consumed'
+            WHERE reservation_id=$1 AND status='active'
+            """, connection, transaction))
+        {
+            consumeLines.Parameters.AddWithValue(reservationId);
+            await consumeLines.ExecuteNonQueryAsync();
+        }
+        await using (var consumeReservation = new NpgsqlCommand("""
+            UPDATE inventory_reservations
+            SET status='consumed',consumed_event_id=$1
+            WHERE id=$2 AND status='active'
+            """, connection, transaction))
+        {
+            consumeReservation.Parameters.AddWithValue(input.EventId);
+            consumeReservation.Parameters.AddWithValue(reservationId);
+            if (await consumeReservation.ExecuteNonQueryAsync() != 1)
+                throw new InvalidOperationException("Inventory reservation changed during consumption.");
+        }
+
+        var consumedResult = await ReadByOrder(connection, transaction, orderId);
+        await transaction.CommitAsync();
+        return consumedResult?.Result ?? new(reservationId, orderId, "consumed", null, expiresAt, []);
     }
 
     public async Task<int> ExpireDue()

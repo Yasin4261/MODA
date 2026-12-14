@@ -13,6 +13,9 @@ public static class AdminCapabilities
     public const string CatalogProductsPublish = "catalog.products.publish";
     public const string CatalogAuditRead = "catalog.audit.read";
     public const string IdentityMfaRecover = "identity.mfa.recover";
+    public const string IdentityCustomersRead = "identity.customers.read";
+    public const string IdentityCustomersStatus = "identity.customers.status";
+    public const string PaymentsSettlementsSimulate = "payments.settlements.simulate";
 
     private static readonly IReadOnlyDictionary<string, AdminCapabilityDefinition> Registry =
         new Dictionary<string, AdminCapabilityDefinition>(StringComparer.Ordinal)
@@ -28,6 +31,9 @@ public static class AdminCapabilities
             [CatalogProductsPublish] = new(CatalogProductsPublish, [AdminScopes.Global, AdminScopes.Product], true),
             [CatalogAuditRead] = new(CatalogAuditRead, [AdminScopes.Global, AdminScopes.Product], true),
             [IdentityMfaRecover] = new(IdentityMfaRecover, [AdminScopes.Account], true),
+            [IdentityCustomersRead] = new(IdentityCustomersRead, [AdminScopes.Global, AdminScopes.Account], true),
+            [IdentityCustomersStatus] = new(IdentityCustomersStatus, [AdminScopes.Global, AdminScopes.Account], true),
+            [PaymentsSettlementsSimulate] = new(PaymentsSettlementsSimulate, [AdminScopes.Global], true),
         };
 
     public static IReadOnlyCollection<AdminCapabilityDefinition> RegistryEntries => Registry.Values.ToArray();

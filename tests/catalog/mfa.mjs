@@ -137,7 +137,7 @@ async function waitForLanding(page, session) {
   if (target) await page.waitForURL(url => url.pathname === target)
 }
 
-export async function signInApi(api, account, password, headers = {}) {
+export async function signInApi(api, account, password, headers = {}, configuredMfaSecret = process.env.MODA_TEST_MFA_SECRET) {
   const path = account.includes('@') ? 'auth/login' : 'session'
   const response = await api.post('/api/v1/' + path, {
     headers: { ...requestHeader, ...headers },
@@ -148,7 +148,7 @@ export async function signInApi(api, account, password, headers = {}) {
     return response
   }
 
-  let secret = process.env.MODA_TEST_MFA_SECRET
+  let secret = configuredMfaSecret
   if (response.status() === 428) {
     const enrollment = await api.post('/api/v1/auth/mfa/enrollment', { headers: { ...requestHeader, ...headers } })
     assert.equal(enrollment.status(), 200)

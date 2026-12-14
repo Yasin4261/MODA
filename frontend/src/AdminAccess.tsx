@@ -57,6 +57,9 @@ const capabilityOptions: GrantCapability[] = [
   { name: 'identity.sellers.read', scopes: ['global', 'seller'] },
   { name: 'identity.sellers.decide', scopes: ['global', 'seller'] },
   { name: 'identity.sellers.status', scopes: ['global', 'seller'] },
+  { name: 'identity.customers.read', scopes: ['global', 'account'] },
+  { name: 'identity.customers.status', scopes: ['global', 'account'] },
+  { name: 'identity.mfa.recover', scopes: ['account'] },
   { name: 'identity.grants.manage', scopes: ['global'] },
   { name: 'identity.audit.read', scopes: ['global', 'seller'] },
   { name: 'catalog.products.read', scopes: ['global', 'product'] },
@@ -64,6 +67,7 @@ const capabilityOptions: GrantCapability[] = [
   { name: 'catalog.products.edit', scopes: ['global', 'product'] },
   { name: 'catalog.products.publish', scopes: ['global', 'product'] },
   { name: 'catalog.audit.read', scopes: ['global', 'product'] },
+  { name: 'payments.settlements.simulate', scopes: ['global'] },
 ]
 
 const emptyFilters: AuditFilters = {

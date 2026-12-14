@@ -39,6 +39,9 @@ sealed class IdentityGateway(HttpClient client) : IActiveSellerDirectory
         using var request = ServiceRelay.CreateRequest(context);
         if (incoming.Headers.TryGetValue("X-Moda-Request", out var requestHeader))
             request.Headers.TryAddWithoutValidation("X-Moda-Request", requestHeader.ToArray());
+        foreach (var header in new[] { "X-Moda-Case-Reference", "X-Moda-Case-Reason" })
+            if (incoming.Headers.TryGetValue(header, out var value))
+                request.Headers.TryAddWithoutValidation(header, value.ToArray());
         RequestCorrelation.AddHeader(request, context);
         var clientAddress = IPAddress.TryParse(incoming.Headers["X-Forwarded-For"].ToString(), out var forwarded)
             ? forwarded : context.Connection.RemoteIpAddress;

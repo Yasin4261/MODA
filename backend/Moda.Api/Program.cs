@@ -6,6 +6,7 @@ using Npgsql;
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSingleton(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Store")!));
 builder.Services.AddSingleton<ICatalog, PostgresCatalog>();
+builder.Services.AddSingleton<ISellerCatalogRequests>(services => (PostgresCatalog)services.GetRequiredService<ICatalog>());
 builder.Services.AddSingleton<IAdminGrantAuthorization, ClaimsAdminGrantAuthorization>();
 builder.Services.AddHttpClient<IInventory, InventoryClient>(client =>
 {
@@ -25,6 +26,18 @@ builder.Services.AddHttpClient<CheckoutGateway>(client =>
     client.BaseAddress = new Uri(builder.Configuration["CheckoutUrl"]!);
     client.Timeout = TimeSpan.FromSeconds(10);
     client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["CheckoutKey"]);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient<FulfillmentGateway>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["FulfillmentUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["FulfillmentKey"]);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient<SettlementSimulationGateway>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["PaymentsUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(20);
+    client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["PaymentsKey"]);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
 builder.Services.AddTransient<IActiveSellerDirectory>(services => services.GetRequiredService<IdentityGateway>());
 builder.Services.AddAuthentication("Identity")
@@ -63,6 +76,7 @@ app.Use(async (context, next) =>
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapHealthChecks("/health");
+app.MapSellerCatalogRequestEndpoints();
 
 var identityRoutes = app.MapGroup("/api/v1");
 static Task RelayIdentity(HttpContext context, IdentityGateway identity) => identity.Relay(context);
@@ -84,11 +98,16 @@ identityRoutes.MapGet("/sellers/{slug}", RelayIdentity);
 identityRoutes.MapGet("/admin/seller-applications", RelayIdentity);
 identityRoutes.MapGet("/admin/seller-applications/{id:guid}", RelayIdentity);
 identityRoutes.MapGet("/admin/sellers/{id}", RelayIdentity);
+identityRoutes.MapGet("/admin/customers", RelayIdentity);
+identityRoutes.MapGet("/admin/customers/{id}", RelayIdentity);
+identityRoutes.MapPost("/admin/customers/{id}/status-transitions", RelayIdentity);
 identityRoutes.MapPost("/admin/seller-applications/{id}/decisions", RelayIdentity);
 identityRoutes.MapPost("/admin/sellers/{id}/suspension", RelayIdentity);
 identityRoutes.MapPost("/admin/sellers/{id}/reactivation", RelayIdentity);
 identityRoutes.MapGet("/admin/accounts/{id}/grants", RelayIdentity);
 identityRoutes.MapPut("/admin/accounts/{id}/grants", RelayIdentity);
+identityRoutes.MapPost("/admin/accounts/{id}/mfa-recovery", RelayIdentity);
+identityRoutes.MapPost("/admin/accounts/{id}/mfa-recovery/{requestId:guid}/complete", RelayIdentity);
 identityRoutes.MapGet("/admin/audit-events", RelayIdentity);
 
 var checkoutRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Customer"));
@@ -98,6 +117,51 @@ checkoutRoutes.MapMethods("/cart/items/{offerId:guid}", ["PUT", "DELETE"], Relay
 checkoutRoutes.MapPost("/checkout/quote", RelayCheckout);
 checkoutRoutes.MapPost("/orders", RelayCheckout);
 checkoutRoutes.MapGet("/orders/{id:guid}", RelayCheckout);
+checkoutRoutes.MapGet("/customer/addresses", RelayIdentity);
+checkoutRoutes.MapPost("/customer/addresses", RelayIdentity);
+checkoutRoutes.MapPut("/customer/addresses/{id:guid}", RelayIdentity);
+checkoutRoutes.MapDelete("/customer/addresses/{id:guid}", RelayIdentity);
+checkoutRoutes.MapPost("/orders/{id:guid}/payment-attempts", RelayCheckout);
+checkoutRoutes.MapPost("/orders/{id:guid}/payment-attempts/{attemptId:guid}/simulate", RelayCheckout);
+checkoutRoutes.MapPost("/orders/{id:guid}/payment-attempts/{attemptId:guid}/simulate-failure", RelayCheckout);
+
+var sellerOrderRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Seller"));
+sellerOrderRoutes.MapGet("/seller/orders", RelayCheckout);
+static Task RelayFulfillment(HttpContext context, FulfillmentGateway fulfillment) => fulfillment.Relay(context);
+sellerOrderRoutes.MapPost("/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments", RelayFulfillment);
+sellerOrderRoutes.MapGet("/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments", RelayFulfillment);
+sellerOrderRoutes.MapPost("/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments/{shipmentId:guid}/delivered", RelayFulfillment);
+
+var customerFulfillmentRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Customer"));
+customerFulfillmentRoutes.MapGet("/orders/{orderId:guid}/shipments", RelayFulfillment);
+customerFulfillmentRoutes.MapGet("/orders/{orderId:guid}/returns", RelayFulfillment);
+customerFulfillmentRoutes.MapPost("/orders/{orderId:guid}/returns", RelayFulfillment);
+
+var settlementRoutes = app.MapGroup("/api/v1/admin/settlement-simulation")
+    .RequireAuthorization(p => p.RequireRole("Admin"));
+settlementRoutes.MapPost("/runs", async (HttpContext context, ClaimsPrincipal user,
+    SettlementSimulationGateway gateway, IAdminGrantAuthorization authorization) =>
+{
+    if (!authorization.HasGlobal(user, "payments.settlements.simulate"))
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return;
+    }
+    await gateway.Relay(context, user, "internal/v1/admin/settlement-simulation/runs");
+});
+settlementRoutes.MapGet("/runs/{startDate}/{endDate}", async (string startDate, string endDate,
+    HttpContext context, ClaimsPrincipal user, SettlementSimulationGateway gateway,
+    IAdminGrantAuthorization authorization) =>
+{
+    if (!authorization.HasGlobal(user, "payments.settlements.simulate"))
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return;
+    }
+    var target = "internal/v1/admin/settlement-simulation/runs/" + Uri.EscapeDataString(startDate) + "/" +
+        Uri.EscapeDataString(endDate);
+    await gateway.Relay(context, user, target);
+});
 app.MapPost("/internal/v1/catalog/variants", CheckoutCatalog.ReadVariants);
 
 app.MapPost("/api/v1/admin/products", async (PublishProduct input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>

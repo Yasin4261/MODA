@@ -54,6 +54,22 @@ app.MapGet("/internal/v1/reservations/by-order/{orderId:guid}", async (Guid orde
     var reservation = await reservations.GetByOrder(orderId);
     return reservation is null ? Results.NotFound(new { code = "reservation_not_found", orderId }) : Results.Ok(reservation);
 });
+app.MapPost("/internal/v1/reservations/by-order/{orderId:guid}/consume", async (Guid orderId, ConsumeReservationCommand input, IReservations reservations) =>
+{
+    try
+    {
+        var result = await reservations.Consume(orderId, input);
+        return result.Status == "consumed" ? Results.Ok(result) : Results.Conflict(result);
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { code = "invalid_reservation_consumption", detail = exception.Message });
+    }
+    catch (PostgresException exception) when (exception.SqlState == "23505")
+    {
+        return Results.Conflict(new { code = "payment_event_already_used", orderId });
+    }
+});
 app.MapPost("/offers", async (CreateOffer input, IOffers offers) =>
 {
     if (input.Terms is not { PriceMinor: > 0, Stock: >= 0 }) return Results.BadRequest();
