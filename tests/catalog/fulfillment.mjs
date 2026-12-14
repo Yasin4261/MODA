@@ -358,13 +358,55 @@ async function createShipmentInSellerUi(page, card, orderId, sellerOrder, line, 
   await form.getByLabel('Carrier').fill(carrier)
   await form.getByLabel('Tracking number').fill(trackingNumber)
   await form.locator(`input[name="qty-${line.orderItemId}"]`).fill(String(quantity))
+  const shipmentPath = `/api/v1/seller/orders/${orderId}/${sellerOrder.sellerOrderId}/shipments`
+  const isShipmentRequest = request =>
+    new URL(request.url()).pathname === shipmentPath && request.method() === 'POST'
+  let shipmentRequestObserved = false
+  let shipmentResponseStatus = null
+  let shipmentRequestFailure = null
+  const onShipmentRequest = request => {
+    if (isShipmentRequest(request)) shipmentRequestObserved = true
+  }
+  const onShipmentResponse = response => {
+    if (new URL(response.url()).pathname === shipmentPath && response.request().method() === 'POST')
+      shipmentResponseStatus = response.status()
+  }
+  const onShipmentRequestFailed = request => {
+    if (isShipmentRequest(request)) shipmentRequestFailure = request.failure()?.errorText ?? 'unknown'
+  }
+  page.on('request', onShipmentRequest)
+  page.on('response', onShipmentResponse)
+  page.on('requestfailed', onShipmentRequestFailed)
   const responsePromise = page.waitForResponse(response =>
-    new URL(response.url()).pathname === `/api/v1/seller/orders/${orderId}/${sellerOrder.sellerOrderId}/shipments` &&
-    response.request().method() === 'POST', { timeout: 15000 })
-  checkpoint(`${sellerOrder.sellerName}: submit tracking form`)
-  await form.getByRole('button', { name: 'Save tracking', exact: true }).click({ noWaitAfter: true, timeout: 15000 })
-  checkpoint(`${sellerOrder.sellerName}: tracking submit dispatched; wait for response`)
-  const response = await responsePromise
+    new URL(response.url()).pathname === shipmentPath &&
+    response.request().method() === 'POST', { timeout: 15000 }).then(
+      response => ({ kind: 'response', response }),
+      error => ({ kind: 'wait-error', error }),
+    )
+  let responseTimeout
+  const responseTimeoutPromise = new Promise(resolve => {
+    responseTimeout = setTimeout(() => resolve({ kind: 'timeout' }), 15000)
+  })
+  let response
+  try {
+    checkpoint(`${sellerOrder.sellerName}: submit tracking form`)
+    await form.getByRole('button', { name: 'Save tracking', exact: true }).click({ noWaitAfter: true, timeout: 15000 })
+    checkpoint(`${sellerOrder.sellerName}: tracking submit dispatched; wait for response`)
+    const result = await Promise.race([responsePromise, responseTimeoutPromise])
+    if (result.kind !== 'response') {
+      const waitError = result.kind === 'wait-error' ? ` waitError=${result.error.message}` : ''
+      throw new Error(`Seller shipment response did not arrive; method=POST route=seller-order-shipments ` +
+        `requestObserved=${shipmentRequestObserved} responseStatus=${shipmentResponseStatus ?? 'none'} ` +
+        `requestFailure=${shipmentRequestFailure ?? 'none'}${waitError}`)
+    }
+    response = result.response
+  } finally {
+    clearTimeout(responseTimeout)
+    page.off('request', onShipmentRequest)
+    page.off('response', onShipmentResponse)
+    page.off('requestfailed', onShipmentRequestFailed)
+  }
+  checkpoint(`${sellerOrder.sellerName}: tracking API response received`)
   assert.equal(response.status(), 200, `${sellerOrder.sellerName} submits tracking through its order form`)
   const correlationId = response.headers()['x-correlation-id']
   assert.match(correlationId || '', /^[0-9a-f]{32}$/,
