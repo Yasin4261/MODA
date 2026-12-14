@@ -115,7 +115,7 @@ services:
     volumes:
       - checkout-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "checkout", "-d", "checkout"]
+      test: ["CMD-SHELL", "psql -U checkout -d checkout -c 'SELECT 1' >/dev/null"]
       interval: 3s
       timeout: 3s
       retries: 15
@@ -145,7 +145,7 @@ services:
     volumes:
       - fulfillment-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "fulfillment", "-d", "fulfillment"]
+      test: ["CMD-SHELL", "psql -U fulfillment -d fulfillment -c 'SELECT 1' >/dev/null"]
       interval: 3s
       timeout: 3s
       retries: 15
@@ -178,7 +178,7 @@ services:
     volumes:
       - payments-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "payments", "-d", "payments"]
+      test: ["CMD-SHELL", "psql -U payments -d payments -c 'SELECT 1' >/dev/null"]
       interval: 3s
       timeout: 3s
       retries: 15
@@ -234,7 +234,7 @@ services:
     volumes:
       - identity-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "identity", "-d", "identity"]
+      test: ["CMD-SHELL", "psql -U identity -d identity -c 'SELECT 1' >/dev/null"]
       interval: 3s
       timeout: 3s
       retries: 15
@@ -261,7 +261,7 @@ services:
     volumes:
       - inventory-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "inventory", "-d", "inventory"]
+      test: ["CMD-SHELL", "psql -U inventory -d inventory -c 'SELECT 1' >/dev/null"]
       interval: 3s
       timeout: 3s
       retries: 15
@@ -275,7 +275,7 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "moda", "-d", "moda"]
+      test: ["CMD-SHELL", "psql -U moda -d moda -c 'SELECT 1' >/dev/null"]
       interval: 5s
       timeout: 3s
       retries: 10
