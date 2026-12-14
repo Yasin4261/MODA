@@ -96,10 +96,7 @@ public sealed class AdminPaymentExceptionsApplication(PaymentExceptionStore stor
             throw new PaymentsFailure(400, "invalid_payment_exception_audit", "The payment exception access audit context is invalid.");
     }
 
-    public static bool ValidCaseReference(string? value) =>
-        value is { Length: >= 3 and <= 64 } && IsAsciiAlphaNumeric(value[0]) && IsAsciiAlphaNumeric(value[^1]) &&
-        value.All(character => IsAsciiAlphaNumeric(character) || character is '-' or '_' or '.') &&
-        !ContainsPaymentNumberLikeSequence(value);
+    public static bool ValidCaseReference(string? value) => AdminCaseReferenceRules.IsValid(value);
 
     public static bool ValidReasonCode(string? value, string outcome) => outcome == "succeeded"
         ? value == LateCaptureReview
@@ -108,28 +105,6 @@ public sealed class AdminPaymentExceptionsApplication(PaymentExceptionStore stor
     public static bool ValidDeniedReasonCode(string? value) => value is
         InvalidCaseContext or InvalidReasonCode or InvalidPagination or MissingRequestMarker or DeniedRoleOrGrant;
 
-    private static bool IsAsciiAlphaNumeric(char value) =>
-        value is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9';
-
-    private static bool ContainsPaymentNumberLikeSequence(string value)
-    {
-        var sequenceDigits = 0;
-        for (var index = 0; index < value.Length; index++)
-        {
-            var character = value[index];
-            if (character is >= '0' and <= '9')
-            {
-                if (++sequenceDigits >= 12) return true;
-                continue;
-            }
-            if ((character is '-' or '_' or '.') && index > 0 && index + 1 < value.Length &&
-                IsAsciiDigit(value[index - 1]) && IsAsciiDigit(value[index + 1])) continue;
-            sequenceDigits = 0;
-        }
-        return false;
-    }
-
-    private static bool IsAsciiDigit(char value) => value is >= '0' and <= '9';
 }
 
 public sealed class PaymentExceptionStore(NpgsqlDataSource database)

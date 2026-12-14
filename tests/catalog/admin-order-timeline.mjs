@@ -375,6 +375,21 @@ try {
   const invalidCase = await admin.get(route, { headers: { ...marker, 'X-Moda-Reason-Code': reasonCode } })
   assert.equal(invalidCase.status(), 400)
   await assertAudit(invalidCase.headers()['x-correlation-id'], adminSession.id, 'admin', 'denied', 'invalid_case_context')
+  const paymentNumberLikeCase = 'ORDER.4111.1111.1111.1111'
+  const invalidPaymentCase = await admin.get(route, { headers: {
+    ...marker, 'X-Moda-Case-Reference': paymentNumberLikeCase, 'X-Moda-Reason-Code': reasonCode,
+  } })
+  assert.equal(invalidPaymentCase.status(), 400,
+    'order timeline rejects payment-number-like case references before reading service data')
+  await assertAudit(invalidPaymentCase.headers()['x-correlation-id'], adminSession.id, 'admin', 'denied',
+    'invalid_case_context')
+  const invalidPaymentCaseAudits = await Promise.all([
+    readAudits(checkoutDb, 'checkout_admin_order_timeline_audit_events', invalidPaymentCase.headers()['x-correlation-id']),
+    readAudits(paymentsDb, 'payments_admin_order_timeline_audit_events', invalidPaymentCase.headers()['x-correlation-id']),
+    readAudits(fulfillmentDb, 'fulfillment_admin_order_timeline_audit_events', invalidPaymentCase.headers()['x-correlation-id']),
+  ])
+  assert.equal(JSON.stringify(invalidPaymentCaseAudits).includes('4111'), false,
+    'order timeline denials persist only the safe missing-case marker')
   const invalidReason = await admin.get(route, { headers: { ...marker, 'X-Moda-Case-Reference': caseReference,
     'X-Moda-Reason-Code': 'buyer@example.test card 4111-1111-1111-1111' } })
   assert.equal(invalidReason.status(), 400, 'caller-provided reason text is rejected')
@@ -604,6 +619,11 @@ try {
     await ui.keyboard.press('Tab')
     assert.equal(await ui.evaluate(() => document.activeElement?.tagName), 'BUTTON',
       'keyboard tab order reaches the timeline submit button')
+
+    await caseInput.fill('ORDER.4111.1111.1111.1111')
+    assert.equal(await caseInput.evaluate(input => input.validity.valid), false,
+      'the order timeline form blocks payment-number-like case references')
+    await caseInput.fill(caseReference)
 
     const emptyId = randomUUID()
     let releaseEmptyTimeline

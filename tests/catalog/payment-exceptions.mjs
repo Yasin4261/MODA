@@ -121,9 +121,12 @@ async function readAuditCount(correlationId) {
 
 async function verifyLegacyAuditMigration() {
   const schema = `payment_exception_migration_${randomUUID().replaceAll('-', '')}`
-  const migration = await readFile(new URL('./007_payment_exception_reason_codes.sql', import.meta.url), 'utf8')
-  const caseReferenceSafetyMigration = await readFile(
-    new URL('./008_payment_exception_case_reference_safety.sql', import.meta.url), 'utf8')
+  const migrations = await Promise.all([
+    readFile(new URL('./007_payment_exception_reason_codes.sql', import.meta.url), 'utf8'),
+    readFile(new URL('./008_admin_order_timeline.sql', import.meta.url), 'utf8'),
+    readFile(new URL('./009_admin_audit_search.sql', import.meta.url), 'utf8'),
+    readFile(new URL('./010_payment_case_reference_safety.sql', import.meta.url), 'utf8'),
+  ])
   await paymentsDb.query('BEGIN')
   try {
     await paymentsDb.query(`CREATE SCHEMA ${schema}`)
@@ -133,30 +136,108 @@ async function verifyLegacyAuditMigration() {
       reason varchar(400) NOT NULL,
       outcome varchar(16) NOT NULL
     )`)
+    await paymentsDb.query(`CREATE TABLE settlement_simulation_audit_events (
+      id uuid PRIMARY KEY, actor_id varchar(450) NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+    )`)
     const legacyReference = 'ORDER-4111111111111111'
     const legacyReason = 'customer@example.com card 4111-1111-1111-1111'
     await paymentsDb.query(
       'INSERT INTO payment_admin_audit_events (case_reference,reason,outcome) VALUES ($1,$2,$3)',
       [legacyReference, legacyReason, 'denied'])
-    await paymentsDb.query(migration)
-    await paymentsDb.query(caseReferenceSafetyMigration)
+    await paymentsDb.query(migrations[0])
+    await paymentsDb.query(migrations[1])
+    await paymentsDb.query(migrations[2])
+
+    // These rows simulate opaque-format but unsafe references written by the
+    // old application after migration 007 and before the privacy fix deploys.
+    await paymentsDb.query(`INSERT INTO payment_admin_audit_events (case_reference,reason_code,outcome)
+      VALUES ('CASE-4111-1111-1111-1111','late_capture_review','succeeded')`)
+    await paymentsDb.query(`INSERT INTO payments_admin_order_timeline_audit_events
+      (id,actor_id,actor_type,permission,action,target_type,target_order_id,scope_type,scope_id,
+       case_reference,reason_code,outcome,correlation_id,result_count)
+      VALUES (gen_random_uuid(),'synthetic-admin','admin','orders.timeline.read','order-timeline-read',
+        'order',gen_random_uuid(),'global','*','ORDER_4111_1111_1111_1111',
+        'synthetic_order_timeline_review','succeeded','timeline-migration-fixture',1)`)
+    await paymentsDb.query(`INSERT INTO payments_admin_audit_search_events
+      (id,actor_id,actor_type,permission,action,target_type,scope_type,scope_id,case_reference,
+       reason_code,outcome,correlation_id,filter_hash,result_count,page_size)
+      VALUES (gen_random_uuid(),'synthetic-admin','admin','payments.audit.read','audit-search',
+        'audit-search','global','*','AUDIT.4111.1111.1111.1111','invalid_case_context',
+        'denied','search-migration-fixture',repeat('a',64),0,0)`)
+
+    await paymentsDb.query(migrations[3])
     const migrated = await paymentsDb.query(`
       SELECT case_reference,reason_code,to_jsonb(payment_admin_audit_events)::text AS serialized
       FROM payment_admin_audit_events
     `)
-    assert.equal(migrated.rowCount, 1)
-    assert.equal(migrated.rows[0].case_reference, 'legacy-case',
-      'migration 007 removes even valid-looking legacy case references')
-    assert.equal(migrated.rows[0].reason_code, 'invalid_reason_code',
+    assert.equal(migrated.rowCount, 2)
+    const migratedLegacy = migrated.rows.find(row => row.reason_code === 'invalid_reason_code')
+    const migratedPost007 = migrated.rows.find(row => row.reason_code === 'late_capture_review')
+    assert.equal(migratedLegacy?.case_reference, 'legacy-case',
+      'migration 007 removes legacy free-text case references')
+    assert.equal(migratedLegacy?.reason_code, 'invalid_reason_code',
       'legacy free-text reasons are replaced by a server-selected code')
-    assert.ok(!migrated.rows[0].serialized.includes('customer@example.com'))
-    assert.ok(!migrated.rows[0].serialized.includes('4111-1111-1111-1111'))
-    assert.ok(!migrated.rows[0].serialized.includes('ORDER-4111111111111111'))
-    await assert.rejects(() => paymentsDb.query(`
-      INSERT INTO payment_admin_audit_events (case_reference,reason_code,outcome)
-      VALUES ('ORDER-4111-1111-1111-1111','late_capture_review','succeeded')
-    `), error => error.code === '23514',
-    'the upgraded Payments schema rejects case references with card-like numeric runs')
+    assert.equal(migratedPost007?.case_reference, 'legacy-case',
+      'migration 010 scrubs payment references written after migration 007')
+    const paymentRows = JSON.stringify(migrated.rows)
+    assert.ok(!paymentRows.includes('customer@example.com'))
+    assert.ok(!paymentRows.includes('4111-1111-1111-1111'))
+    assert.ok(!paymentRows.includes('ORDER-4111111111111111'))
+
+    for (const [table, expectedReason] of [
+      ['payments_admin_order_timeline_audit_events', 'synthetic_order_timeline_review'],
+      ['payments_admin_audit_search_events', 'invalid_case_context'],
+    ]) {
+      const migratedAudit = await paymentsDb.query(
+        `SELECT case_reference,reason_code FROM ${table}`)
+      assert.equal(migratedAudit.rowCount, 1)
+      assert.equal(migratedAudit.rows[0].case_reference, 'legacy-case',
+        `migration 010 scrubs prior ${table} records before adding its constraint`)
+      assert.equal(migratedAudit.rows[0].reason_code, expectedReason)
+    }
+
+    for (const [index, reference] of [
+      'ORDER-4111-1111-1111-1111', 'ORDER_4111_1111_1111_1111', 'ORDER.4111.1111.1111.1111',
+    ].entries()) {
+      const savepoint = `unsafe_case_reference_${index}`
+      await paymentsDb.query(`SAVEPOINT ${savepoint}`)
+      try {
+        await assert.rejects(() => paymentsDb.query(`
+          INSERT INTO payment_admin_audit_events (case_reference,reason_code,outcome)
+          VALUES ($1,'late_capture_review','succeeded')
+        `, [reference]), error => error.code === '23514',
+        'the upgraded Payments schema rejects separated payment-number-like sequences')
+      } finally {
+        await paymentsDb.query(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+        await paymentsDb.query(`RELEASE SAVEPOINT ${savepoint}`)
+      }
+    }
+    for (const [savepoint, sql, message] of [
+      ['unsafe_timeline', `
+        INSERT INTO payments_admin_order_timeline_audit_events
+          (id,actor_id,actor_type,permission,action,target_type,target_order_id,scope_type,scope_id,
+           case_reference,reason_code,outcome,correlation_id,result_count)
+        VALUES (gen_random_uuid(),'synthetic-admin','admin','orders.timeline.read','order-timeline-read',
+          'order',gen_random_uuid(),'global','*','ORDER-4111-1111-1111-1111',
+          'synthetic_order_timeline_review','succeeded','unsafe-timeline-fixture',1)`,
+      'timeline audit rows reject payment-number-like references'],
+      ['unsafe_search', `
+        INSERT INTO payments_admin_audit_search_events
+          (id,actor_id,actor_type,permission,action,target_type,scope_type,scope_id,case_reference,
+           reason_code,outcome,correlation_id,filter_hash,result_count,page_size)
+        VALUES (gen_random_uuid(),'synthetic-admin','admin','payments.audit.read','audit-search',
+          'audit-search','global','*','AUDIT_4111_1111_1111_1111','invalid_case_context',
+          'denied','unsafe-search-fixture',repeat('a',64),0,0)`,
+      'audit-search rows reject payment-number-like references'],
+    ]) {
+      await paymentsDb.query(`SAVEPOINT ${savepoint}`)
+      try {
+        await assert.rejects(() => paymentsDb.query(sql), error => error.code === '23514', message)
+      } finally {
+        await paymentsDb.query(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+        await paymentsDb.query(`RELEASE SAVEPOINT ${savepoint}`)
+      }
+    }
   } finally {
     await paymentsDb.query('ROLLBACK')
   }
@@ -186,7 +267,18 @@ try {
   assert.match(caseConstraint?.definition || '', /A-Za-z0-9/,
     'migration 007 installs the opaque ASCII case reference constraint')
   assert.match(noLongDigitsConstraint?.definition || '', /\[0-9\].*11/,
-    'migration 008 prevents card-like digit sequences in new audit rows')
+    'migration 010 prevents card-like digit sequences in new payment exception audit rows')
+  for (const [table, name] of [
+    ['payments_admin_order_timeline_audit_events', 'payments_admin_order_timeline_audit_events_case_reference_no_payment_number_check'],
+    ['payments_admin_audit_search_events', 'payments_admin_audit_search_events_case_reference_no_payment_number_check'],
+  ]) {
+    const result = await paymentsDb.query(`
+      SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint
+      WHERE conrelid=$1::regclass AND conname=$2
+    `, [table, name])
+    assert.match(result.rows[0]?.definition || '', /\[0-9\].*11/,
+      `migration 010 prevents payment-number-like references in ${table}`)
+  }
   assert.match(reasonConstraint?.definition || '', /late_capture_review/,
     'migration 007 installs the reason/outcome allowlist')
   await signInApi(admin, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local', headers)
@@ -407,17 +499,22 @@ try {
   assert.equal(overflowLimitAudit.outcome, 'denied')
   assert.equal(overflowLimitAudit.reason_code, 'invalid_pagination')
 
-  const cardLikeCase = 'ORDER-4111-1111-1111-1111'
-  const rejectedCardLikeCase = await admin.get(route, { headers: {
-    ...headers, 'X-Moda-Case-Reference': cardLikeCase, 'X-Moda-Reason-Code': reasonCode,
-  } })
-  assert.equal(rejectedCardLikeCase.status(), 400,
-    'the API rejects a case reference containing a formatted payment-data-like number')
-  const rejectedCardLikeCaseAudit = await readAudit(rejectedCardLikeCase.headers()['x-correlation-id'])
-  assert.equal(rejectedCardLikeCaseAudit.case_reference, 'missing-case')
-  assert.equal(rejectedCardLikeCaseAudit.reason_code, 'invalid_case_context')
-  assert.ok(!JSON.stringify(rejectedCardLikeCaseAudit).includes('4111-1111-1111-1111'),
-    'a rejected card-like case reference is not persisted in the audit')
+  for (const [separator, cardLikeCase] of [
+    ['hyphen', 'ORDER-4111-1111-1111-1111'],
+    ['underscore', 'ORDER_4111_1111_1111_1111'],
+    ['period', 'ORDER.4111.1111.1111.1111'],
+  ]) {
+    const rejectedCardLikeCase = await admin.get(route, { headers: {
+      ...headers, 'X-Moda-Case-Reference': cardLikeCase, 'X-Moda-Reason-Code': reasonCode,
+    } })
+    assert.equal(rejectedCardLikeCase.status(), 400,
+      `the API rejects payment-data-like digits separated with ${separator}s`)
+    const rejectedCardLikeCaseAudit = await readAudit(rejectedCardLikeCase.headers()['x-correlation-id'])
+    assert.equal(rejectedCardLikeCaseAudit.case_reference, 'missing-case')
+    assert.equal(rejectedCardLikeCaseAudit.reason_code, 'invalid_case_context')
+    assert.ok(!JSON.stringify(rejectedCardLikeCaseAudit).includes('4111'),
+      'a rejected card-like case reference is not persisted in the audit')
+  }
 
   const page = await browser.newPage({ baseURL, viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true })
   try {

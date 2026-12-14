@@ -9,10 +9,7 @@ sealed class PaymentExceptionsGateway(HttpClient client)
     public const string MissingRequestMarker = "missing_request_marker";
     public const string DeniedRoleOrGrant = "denied_role_or_grant";
 
-    public static bool IsValidCaseReference(string? value) =>
-        value is { Length: >= 3 and <= 64 } && IsAsciiAlphaNumeric(value[0]) && IsAsciiAlphaNumeric(value[^1]) &&
-        value.All(character => IsAsciiAlphaNumeric(character) || character is '-' or '_' or '.') &&
-        !ContainsPaymentNumberLikeSequence(value);
+    public static bool IsValidCaseReference(string? value) => AdminCaseReferenceRules.IsValid(value);
 
     public static bool IsSuccessfulReasonCode(string? value) => value == LateCaptureReview;
 
@@ -82,28 +79,5 @@ sealed class PaymentExceptionsGateway(HttpClient client)
         request.Headers.TryAddWithoutValidation("X-Moda-Admin-Capability", Capability);
         RequestCorrelation.AddHeader(request, context);
     }
-
-    private static bool IsAsciiAlphaNumeric(char value) =>
-        value is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9';
-
-    private static bool ContainsPaymentNumberLikeSequence(string value)
-    {
-        var sequenceDigits = 0;
-        for (var index = 0; index < value.Length; index++)
-        {
-            var character = value[index];
-            if (character is >= '0' and <= '9')
-            {
-                if (++sequenceDigits >= 12) return true;
-                continue;
-            }
-            if ((character is '-' or '_' or '.') && index > 0 && index + 1 < value.Length &&
-                IsAsciiDigit(value[index - 1]) && IsAsciiDigit(value[index + 1])) continue;
-            sequenceDigits = 0;
-        }
-        return false;
-    }
-
-    private static bool IsAsciiDigit(char value) => value is >= '0' and <= '9';
 
 }

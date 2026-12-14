@@ -26,7 +26,7 @@ type ReturnRequestPage = {
   limit: number
 }
 
-const caseReferencePattern = '[A-Za-z0-9][A-Za-z0-9._-]{1,62}[A-Za-z0-9]'
+const caseReferencePattern = '(?!.*[0-9](?:[._\\-]?[0-9]){11})[A-Za-z0-9][A-Za-z0-9._\\-]{1,62}[A-Za-z0-9]'
 
 function formatDate(value: string, language: 'tr' | 'en') {
   const date = new Date(value)
@@ -131,7 +131,7 @@ export function AdminReturnsQueue({ language = 'tr' }: { language?: 'tr' | 'en' 
           disabled={busy}
           onChange={event => { setCaseReference(event.target.value); clearResults() }}
         />
-        <small id="admin-return-case-note">{t('Use an opaque case reference; do not include customer or payment data.')}</small>
+        <small id="admin-return-case-note">{t('Use an opaque case reference; do not include customer or payment data. Sequences of 12 or more digits are rejected, even with separators.')}</small>
       </label>
       <label htmlFor="admin-return-reason-code">{t('Review reason code')}
         <select id="admin-return-reason-code" value="synthetic_return_review" disabled>

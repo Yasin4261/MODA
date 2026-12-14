@@ -324,11 +324,7 @@ public sealed class AdminAuditSearchApplication(NpgsqlDataSource database, strin
         value.Length <= max && !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl);
     private static bool ValidActor(string? value) => value is { Length: > 0 and <= 450 } && !value.Any(char.IsControl);
     private static bool ValidCorrelation(string? value) => value is { Length: > 0 and <= 128 } && !value.Any(char.IsControl);
-    private static bool ValidCase(string? value) => value is { Length: >= 3 and <= 64 } &&
-        IsAsciiAlphaNumeric(value[0]) && IsAsciiAlphaNumeric(value[^1]) &&
-        value.All(ch => IsAsciiAlphaNumeric(ch) || ch is '-' or '_' or '.');
-    private static bool IsAsciiAlphaNumeric(char value) =>
-        value is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9';
+    private static bool ValidCase(string? value) => AdminCaseReferenceRules.IsValid(value);
     private static bool TryUtc(string? value, out DateTimeOffset parsed) =>
         DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out parsed);

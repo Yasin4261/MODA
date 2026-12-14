@@ -774,7 +774,11 @@ try {
     }
     await operatorPage.route(queueRoutePattern, emptyQueueRoute)
     try {
-      await operatorWorkspace.getByLabel('Support case reference').fill(caseReference)
+      const caseReferenceInput = operatorWorkspace.getByLabel('Support case reference')
+      await caseReferenceInput.fill('ORDER.4111.1111.1111.1111')
+      assert.equal(await caseReferenceInput.evaluate(input => input.validity.valid), false,
+        'the Admin return queue form blocks payment-number-like case references')
+      await caseReferenceInput.fill(caseReference)
       const emptyResponsePromise = operatorPage.waitForResponse(response =>
         new URL(response.url()).pathname === '/api/v1/admin/return-requests' && response.request().method() === 'GET')
       await operatorWorkspace.getByRole('button', { name: 'Load return requests', exact: true }).click()
