@@ -400,7 +400,7 @@ try {
 
   const supportTarget = await playwrightRequest.newContext({ baseURL })
   auxiliaryContexts.push(supportTarget)
-  await signInApi(supportTarget, sellerEmail, password)
+  await signInApi(supportTarget, sellerEmail, password, {}, replacementSecret)
   const supportTargetSession = await (await supportTarget.get('/api/v1/auth/session')).json()
   assert.equal(supportTargetSession.role, 'Seller')
   const recoveryTargetUserId = supportTargetSession.subjectId

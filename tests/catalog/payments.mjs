@@ -267,6 +267,48 @@ try {
   assert.ok([401, 403].includes(unauthorizedCapture.status()), 'the simulator cannot be invoked without the owning customer session')
   await anonymous.close()
 
+  const admin = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
+  try {
+    await signInPage(admin, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local')
+    const suspension = await admin.request.post('/api/v1/admin/sellers/kiyi/suspension', {
+      headers, data: { reason: 'Pause a boutique during the synthetic checkout test' },
+    })
+    assert.equal(suspension.status(), 204, 'the fixture boutique can be suspended during a held order')
+
+    const blockedAttemptResponse = await customer.request.post(`/api/v1/orders/${order.orderId}/payment-attempts`, {
+      headers: { ...headers, 'Idempotency-Key': retryKey },
+    })
+    assert.equal(blockedAttemptResponse.status(), 409)
+    assert.equal((await blockedAttemptResponse.json()).code, 'seller_unavailable',
+      'a suspended boutique cannot start or replay a payment attempt')
+
+    const blockedCapture = await customer.request.post(
+      `/api/v1/orders/${order.orderId}/payment-attempts/${attempt.attemptId}/simulate`, { headers })
+    assert.equal(blockedCapture.status(), 409)
+    assert.equal((await blockedCapture.json()).code, 'seller_unavailable',
+      'the simulator cannot capture an order after one boutique is suspended')
+    assert.equal((await waitForOrder(customer, order.orderId, ['awaiting_payment'])).status, 'awaiting_payment')
+    const heldInventory = await readInventory([deniz.id, kiyi.id])
+    for (const before of startingInventory) {
+      const current = heldInventory.find(item => item.id === before.id)
+      assert.equal(current.onHand, before.onHand, 'a suspended-seller order does not consume stock')
+    }
+
+    const suspendedAttempt = await fetch(`http://payments:8080/internal/v1/attempts/${attempt.attemptId}`, {
+      headers: { 'X-Service-Key': paymentsKey },
+    })
+    assert.equal(suspendedAttempt.status, 200)
+    assert.equal((await suspendedAttempt.json()).status, 'pending',
+      'the simulator does not record a capture while the boutique is suspended')
+
+    const reactivation = await admin.request.post('/api/v1/admin/sellers/kiyi/reactivation', {
+      headers, data: { reason: 'Resume the synthetic checkout fixture' },
+    })
+    assert.equal(reactivation.status(), 204)
+  } finally {
+    await admin.close()
+  }
+
   const simulateResponse = await customer.request.post(
     `/api/v1/orders/${order.orderId}/payment-attempts/${attempt.attemptId}/simulate`, { headers })
   assert.equal(simulateResponse.status(), 200)

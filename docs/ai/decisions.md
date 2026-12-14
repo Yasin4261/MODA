@@ -47,6 +47,14 @@ The marketplace owner confirmed a **0% MODA platform commission for the first 12
 | Returns and refunds | Customer submits a return or withdrawal notice through MODA; the boutique records receipt and condition; an authorized Support/Operations role handles the case and any provider action. | Operations, Finance, Support and legal counsel | Workflow agreed for planning. Define partial-line transitions, legal deadlines, return shipping, evidence, disputes and refund capability. Do not make seller approval a gate for a statutory right. |
 | Reconciliation | Reconcile provider events and seller allocations at least weekly; make callbacks signed, deduplicated, and idempotent. | Finance and Engineering | Open. Confirm the provider's event guarantees, settlement reports, mismatch owner, and recovery procedure. |
 
+### Payment exception and migration gates
+
+The local simulator records a late capture after a failed attempt as `reconciliation_required` and blocks further attempts for that order. It deliberately does not mark the order paid or consume stock. There is no in-product refund or reconciliation resolution yet; keep live provider callbacks and live charging disabled until an authorized, audited recovery and reversal workflow is approved under #18.
+
+Checkout rechecks boutique status before creating an attempt and before confirming its capture. A suspension after an order is already confirmed still needs an Operations policy for delivery, reassignment, and any provider action; the system does not automate those decisions.
+
+Migration `003_customer_scoped_payment_idempotency.sql` checks for existing duplicate `(customer_id, idempotency_key)` pairs before creating its unique index. If it finds any, startup fails with a count and hint rather than deleting or rewriting payment history. Review the affected attempts and provider events, resolve each key collision explicitly, then retry the migration.
+
 ### Provider comparison to request
 
 This is a public-feature comparison, not a negotiated quote. The provider pages reviewed on 14 December 2026 do not establish MODA's eligibility, contractual fees, actual settlement time, merchant-of-record, or service-level commitments. No quote request has been sent.

@@ -180,6 +180,8 @@ public sealed class CheckoutApplication(
             order.ReservationExpiresAt <= DateTimeOffset.UtcNow)
             throw new CheckoutFailure(409, "order_not_payable", "The order is no longer awaiting payment.");
 
+        await EnsureOrderSellersActiveAsync(order, cancellationToken);
+
         var reservation = await inventory.GetReservationByOrderAsync(orderId, cancellationToken);
         if (reservation is null || reservation.Status != "active" || reservation.ExpiresAt <= DateTimeOffset.UtcNow)
             throw new CheckoutFailure(409, "reservation_not_active", "The order no longer has an active stock reservation.");
@@ -209,6 +211,7 @@ public sealed class CheckoutApplication(
             throw new CheckoutFailure(404, "order_not_found", "The order was not found.");
         if (order.Status != "awaiting_payment")
             throw new CheckoutFailure(409, "order_not_payable", "The order is no longer awaiting payment.");
+        await EnsureOrderSellersActiveAsync(order, cancellationToken);
         return await payments.SimulateCaptureAsync(orderId, attemptId, cancellationToken);
     }
 
@@ -243,6 +246,8 @@ public sealed class CheckoutApplication(
         if (order.Status != "awaiting_payment" || order.ReservationExpiresAt is null ||
             order.ReservationExpiresAt <= DateTimeOffset.UtcNow)
             throw new CheckoutFailure(409, "order_not_payable", "The order reservation has expired or is no longer payable.");
+
+        await EnsureOrderSellersActiveAsync(order, cancellationToken);
 
         var reservation = await inventory.ConsumeAsync(orderId, new ConsumeReservationCommand(command.EventId), cancellationToken);
         if (reservation.Status != "consumed" || reservation.Code is not null)
@@ -304,6 +309,16 @@ public sealed class CheckoutApplication(
             return new ResolvedCartLine(line, offer, variant,
                 offer is not null && activeSellerIds.Contains(offer.SellerId));
         }).ToArray();
+    }
+
+    private async Task EnsureOrderSellersActiveAsync(OrderView order, CancellationToken cancellationToken)
+    {
+        var sellerIds = order.SellerOrders.Select(sellerOrder => sellerOrder.SellerId)
+            .Distinct(StringComparer.Ordinal).ToArray();
+        var activeSellerIds = await sellers.GetActiveSellersAsync(sellerIds, cancellationToken);
+        if (sellerIds.Any(sellerId => !activeSellerIds.Contains(sellerId)))
+            throw new CheckoutFailure(409, "seller_unavailable",
+                "One or more boutiques can no longer accept payment for this order.");
     }
 
     private static CartView ToCartView(CartSnapshot cart, IReadOnlyList<ResolvedCartLine> resolved) =>
