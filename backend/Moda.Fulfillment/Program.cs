@@ -63,10 +63,20 @@ app.Use(async (context, next) =>
     catch (Exception exception) when (exception is HttpRequestException or TimeoutException ||
         exception is TaskCanceledException && !context.RequestAborted.IsCancellationRequested)
     {
-        app.Logger.LogWarning("Fulfillment dependency request failed ({ExceptionType}).", exception.GetType().Name);
+        int? upstreamStatusCode = exception is HttpRequestException { StatusCode: { } statusCode }
+            ? (int)statusCode
+            : null;
+        app.Logger.LogWarning(
+            "Fulfillment dependency request failed ({ExceptionType}, upstream HTTP status {UpstreamStatusCode}).",
+            exception.GetType().Name, upstreamStatusCode);
         context.Response.Clear();
         await FulfillmentProblem.From(new FulfillmentFailure(503, "dependency_unavailable",
-            "Fulfillment is temporarily unavailable. Please retry the same request.")).ExecuteAsync(context);
+            "Fulfillment is temporarily unavailable. Please retry the same request.",
+            app.Environment.IsDevelopment()
+                ? upstreamStatusCode is { } status
+                    ? $"Checkout returned HTTP {status}."
+                    : "Checkout did not return an HTTP response."
+                : null)).ExecuteAsync(context);
     }
     catch (PostgresException exception)
     {
