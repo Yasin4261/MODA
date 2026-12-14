@@ -15,9 +15,14 @@ public sealed record CampaignValidationResponse(Guid? CampaignId);
 public sealed record CampaignConversionQuery(Guid[] CampaignIds);
 public sealed record CampaignPurchasedBoutiqueCount(string SellerId, string SellerName, long ConfirmedOrders);
 public sealed record CampaignConversionCount(Guid CampaignId, long ConfirmedOrders,
-    IReadOnlyList<CampaignPurchasedBoutiqueCount> PurchasedBoutiques);
+    long SuccessfulCartAdds, long QuotesCreated, long PaymentAttemptsStarted, long PaymentAttemptsFailed,
+    long PaymentAttemptsCaptured,
+    IReadOnlyList<CampaignPurchasedBoutiqueCount> PurchasedBoutiques,
+    int PurchasedBoutiquesOmitted = 0, bool PurchasedBoutiquesHasMore = false);
 public sealed record CampaignConversionResponse(IReadOnlyList<CampaignConversionCount> Items);
 public sealed record QuoteRequest(long CartVersion, Guid AddressId);
+public sealed record CampaignInteractionMetrics(long SuccessfulCartAdds, long QuotesCreated,
+    long PaymentAttemptsStarted, long PaymentAttemptsFailed, long PaymentAttemptsCaptured);
 
 public sealed record VariantText(Guid VariantId, string ProductName, string VariantLabel);
 public sealed record CatalogVariantResponse(VariantText[] Items);
@@ -85,7 +90,7 @@ public sealed record OrderAccepted(OrderView Order, bool Replayed);
 public sealed record QuoteToCreate(Guid Id, string CustomerId, Guid CartId, long CartVersion,
     long MerchandiseSubtotalMinor, long DeliverySubtotalMinor, long PayableTotalMinor,
     DeliveryAddressSnapshot DeliveryAddress, long TestDeliveryFeeMinor, bool SyntheticPricing, int TtlSeconds,
-    IReadOnlyList<QuoteLine> Lines);
+    IReadOnlyList<QuoteLine> Lines, string IdempotencyKey, string RequestFingerprint);
 public sealed record QuoteCreated(Guid Id, long CartVersion, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt,
     long MerchandiseSubtotalMinor, long DeliverySubtotalMinor, long PayableTotalMinor,
     DeliveryAddressSnapshot DeliveryAddress, long TestDeliveryFeeMinor, bool SyntheticPricing,

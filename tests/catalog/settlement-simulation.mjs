@@ -120,7 +120,10 @@ try {
   const added = await customer.put('/api/v1/cart/items/' + offer.id, { headers, data: { quantity: 1 } })
   assert.equal(added.status(), 200)
   const cart = await (await customer.get('/api/v1/cart?lang=en', { headers })).json()
-  const quoteResponse = await customer.post('/api/v1/checkout/quote', { headers, data: { cartVersion: cart.version, addressId: deliveryAddress.id } })
+  const quoteResponse = await customer.post('/api/v1/checkout/quote', {
+    headers: { ...headers, 'Idempotency-Key': randomUUID() },
+    data: { cartVersion: cart.version, addressId: deliveryAddress.id },
+  })
   assert.equal(quoteResponse.status(), 200)
   const quote = await quoteResponse.json()
   const placed = await customer.post('/api/v1/orders', {

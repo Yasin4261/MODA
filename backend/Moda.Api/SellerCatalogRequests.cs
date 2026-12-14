@@ -352,13 +352,15 @@ sealed partial class PostgresCatalog : ISellerCatalogRequests
                 var content = NormalizeDraft(draft with { Reason = reason }, [], []);
                 if (content is null) return SellerCatalogRequestDecisionResult.Conflict;
                 var turkish = content.Translations["tr"];
+                var categoryId = await CatalogCategories.GetOrCreateIdAsync(connection, transaction, turkish.Category);
                 using (var product = new NpgsqlCommand("""
-                    INSERT INTO products(slug,name,category,status) VALUES($1,$2,$3,'draft') RETURNING id
+                    INSERT INTO products(slug,name,category,status,category_id) VALUES($1,$2,$3,'draft',$4) RETURNING id
                     """, connection, transaction))
                 {
                     product.Parameters.AddWithValue(content.Slug);
                     product.Parameters.AddWithValue(turkish.Name);
                     product.Parameters.AddWithValue(turkish.Category);
+                    product.Parameters.AddWithValue(categoryId);
                     targetProductId = (Guid)(await product.ExecuteScalarAsync(cancellationToken))!;
                 }
                 await StoreDraft(connection, transaction, targetProductId.Value, content);

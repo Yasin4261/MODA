@@ -149,6 +149,33 @@ async function createInternalAttempt(orderId, customerId, idempotencyKey, seller
   return { response, body: await response.json() }
 }
 
+async function createAttemptBeforeCheckout(order, customerId, idempotencyKey) {
+  const response = await fetch('http://payments:8080/internal/v1/attempts', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'X-Service-Key': paymentsKey,
+      'X-Moda-Request': '1',
+      'Idempotency-Key': idempotencyKey,
+    },
+    body: JSON.stringify({
+      orderId: order.orderId,
+      customerId,
+      idempotencyKey,
+      amountMinor: order.payableTotalMinor,
+      currency: order.currency,
+      expiresAt: order.reservationExpiresAt,
+      sellerSplits: order.sellerOrders.map(seller => ({
+        sellerOrderId: seller.sellerOrderId,
+        sellerId: seller.sellerId,
+        amountMinor: seller.merchandiseSubtotalMinor,
+      })),
+      nonSellerAmountMinor: order.deliverySubtotalMinor,
+    }),
+  })
+  return { response, body: await response.json() }
+}
+
 async function waitForOrder(page, orderId, statuses) {
   const deadline = Date.now() + 15000
   let order
@@ -205,12 +232,20 @@ try {
   const cartAttribution = await checkoutDb.query('SELECT campaign_id,campaign_capture_closed FROM carts WHERE id=$1', [cart.id])
   assert.equal(cartAttribution.rows[0]?.campaign_id, firstCampaign.id, 'the first valid code wins even when a later seller offer carries another code')
   assert.equal(cartAttribution.rows[0]?.campaign_capture_closed, true)
-  const quoteResponse = await customer.request.post('/api/v1/checkout/quote', {
-    headers,
-    data: { cartVersion: cart.version, addressId: deliveryAddress.id },
+  const quoteKey = `payment-quote-${runId}`
+  const createQuote = (cartVersion = cart.version) => customer.request.post('/api/v1/checkout/quote', {
+    headers: { ...headers, 'Idempotency-Key': quoteKey },
+    data: { cartVersion, addressId: deliveryAddress.id },
   })
+  const quoteResponse = await createQuote()
   assert.equal(quoteResponse.status(), 200)
   const quote = await quoteResponse.json()
+  const quoteReplay = await createQuote()
+  assert.equal(quoteReplay.status(), 200)
+  assert.equal((await quoteReplay.json()).quoteId, quote.quoteId, 'same-key quote replay returns the same immutable quote')
+  const changedQuoteReplay = await createQuote(cart.version + 1)
+  assert.equal(changedQuoteReplay.status(), 409, 'a quote idempotency key cannot replay a changed cart version')
+  assert.equal((await changedQuoteReplay.json()).code, 'idempotency_key_reused')
   assert.equal(Object.hasOwn(quote, 'campaignId'), false, 'quote responses do not expose internal campaign IDs')
   const quoteAttribution = await checkoutDb.query('SELECT campaign_id FROM checkout_quotes WHERE id=$1', [quote.quoteId])
   assert.equal(quoteAttribution.rows[0]?.campaign_id, firstCampaign.id, 'the immutable quote retains the first campaign')
@@ -233,8 +268,12 @@ try {
   assert.deepEqual(order.sellerOrders.map(seller => seller.sellerId).sort(), ['deniz', 'kiyi'])
 
   const preCaptureReport = await readCampaignReport(seller)
-  assert.equal(preCaptureReport.items.find(item => item.id === firstCampaign.id)?.confirmedOrders, 0,
+  const preCaptureCampaign = preCaptureReport.items.find(item => item.id === firstCampaign.id)
+  assert.equal(preCaptureCampaign?.confirmedOrders, 0,
     'a quoted or awaiting-payment order is not yet a conversion')
+  assert.equal(preCaptureCampaign?.successfulCartAdds, 1, 'the first valid campaign basket add is counted once')
+  assert.equal(preCaptureCampaign?.quotesCreated, 1, 'quote replay does not inflate campaign quote counts')
+  assert.equal(preCaptureCampaign?.paymentAttemptsStarted, 0)
   assert.equal(preCaptureReport.items.find(item => item.id === laterCampaign.id)?.confirmedOrders, 0)
 
   const orderLines = order.sellerOrders.flatMap(seller => seller.lines)
@@ -289,6 +328,10 @@ try {
   const attempt = await retryResponse.json()
   assert.notEqual(attempt.attemptId, firstAttempt.attemptId, 'a failed attempt can be retried with a new idempotency key while stock is held')
   assert.equal(attempt.status, 'pending')
+  const failedCampaign = (await readCampaignReport(seller)).items.find(item => item.id === firstCampaign.id)
+  assert.equal(failedCampaign?.paymentAttemptsStarted, 2, 'a replayed attempt does not inflate starts; a new attempt is counted')
+  assert.equal(failedCampaign?.paymentAttemptsFailed, 1, 'a replayed failure outcome is counted once')
+  assert.equal(failedCampaign?.paymentAttemptsCaptured, 0, 'a pending payment attempt is not counted as captured')
 
   const badEvent = {
     eventId: `wrong-amount-${randomUUID()}`,
@@ -416,17 +459,24 @@ try {
   const paidCounts = (await internalReport.json()).items
   assert.equal(paidCounts.find(item => item.campaignId === firstCampaign.id)?.confirmedOrders, 1,
     'campaign conversion becomes visible only after capture and confirmed paid state')
-  assert.equal(paidCounts.find(item => item.campaignId === laterCampaign.id), undefined,
-    'the later touch does not receive a conversion')
+  assert.equal(paidCounts.find(item => item.campaignId === laterCampaign.id)?.confirmedOrders, 0,
+    'the later touch receives a zero conversion aggregate')
   const finalCampaignReport = await readCampaignReport(seller)
   const convertedCampaign = finalCampaignReport.items.find(item => item.id === firstCampaign.id)
   assert.equal(convertedCampaign.confirmedOrders, 1, 'seller report counts one captured and confirmed order')
+  assert.equal(convertedCampaign.successfulCartAdds, 1)
+  assert.equal(convertedCampaign.quotesCreated, 1)
+  assert.equal(convertedCampaign.paymentAttemptsStarted, 2)
+  assert.equal(convertedCampaign.paymentAttemptsFailed, 1)
+  assert.equal(convertedCampaign.paymentAttemptsCaptured, 1, 'capture and callback replay produce one captured attempt count')
   assert.equal(convertedCampaign.productPageLoads, 1)
   assert.equal(convertedCampaign.purchasedBoutiques.find(item => item.sellerId === 'deniz')?.confirmedOrders, 1,
     'the campaign report identifies the source boutique separately from purchased-boutique seller-order counts')
   assert.equal(convertedCampaign.purchasedBoutiques.find(item => item.sellerId === 'kiyi')?.confirmedOrders, 1,
     'purchased boutiques appear only as aggregate seller-order counts')
   assert.equal(JSON.stringify(finalCampaignReport).includes(order.orderId), false, 'seller reports never reveal customer order identifiers')
+  assert.equal(/customerId|orderId|@example\.test/i.test(JSON.stringify(finalCampaignReport)), false,
+    'Checkout funnel reports do not include customer or order identity fields')
   assert.equal(finalCampaignReport.items.find(item => item.id === laterCampaign.id)?.confirmedOrders, 0)
 
   const capturedInventory = await readInventory([deniz.id, kiyi.id])
@@ -436,6 +486,88 @@ try {
     assert.equal(after.onHand, before.onHand - quantity, 'successful simulator capture consumes each reserved line once')
     assert.equal(after.reserved, before.reserved, 'capture releases the reservation counter as stock is consumed')
   }
+
+  const raceCampaign = await createCampaign(seller, deniz.id, 'instagram')
+  const raceAdd = await customer.request.put('/api/v1/cart/items/' + deniz.id, {
+    headers, data: { quantity: 1, campaignCode: raceCampaign.code },
+  })
+  assert.equal(raceAdd.status(), 200)
+  const raceCart = await (await customer.request.get('/api/v1/cart?lang=en', { headers })).json()
+  const raceQuoteKey = `receipt-race-quote-${runId}`
+  const raceQuoteResponse = await customer.request.post('/api/v1/checkout/quote', {
+    headers: { ...headers, 'Idempotency-Key': raceQuoteKey },
+    data: { cartVersion: raceCart.version, addressId: deliveryAddress.id },
+  })
+  assert.equal(raceQuoteResponse.status(), 200)
+  const raceQuote = await raceQuoteResponse.json()
+  const raceOrderResponse = await customer.request.post('/api/v1/orders', {
+    headers: { ...headers, 'Idempotency-Key': `receipt-race-order-${runId}` },
+    data: { quoteId: raceQuote.quoteId },
+  })
+  assert.equal(raceOrderResponse.status(), 202)
+  const raceAccepted = await raceOrderResponse.json()
+  const raceOrder = await waitForOrder(customer, raceAccepted.orderId, ['awaiting_payment', 'expired'])
+  assert.equal(raceOrder.status, 'awaiting_payment')
+  const raceOrderStored = await checkoutDb.query(
+    'SELECT customer_id,campaign_id FROM checkout_orders WHERE id=$1', [raceOrder.orderId])
+  assert.equal(raceOrderStored.rows[0]?.campaign_id, raceCampaign.id,
+    'the callback-race order carries its campaign attribution')
+  const raceAttemptKey = `receipt-race-attempt-${runId}`
+  const raceAttemptBeforeCheckout = await createAttemptBeforeCheckout(
+    raceOrder, raceOrderStored.rows[0].customer_id, raceAttemptKey)
+  assert.equal(raceAttemptBeforeCheckout.response.status, 201,
+    'Payments can persist an attempt before Checkout records its aggregate start receipt')
+  const raceAttempt = raceAttemptBeforeCheckout.body
+  const beforeRaceOutcome = (await readCampaignReport(seller)).items.find(item => item.id === raceCampaign.id)
+  assert.equal(beforeRaceOutcome?.paymentAttemptsStarted, 0)
+  assert.equal(beforeRaceOutcome?.paymentAttemptsFailed, 0)
+
+  const failureBeforeStartReceipt = await customer.request.post(
+    `/api/v1/orders/${raceOrder.orderId}/payment-attempts/${raceAttempt.attemptId}/simulate-failure`, { headers })
+  assert.equal(failureBeforeStartReceipt.status(), 200,
+    'a terminal failed outcome can arrive before the attempt-start receipt is written')
+  const afterRaceOutcome = (await readCampaignReport(seller)).items.find(item => item.id === raceCampaign.id)
+  assert.equal(afterRaceOutcome?.paymentAttemptsStarted, 1,
+    'an outcome-first receipt also counts exactly one started attempt')
+  assert.equal(afterRaceOutcome?.paymentAttemptsFailed, 1,
+    'the outcome-first failure increments its terminal aggregate once')
+
+  const checkoutStartReplay = await customer.request.post(
+    `/api/v1/orders/${raceOrder.orderId}/payment-attempts`, {
+      headers: { ...headers, 'Idempotency-Key': raceAttemptKey },
+    })
+  assert.equal(checkoutStartReplay.status(), 200)
+  const replayedRaceAttempt = await checkoutStartReplay.json()
+  assert.equal(replayedRaceAttempt.attemptId, raceAttempt.attemptId)
+  assert.equal(replayedRaceAttempt.status, 'failed', 'Checkout can replay the already failed payment attempt')
+  const duplicateCheckoutStartReplay = await customer.request.post(
+    `/api/v1/orders/${raceOrder.orderId}/payment-attempts`, {
+      headers: { ...headers, 'Idempotency-Key': raceAttemptKey },
+    })
+  assert.equal(duplicateCheckoutStartReplay.status(), 200)
+  assert.equal((await duplicateCheckoutStartReplay.json()).attemptId, raceAttempt.attemptId)
+  const afterRaceStartReplay = (await readCampaignReport(seller)).items.find(item => item.id === raceCampaign.id)
+  assert.equal(afterRaceStartReplay?.paymentAttemptsStarted, 1,
+    'later Checkout start and idempotent replays do not recount the outcome-first attempt')
+  assert.equal(afterRaceStartReplay?.paymentAttemptsFailed, 1)
+
+  const raceRetry = await customer.request.post(`/api/v1/orders/${raceOrder.orderId}/payment-attempts`, {
+    headers: { ...headers, 'Idempotency-Key': `receipt-race-retry-${runId}` },
+  })
+  assert.equal(raceRetry.status(), 200)
+  const raceRetryAttempt = await raceRetry.json()
+  assert.equal(raceRetryAttempt.status, 'pending')
+  const raceCapture = await customer.request.post(
+    `/api/v1/orders/${raceOrder.orderId}/payment-attempts/${raceRetryAttempt.attemptId}/simulate`, { headers })
+  assert.equal(raceCapture.status(), 200)
+  assert.equal((await waitForOrder(customer, raceOrder.orderId, ['confirmed'])).status, 'confirmed')
+  const finalRaceMetrics = (await readCampaignReport(seller)).items.find(item => item.id === raceCampaign.id)
+  assert.equal(finalRaceMetrics?.paymentAttemptsStarted, 2,
+    'a separate retry counts once after the outcome-first attempt')
+  assert.equal(finalRaceMetrics?.paymentAttemptsFailed, 1)
+  assert.equal(finalRaceMetrics?.paymentAttemptsCaptured, 1)
+  assert.equal(finalRaceMetrics?.confirmedOrders, 1,
+    'the retried callback confirms one campaign order after the failed attempt')
 
   const idempotencyCustomer = `idempotency-${runId}`
   const idempotencyKey = `same-customer-key-${runId}`

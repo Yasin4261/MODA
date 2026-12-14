@@ -546,7 +546,7 @@ try {
   }
   const cart = await (await customer.request.get('/api/v1/cart', { headers })).json()
   const quoteResponse = await customer.request.post('/api/v1/checkout/quote', {
-    headers,
+    headers: { ...headers, 'Idempotency-Key': randomUUID() },
     data: { cartVersion: cart.version, addressId: deliveryAddress.id },
   })
   assert.equal(quoteResponse.status(), 200)

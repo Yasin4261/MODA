@@ -269,7 +269,7 @@ try {
   assert.equal((await otherAddresses.json()).items.some(address => address.id === deliveryAddressId), false,
     'customer address reads are owner-scoped')
   const otherAddressQuote = await otherCustomer.request.post('/api/v1/checkout/quote', {
-    headers, data: { cartVersion: 0, addressId: deliveryAddressId },
+    headers: { ...headers, 'Idempotency-Key': randomUUID() }, data: { cartVersion: 0, addressId: deliveryAddressId },
   })
   assert.ok([404, 409].includes(otherAddressQuote.status()), 'checkout rejects an address owned by another customer')
   const otherAddressResponse = await otherCustomer.request.post('/api/v1/customer/addresses', { headers, data: {

@@ -95,18 +95,30 @@
 .link-state--revoked { background: #eeeae5; color: #665c50; }
 .social-link-card h4 { margin: 0; font-size: 1rem; font-weight: 550; overflow-wrap: anywhere; }
 .social-link-slug { color: #69645c; font-size: .82rem; overflow-wrap: anywhere; }
-.social-link-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .55rem; }
+.social-link-category { color: #5e5a53; font-size: .8rem; overflow-wrap: anywhere; }
+.social-link-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .55rem; }
 .social-link-metrics > div { display: grid; align-content: start; gap: .25rem; min-width: 0; padding: .65rem .55rem; border-radius: .65rem; background: #f7f6f3; }
 .social-link-metrics span { color: #5d5952; font-size: .72rem; line-height: 1.35; overflow-wrap: anywhere; }
 .social-link-metrics strong { font-size: clamp(.95rem, 2.8vw, 1.15rem); font-weight: 600; overflow-wrap: anywhere; }
 .social-link-metrics strong small { color: #5d5952; font-size: .72rem; font-weight: 500; }
 .social-link-metrics small { color: #777169; font-size: .68rem; line-height: 1.35; overflow-wrap: anywhere; }
+.social-fit-report { display: grid; gap: .5rem; min-width: 0; padding-top: .75rem; border-top: 1px solid #e2dfd9; }
+.social-fit-report h5 { margin: 0; color: #393631; font-size: .8rem; }
+.social-fit-report ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .5rem; margin: 0; padding: 0; list-style: none; }
+.social-fit-report li { display: grid; gap: .25rem; min-width: 0; padding: .65rem; border-radius: .65rem; background: #f7f6f3; color: #5d5952; font-size: .75rem; overflow-wrap: anywhere; }
+.social-fit-report li strong { color: #26231f; font-size: .9rem; }
+.social-fit-report > small { color: #777169; font-size: .7rem; line-height: 1.4; }
 .social-link-card .revoke-link { justify-self: start; min-height: 40px; color: #6c3434; border-color: #d6c5c1; background: #fffafa; }
 .social-link-card .revoke-link:hover:not(:disabled) { border-color: #8b4a44; background: #f8ecea; }
 
 @media (max-width: 700px) {
   .social-link-create { grid-template-columns: minmax(0, 1fr) !important; }
   .social-link-create button { width: 100%; }
+  .social-link-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 900px) and (min-width: 701px) {
+  .social-link-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 480px) {

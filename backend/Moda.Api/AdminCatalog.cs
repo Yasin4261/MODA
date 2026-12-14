@@ -13,12 +13,14 @@ sealed partial class PostgresCatalog
         var turkish = content.Translations["tr"];
         await using var connection = await db.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
+        var categoryId = await CatalogCategories.GetOrCreateIdAsync(connection, transaction, turkish.Category);
         using var product = new NpgsqlCommand("""
-            INSERT INTO products(slug,name,category,status) VALUES($1,$2,$3,'draft') RETURNING id
+            INSERT INTO products(slug,name,category,status,category_id) VALUES($1,$2,$3,'draft',$4) RETURNING id
             """, connection, transaction);
         product.Parameters.AddWithValue(content.Slug);
         product.Parameters.AddWithValue(turkish.Name);
         product.Parameters.AddWithValue(turkish.Category);
+        product.Parameters.AddWithValue(categoryId);
         var id = (Guid)(await product.ExecuteScalarAsync())!;
         await StoreDraft(connection, transaction, id, content);
         await AppendAdminAudit(connection, transaction, audit with { TargetType = "product", TargetId = id.ToString("D") });
@@ -127,15 +129,17 @@ sealed partial class PostgresCatalog
         }
         var content = await ReadDraftContent(connection, transaction, id, forUpdate: true);
         if (content is null) return ProductDraftPublishResult.DraftMissing;
+        var turkish = content.Translations["tr"];
+        var categoryId = await CatalogCategories.GetOrCreateIdAsync(connection, transaction, turkish.Category);
 
         using (var update = new NpgsqlCommand("""
-            UPDATE products SET slug=$1,name=$2,category=$3,status='published',updated_at=now() WHERE id=$4
+            UPDATE products SET slug=$1,name=$2,category=$3,category_id=$4,status='published',updated_at=now() WHERE id=$5
             """, connection, transaction))
         {
-            var turkish = content.Translations["tr"];
             update.Parameters.AddWithValue(content.Slug);
             update.Parameters.AddWithValue(turkish.Name);
             update.Parameters.AddWithValue(turkish.Category);
+            update.Parameters.AddWithValue(categoryId);
             update.Parameters.AddWithValue(id);
             await update.ExecuteNonQueryAsync();
         }

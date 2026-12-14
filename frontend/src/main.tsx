@@ -66,6 +66,9 @@ function Storefront({ language, select }: { language: Language; select: (value: 
   const canBrowse = !admin && !signIn && !accountPath && !cart && !orderId && (!seller || session.role === 'Seller')
   const [query, setQuery] = useState('')
   const [size, setSize] = useState(() => new URLSearchParams(window.location.search).get('variant') ?? '')
+  const campaignLinkVariantId = useRef(new URLSearchParams(window.location.search).get('campaignVariant') ??
+    new URLSearchParams(window.location.search).get('variant') ?? '')
+  const [measurementGuideOpen, setMeasurementGuideOpen] = useState(false)
   const [catalogFilters, setCatalogFilters] = useState<CatalogFilterState>(() => readCatalogFilters(window.location.search))
   const [mine, setMine] = useState(true)
   const [requestProductsView, setRequestProductsView] = useState(false)
@@ -133,22 +136,40 @@ function Storefront({ language, select }: { language: Language; select: (value: 
 
   const product = productSlug ? products[0] : undefined
   const selectedProductVariant = product?.variants.find(variant => variant.id === size) ?? product?.variants[0]
+
+  function recordCampaignInteraction(kind: 'size-selection' | 'measurement-guide-open', selectedVariantId: string) {
+    if (!productSlug || !campaignCode || !campaignLinkVariantId.current) return
+    void fetch('/api/v1/share-links/interactions/' + kind, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Moda-Request': '1' },
+      body: JSON.stringify({ code: campaignCode, slug: productSlug,
+        linkVariantId: campaignLinkVariantId.current, selectedVariantId }),
+    }).then(response => response.text()).catch(() => {})
+  }
+
   useEffect(() => {
-    if (!productSlug || status !== 'ready' || !selectedProductVariant || !campaignCode) return
+    if (!productSlug || status !== 'ready' || !campaignCode || !campaignLinkVariantId.current) return
     const viewKey = `${productSlug}:${campaignCode}`
     if (viewedCampaigns.current.has(viewKey)) return
     viewedCampaigns.current.add(viewKey)
     void fetch('/api/v1/share-links/views', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Moda-Request': '1' },
-      body: JSON.stringify({ code: campaignCode, slug: productSlug, variantId: selectedProductVariant.id }),
+      body: JSON.stringify({ code: campaignCode, slug: productSlug, variantId: campaignLinkVariantId.current }),
     }).then(response => response.json()).catch(() => {})
-  }, [productSlug, status, selectedProductVariant?.id, campaignCode])
+  }, [productSlug, status, campaignCode])
 
   function selectProductVariant(variantId: string) {
+    if (variantId !== selectedProductVariant?.id)
+      recordCampaignInteraction('size-selection', variantId)
     setSize(variantId)
+    setMeasurementGuideOpen(false)
     if (!productSlug) return
-    const safeCurrent = safeProductReturnPath(`/products/${productSlug}?variant=${variantId}${campaignCode ? `#campaign=${campaignCode}` : ''}`)
+    const linkedVariant = campaignLinkVariantId.current
+    const campaignTarget = campaignCode && linkedVariant && linkedVariant !== variantId
+      ? `&campaignVariant=${linkedVariant}`
+      : ''
+    const safeCurrent = safeProductReturnPath(`/products/${productSlug}?variant=${variantId}${campaignTarget}${campaignCode ? `#campaign=${campaignCode}` : ''}`)
     if (safeCurrent) window.history.replaceState({}, '', safeCurrent)
   }
 
@@ -277,12 +298,20 @@ function Storefront({ language, select }: { language: Language; select: (value: 
           </>}
           {product.variants.filter(v => productSlug ? v.id === selectedVariant?.id : !mine || v.offers.some(o => o.sellerId === session.id)).map(variant => <section key={variant.id} aria-label={variant.label}>
             <h3>{variant.label}</h3>
-            {productSlug && variant.measurements?.length ? <section className="variant-measurements-display" aria-label={t('Size measurements')}>
-              <h4>{t('Size measurements')}</h4>
-              <dl>{variant.measurements.map(measurement => <div key={measurement.key}>
-                <dt>{language === 'tr' ? measurement.labelTr : measurement.labelEn}</dt>
-                <dd>{new Intl.NumberFormat(language === 'tr' ? 'tr-TR' : 'en-US', { maximumFractionDigits: 2 }).format(measurement.value)} {measurement.unit}</dd>
-              </div>)}</dl>
+            {productSlug && variant.measurements?.length ? <section className="variant-measurement-guide">
+              <button type="button" aria-expanded={measurementGuideOpen} aria-controls={'size-guide-' + product.id}
+                onClick={() => {
+                  const opening = !measurementGuideOpen
+                  setMeasurementGuideOpen(opening)
+                  if (opening) recordCampaignInteraction('measurement-guide-open', variant.id)
+                }}>{t(measurementGuideOpen ? 'Hide size guide' : 'Show size guide')}</button>
+              <div id={'size-guide-' + product.id} className="variant-measurements-display" aria-label={t('Size measurements')} hidden={!measurementGuideOpen}>
+                <h4>{t('Size measurements')}</h4>
+                <dl>{variant.measurements.map(measurement => <div key={measurement.key}>
+                  <dt>{language === 'tr' ? measurement.labelTr : measurement.labelEn}</dt>
+                  <dd>{new Intl.NumberFormat(language === 'tr' ? 'tr-TR' : 'en-US', { maximumFractionDigits: 2 }).format(measurement.value)} {measurement.unit}</dd>
+                </div>)}</dl>
+              </div>
             </section> : null}
             {variant.offers.length === 0 && <p>{t('No offers yet.')}</p>}
             {productSlug && selectedVariant?.id === variant.id && orderedOffers.length > 0 && variant.offers.every(offer => offer.stock === 0) &&
