@@ -123,7 +123,7 @@ async function verifyLegacyAuditMigration() {
   const schema = `payment_exception_migration_${randomUUID().replaceAll('-', '')}`
   const migration = await readFile(new URL('./007_payment_exception_reason_codes.sql', import.meta.url), 'utf8')
   const caseReferenceSafetyMigration = await readFile(
-    new URL('../../backend/Moda.Payments/Migrations/008_payment_exception_case_reference_safety.sql', import.meta.url), 'utf8')
+    new URL('./008_payment_exception_case_reference_safety.sql', import.meta.url), 'utf8')
   await paymentsDb.query('BEGIN')
   try {
     await paymentsDb.query(`CREATE SCHEMA ${schema}`)
