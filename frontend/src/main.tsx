@@ -33,7 +33,8 @@ function OfferSummary({ product }: { product: Product }) {
   const available = offers.filter(offer => offer.stock > 0)
   if (!available.length) return <p className="summary">{t(offers.length ? 'Out of stock' : 'No offers yet')}</p>
   const boutiques = new Set(available.map(offer => offer.sellerId)).size
-  return <p className="summary"><strong>{t('From')} {money.format(Math.min(...available.map(o => o.priceMinor)) / 100)}</strong> · {boutiques} {t(boutiques === 1 ? 'boutique' : 'boutiques')}</p>
+  return <p className="summary"><strong>{t('From')} {money.format(Math.min(...available.map(o => o.priceMinor)) / 100)}</strong>
+    <span className="summary-boutiques">{boutiques} {t(boutiques === 1 ? 'boutique' : 'boutiques')}</span></p>
 }
 
 function Storefront({ language, select }: { language: Language; select: (value: Language) => void }) {
