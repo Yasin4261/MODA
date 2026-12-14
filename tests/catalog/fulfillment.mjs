@@ -5,15 +5,37 @@ import { chromium } from 'playwright'
 import pg from 'pg'
 import { signInPage } from './mfa.mjs'
 
+function checkpoint(phase) {
+  console.log(`[fulfillment] ${phase}`)
+}
+
+async function withTimeout(promise, timeoutMs, description) {
+  let timeout
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(`${description} exceeded ${timeoutMs}ms`)), timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+checkpoint('module loaded; read journey configuration')
 const baseURL = 'http://storefront'
 const slug = process.env.MODA_TEST_SLUG
 assert.ok(slug && /^[a-z0-9-]+$/.test(slug), 'Set MODA_TEST_SLUG to the product and two-offer fixture from journey.mjs')
 const runId = slug + '-fulfillment-' + Date.now().toString(36) + '-' + randomUUID().slice(0, 8)
 const headers = { 'X-Moda-Request': '1' }
 const customerPassword = 'Local-fulfillment-customer-1!'
+checkpoint('test configuration loaded; launching browser')
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
+checkpoint('browser launched; initializing database clients')
 let fulfillmentDbConnected = false
 let checkoutDbConnected = false
+let paymentsDbConnected = false
 let returnQueueGrantGranted = false
 let returnQueueOperatorId = null
 const fulfillmentDb = new pg.Client({
@@ -32,6 +54,15 @@ const checkoutDb = new pg.Client({
   password: process.env.CHECKOUT_TEST_DB_PASSWORD || 'checkout-local',
   connectionTimeoutMillis: 5000,
 })
+const paymentsDb = new pg.Client({
+  host: process.env.PAYMENTS_TEST_DB_HOST || 'payments-db',
+  port: Number(process.env.PAYMENTS_TEST_DB_PORT || 5432),
+  database: process.env.PAYMENTS_TEST_DB_NAME || 'payments',
+  user: process.env.PAYMENTS_TEST_DB_USER || 'payments',
+  password: process.env.PAYMENTS_TEST_DB_PASSWORD || 'payments-local',
+  connectionTimeoutMillis: 5000,
+})
+checkpoint('database clients configured; journey helpers initialized')
 
 async function assertPersistedAuditEvent({ correlationId, action, actorType, actorId,
   orderId, sellerOrderId = null, resourceId }) {
@@ -93,6 +124,29 @@ async function readReturnSnapshot(orderId) {
     SELECT count(*)::int AS count FROM return_request_items WHERE order_id=$1
   `, [orderId])
   return { requests: requests.rows, itemCount: itemCount.rows[0].count }
+}
+
+async function readPaymentState(orderId, attemptId) {
+  const checkout = await checkoutDb.query(
+    'SELECT status,paid_at FROM checkout_orders WHERE id=$1', [orderId])
+  const attempt = await paymentsDb.query(
+    'SELECT status,captured_at FROM payment_attempts WHERE id=$1 AND order_id=$2', [attemptId, orderId])
+  const events = await paymentsDb.query(`
+    SELECT outcome,status FROM payment_events WHERE attempt_id=$1 ORDER BY received_at,event_id
+  `, [attemptId])
+  assert.equal(checkout.rowCount, 1, 'Checkout retains the synthetic order payment snapshot')
+  assert.equal(attempt.rowCount, 1, 'Payments retains the captured attempt for this order')
+  return {
+    order: { status: checkout.rows[0].status, paidAt: checkout.rows[0].paid_at?.toISOString() ?? null },
+    attempt: { status: attempt.rows[0].status, capturedAt: attempt.rows[0].captured_at?.toISOString() ?? null },
+    events: events.rows,
+  }
+}
+
+async function formatMoney(page, amountMinor) {
+  return page.evaluate(value => new Intl.NumberFormat('tr-TR', {
+    style: 'currency', currency: 'TRY',
+  }).format(value / 100), amountMinor)
 }
 
 async function verifyCheckoutProvenanceMigration() {
@@ -184,6 +238,7 @@ async function followMailpitLink(page, email, path) {
 async function createCustomer(label) {
   const page = await newPage()
   const email = `fulfillment-${label}-${runId}@example.test`
+  checkpoint(`${label}: open customer sign-up`)
   await page.goto('/sign-in')
   await page.getByRole('button', { name: 'English', exact: true }).click()
   await page.getByRole('link', { name: 'Create a customer account', exact: true }).click()
@@ -192,10 +247,13 @@ async function createCustomer(label) {
   await page.getByLabel('New password').fill(customerPassword)
   await page.getByRole('button', { name: 'Create account', exact: true }).click()
   await page.getByText('Check your email to verify your account.').waitFor()
+  checkpoint(`${label}: account created; open verification link`)
   await followMailpitLink(page, email, '/verify-email')
   await page.getByRole('button', { name: 'Verify email', exact: true }).click()
   await page.getByText('Email verified. You can now sign in.').waitFor()
+  checkpoint(`${label}: email verified; sign-in started`)
   await signInPage(page, email, customerPassword)
+  checkpoint(`${label}: sign-in complete`)
   const session = await (await page.request.get('/api/v1/auth/session', { headers })).json()
   assert.equal(session.role, 'Customer')
   return page
@@ -213,9 +271,11 @@ async function createDeliveryAddress(page, label) {
 
 async function signInSeller(account) {
   const page = await newPage()
+  checkpoint(`${account}: seller sign-in started`)
   await page.goto('/sign-in')
   await page.getByRole('button', { name: 'English', exact: true }).click()
   await signInPage(page, account, process.env[account === 'deniz' ? 'MODA_DENIZ_PASSWORD' : 'MODA_KIYI_PASSWORD'] || `${account}-local`)
+  checkpoint(`${account}: seller sign-in complete`)
   const session = await (await page.request.get('/api/v1/auth/session', { headers })).json()
   assert.equal(session.role, 'Seller')
   return page
@@ -271,7 +331,193 @@ async function readHorizontalOverflow(page) {
   })
 }
 
+async function findSellerOrderCard(page, orderId, sellerOrder) {
+  const orderPrefix = orderId.slice(0, 8)
+  const card = page.locator('.seller-order-card').filter({ hasText: `Order · ${orderPrefix}` })
+  try {
+    await card.first().waitFor({ state: 'visible', timeout: 15000 })
+  } catch (error) {
+    const visibleCards = await page.locator('.seller-order-card').allTextContents()
+    throw new Error(
+      `${sellerOrder.sellerName}'s order card ${orderPrefix} did not appear; visible cards: ${JSON.stringify(visibleCards)}. ${error.message}`)
+  }
+  assert.equal(await card.count(), 1,
+    `${sellerOrder.sellerName} has one visible card for the current synthetic order`)
+  assert.equal((await card.locator('header small').textContent()).trim(), `Order · ${orderPrefix}`,
+    `${sellerOrder.sellerName}'s card is the exact current order prefix`)
+  await card.getByRole('heading', { name: sellerOrder.sellerName, exact: true }).waitFor()
+  return card
+}
+
+async function assertSellerShipmentFormResponsive(page, card, sellerName) {
+  const form = card.locator('form.shipment-form')
+  assert.equal(await form.isVisible(), true, `${sellerName}'s tracking form is available before shipping`)
+  for (const width of [320, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    const overflow = await readHorizontalOverflow(page)
+    assert.equal(overflow.hasOverflow, false,
+      `${sellerName}'s order and tracking form fit at ${width}px; ${JSON.stringify(overflow)}`)
+    const controlsFit = await form.locator('input,button').evaluateAll(elements =>
+      elements.length >= 4 && elements.every(element => {
+        const rect = element.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0 && rect.left >= -1 && rect.right <= window.innerWidth + 1
+      }))
+    assert.equal(controlsFit, true, `${sellerName}'s tracking controls fit the ${width}px viewport`)
+  }
+}
+
+async function createShipmentInSellerUi(page, card, orderId, sellerOrder, line, carrier, trackingNumber, quantity) {
+  const form = card.locator('form.shipment-form')
+  checkpoint(`${sellerOrder.sellerName}: fill tracking form`)
+  await form.getByLabel('Carrier').fill(carrier)
+  await form.getByLabel('Tracking number').fill(trackingNumber)
+  await form.locator(`input[name="qty-${line.orderItemId}"]`).fill(String(quantity))
+  const shipmentPath = `/api/v1/seller/orders/${orderId}/${sellerOrder.sellerOrderId}/shipments`
+  const isShipmentRequest = request =>
+    new URL(request.url()).pathname === shipmentPath && request.method() === 'POST'
+  let shipmentRequestObserved = false
+  let shipmentResponseStatus = null
+  let shipmentRequestFailure = null
+  const onShipmentRequest = request => {
+    if (isShipmentRequest(request)) shipmentRequestObserved = true
+  }
+  const onShipmentResponse = response => {
+    if (new URL(response.url()).pathname === shipmentPath && response.request().method() === 'POST')
+      shipmentResponseStatus = response.status()
+  }
+  const onShipmentRequestFailed = request => {
+    if (isShipmentRequest(request)) shipmentRequestFailure = request.failure()?.errorText ?? 'unknown'
+  }
+  page.on('request', onShipmentRequest)
+  page.on('response', onShipmentResponse)
+  page.on('requestfailed', onShipmentRequestFailed)
+  const responsePromise = page.waitForResponse(response =>
+    new URL(response.url()).pathname === shipmentPath &&
+    response.request().method() === 'POST', { timeout: 15000 }).then(
+      response => ({ kind: 'response', response }),
+      error => ({ kind: 'wait-error', error }),
+    )
+  let responseTimeout
+  const responseTimeoutPromise = new Promise(resolve => {
+    responseTimeout = setTimeout(() => resolve({ kind: 'timeout' }), 15000)
+  })
+  let response
+  try {
+    checkpoint(`${sellerOrder.sellerName}: submit tracking form`)
+    await form.getByRole('button', { name: 'Save tracking', exact: true }).click({ noWaitAfter: true, timeout: 15000 })
+    checkpoint(`${sellerOrder.sellerName}: tracking submit dispatched; wait for response`)
+    const result = await Promise.race([responsePromise, responseTimeoutPromise])
+    if (result.kind !== 'response') {
+      const waitError = result.kind === 'wait-error' ? ` waitError=${result.error.message}` : ''
+      throw new Error(`Seller shipment response did not arrive; method=POST route=seller-order-shipments ` +
+        `requestObserved=${shipmentRequestObserved} responseStatus=${shipmentResponseStatus ?? 'none'} ` +
+        `requestFailure=${shipmentRequestFailure ?? 'none'}${waitError}`)
+    }
+    response = result.response
+  } finally {
+    clearTimeout(responseTimeout)
+    page.off('request', onShipmentRequest)
+    page.off('response', onShipmentResponse)
+    page.off('requestfailed', onShipmentRequestFailed)
+  }
+  checkpoint(`${sellerOrder.sellerName}: tracking API response received; status=${response.status()}`)
+  assert.equal(response.status(), 200, `${sellerOrder.sellerName} submits tracking through its order form`)
+  const correlationId = response.headers()['x-correlation-id']
+  assert.match(correlationId || '', /^[0-9a-f]{32}$/,
+    `${sellerOrder.sellerName}'s UI shipment returns its persisted correlation ID`)
+  const idempotencyKey = response.request().headers()['idempotency-key']
+  assert.ok(idempotencyKey, `${sellerOrder.sellerName}'s shipment form sends an idempotency key`)
+  checkpoint(`${sellerOrder.sellerName}: read persisted shipment history`)
+  const historyResponse = await withTimeout(
+    page.request.get(shipmentPath, { headers, timeout: 15000 }),
+    15000,
+    'Seller shipment history request',
+  )
+  assert.equal(historyResponse.status(), 200, `${sellerOrder.sellerName} can read its persisted shipment history`)
+  const history = await withTimeout(historyResponse.json(), 15000, 'Seller shipment history response body')
+  const shipment = history.shipments.find(item => item.trackingNumber === trackingNumber)
+  assert.ok(shipment, `${sellerOrder.sellerName}'s submitted shipment is persisted in its own history`)
+  checkpoint(`${sellerOrder.sellerName}: persisted shipment history decoded`)
+  assert.equal(shipment.status, 'in_transit')
+  assert.equal(shipment.items.length, 1)
+  assert.equal(shipment.items[0].orderItemId, line.orderItemId)
+  assert.equal(shipment.items[0].quantity, quantity)
+  checkpoint(`${sellerOrder.sellerName}: wait for rendered shipment card`)
+  await card.locator('.shipment-card').filter({ hasText: trackingNumber }).waitFor({ timeout: 15000 })
+  checkpoint(`${sellerOrder.sellerName}: tracking response and card visible`)
+  return { shipment, correlationId, idempotencyKey }
+}
+
+async function markShipmentDeliveredInSellerUi(page, card, orderId, sellerOrder, shipment) {
+  const shipmentCard = card.locator('.shipment-card').filter({ hasText: shipment.trackingNumber })
+  const shipmentHistoryPath = `/api/v1/seller/orders/${orderId}/${sellerOrder.sellerOrderId}/shipments`
+  const deliveredPath = `${shipmentHistoryPath}/${shipment.shipmentId}/delivered`
+  const isDeliveryRequest = request =>
+    new URL(request.url()).pathname === deliveredPath && request.method() === 'POST'
+  let deliveryRequestObserved = false
+  let deliveryResponseStatus = null
+  let deliveryRequestFailure = null
+  const onDeliveryRequest = request => {
+    if (isDeliveryRequest(request)) deliveryRequestObserved = true
+  }
+  const onDeliveryResponse = response => {
+    if (new URL(response.url()).pathname === deliveredPath && response.request().method() === 'POST')
+      deliveryResponseStatus = response.status()
+  }
+  const onDeliveryRequestFailed = request => {
+    if (isDeliveryRequest(request)) deliveryRequestFailure = request.failure()?.errorText ?? 'unknown'
+  }
+  page.on('request', onDeliveryRequest)
+  page.on('response', onDeliveryResponse)
+  page.on('requestfailed', onDeliveryRequestFailed)
+  const responsePromise = page.waitForResponse(response =>
+    new URL(response.url()).pathname === deliveredPath &&
+    response.request().method() === 'POST', { timeout: 15000 }).then(
+      response => ({ kind: 'response', response }),
+      error => ({ kind: 'wait-error', error }),
+    )
+  let responseTimeout
+  const responseTimeoutPromise = new Promise(resolve => {
+    responseTimeout = setTimeout(() => resolve({ kind: 'timeout' }), 15000)
+  })
+  try {
+    checkpoint(`${sellerOrder.sellerName}: mark shipment delivered`)
+    await shipmentCard.getByRole('button', { name: 'Mark as delivered', exact: true })
+      .click({ noWaitAfter: true, timeout: 15000 })
+    checkpoint(`${sellerOrder.sellerName}: delivery click dispatched; wait for response`)
+    const result = await Promise.race([responsePromise, responseTimeoutPromise])
+    if (result.kind !== 'response') {
+      const waitError = result.kind === 'wait-error' ? ` waitError=${result.error.message}` : ''
+      throw new Error(`Seller delivery response did not arrive; method=POST route=mark-shipment-delivered ` +
+        `requestObserved=${deliveryRequestObserved} responseStatus=${deliveryResponseStatus ?? 'none'} ` +
+        `requestFailure=${deliveryRequestFailure ?? 'none'}${waitError}`)
+    }
+    const response = result.response
+    checkpoint(`${sellerOrder.sellerName}: delivery API response received; status=${response.status()}`)
+    assert.equal(response.status(), 200, `${sellerOrder.sellerName} reports delivery through its order card`)
+    checkpoint(`${sellerOrder.sellerName}: read persisted delivery state`)
+    const historyResponse = await withTimeout(
+      page.request.get(shipmentHistoryPath, { headers, timeout: 15000 }),
+      15000,
+      'Seller delivery history request',
+    )
+    assert.equal(historyResponse.status(), 200, `${sellerOrder.sellerName} can read its delivery history`)
+    const history = await withTimeout(historyResponse.json(), 15000, 'Seller delivery history response body')
+    const savedShipment = history.shipments.find(item => item.shipmentId === shipment.shipmentId)
+    assert.equal(savedShipment?.status, 'delivered',
+      `${sellerOrder.sellerName}'s delivery status is persisted in its own shipment history`)
+    await shipmentCard.getByText('Reported delivered', { exact: true }).waitFor({ timeout: 15000 })
+    checkpoint(`${sellerOrder.sellerName}: delivery confirmed in UI`)
+  } finally {
+    clearTimeout(responseTimeout)
+    page.off('request', onDeliveryRequest)
+    page.off('response', onDeliveryResponse)
+    page.off('requestfailed', onDeliveryRequestFailed)
+  }
+}
+
 try {
+  checkpoint('journey started; create customer sessions')
   const customer = await createCustomer('buyer')
   const otherCustomer = await createCustomer('other-buyer')
   const deliveryAddress = await createDeliveryAddress(customer, 'buyer')
@@ -281,8 +527,10 @@ try {
   assert.equal((await crossOwnerAddress.json()).items.some(address => address.id === deliveryAddress.id), false,
     'a customer cannot list another customer\'s saved address')
   const customerSession = await (await customer.request.get('/api/v1/auth/session', { headers })).json()
+  checkpoint('customer sessions created; create seller sessions')
   const deniz = await signInSeller('deniz')
   const kiyi = await signInSeller('kiyi')
+  checkpoint('seller sessions created')
   const product = await readProduct(customer)
   const medium = product.variants.find(variant => variant.label === 'M')
   assert.ok(medium, 'journey.mjs must publish the M variant')
@@ -322,6 +570,7 @@ try {
   )
   assert.equal(capture.status(), 200, 'the local simulator confirms the synthetic purchase')
   const confirmed = await waitForOrder(customer, accepted.orderId, 'confirmed')
+  checkpoint('checkout payment captured and seller orders confirmed')
   const denizOrder = confirmed.sellerOrders.find(order => order.sellerId === 'deniz')
   const kiyiOrder = confirmed.sellerOrders.find(order => order.sellerId === 'kiyi')
   const denizLine = denizOrder.lines[0]
@@ -345,22 +594,26 @@ try {
   assert.deepEqual(currentKiyiOrders.map(order => order.sellerId), ['kiyi'])
   assert.equal(currentKiyiOrders[0].deliveryAddress.neighborhood, 'Moda')
 
+  const shipmentUrl = `/api/v1/seller/orders/${accepted.orderId}/${denizOrder.sellerOrderId}/shipments`
+  checkpoint('Deniz: open orders and shipping')
+  await deniz.goto('/seller')
+  await deniz.getByRole('button', { name: 'Orders and shipping' }).click()
+  await deniz.getByRole('heading', { name: 'Orders and shipping' }).waitFor()
+  const denizOrderCard = await findSellerOrderCard(deniz, accepted.orderId, denizOrder)
+  checkpoint('Deniz: exact order card loaded')
+  await assertSellerShipmentFormResponsive(deniz, denizOrderCard, denizOrder.sellerName)
   const shipmentInput = {
     carrier: 'Synthetic Carrier',
     trackingNumber: `SYN-${runId}`,
     items: [{ orderItemId: denizLine.orderItemId, quantity: 1 }],
   }
-  const shipmentUrl = `/api/v1/seller/orders/${accepted.orderId}/${denizOrder.sellerOrderId}/shipments`
-  const shipmentKey = randomUUID()
-  const shipmentResponse = await deniz.request.post(shipmentUrl, {
-    headers: { ...headers, 'Idempotency-Key': shipmentKey }, data: shipmentInput,
-  })
-  assert.equal(shipmentResponse.status(), 200)
-  const shipmentAuditCorrelation = shipmentResponse.headers()['x-correlation-id']
-  assert.match(shipmentAuditCorrelation || '', /^[0-9a-f]{32}$/, 'the gateway returns its persisted shipment correlation ID')
-  const shipment = await shipmentResponse.json()
-  assert.equal(shipment.status, 'in_transit')
-  assert.equal(shipment.items[0].quantity, 1, 'the seller can ship part of its two-piece line')
+  const denizUiShipment = await createShipmentInSellerUi(
+    deniz, denizOrderCard, accepted.orderId, denizOrder, denizLine,
+    shipmentInput.carrier, shipmentInput.trackingNumber, shipmentInput.items[0].quantity)
+  const shipment = denizUiShipment.shipment
+  checkpoint('Deniz: shipment created through seller UI')
+  const shipmentAuditCorrelation = denizUiShipment.correlationId
+  assert.equal(shipment.items[0].quantity, 1, 'the seller form can ship part of its two-piece line')
 
   const crossSeller = await deniz.request.post(
     `/api/v1/seller/orders/${accepted.orderId}/${kiyiOrder.sellerOrderId}/shipments`, {
@@ -385,48 +638,39 @@ try {
   assert.equal((await denizShipmentsAfterOverflow.json()).shipments.length, 1,
     'a rejected oversized shipment is not persisted')
 
-  const kiyiShipmentInput = {
-    carrier: 'Synthetic Carrier',
-    trackingNumber: `KIYI-${runId}`,
-    items: [{ orderItemId: kiyiLine.orderItemId, quantity: 1 }],
-  }
-  const kiyiShipmentResponse = await kiyi.request.post(
-    `/api/v1/seller/orders/${accepted.orderId}/${kiyiOrder.sellerOrderId}/shipments`, {
-      headers: { ...headers, 'Idempotency-Key': randomUUID() }, data: kiyiShipmentInput,
-    },
-  )
-  assert.equal(kiyiShipmentResponse.status(), 200,
-    'the second boutique can create its own shipment after the first boutique')
-  const kiyiShipment = await kiyiShipmentResponse.json()
+  await kiyi.goto('/seller')
+  await kiyi.getByRole('button', { name: 'Orders and shipping' }).click()
+  await kiyi.getByRole('heading', { name: 'Orders and shipping' }).waitFor()
+  const kiyiOrderCard = await findSellerOrderCard(kiyi, accepted.orderId, kiyiOrder)
+  checkpoint('Kıyı: exact order card loaded')
+  await assertSellerShipmentFormResponsive(kiyi, kiyiOrderCard, kiyiOrder.sellerName)
+  const kiyiUiShipment = await createShipmentInSellerUi(
+    kiyi, kiyiOrderCard, accepted.orderId, kiyiOrder, kiyiLine, 'Synthetic Carrier', `KIYI-${runId}`, 1)
+  const kiyiShipment = kiyiUiShipment.shipment
+  checkpoint('Kıyı: shipment created through seller UI')
+
   const crossSellerShipmentRead = await deniz.request.get(
     `/api/v1/seller/orders/${accepted.orderId}/${kiyiOrder.sellerOrderId}/shipments`, { headers },
   )
   assert.equal(crossSellerShipmentRead.status(), 404,
     'one seller cannot read another boutique\'s shipment history')
-  const kiyiDeliveredResponse = await kiyi.request.post(
-    `/api/v1/seller/orders/${accepted.orderId}/${kiyiOrder.sellerOrderId}/shipments/${kiyiShipment.shipmentId}/delivered`,
-    { headers },
-  )
-  assert.equal(kiyiDeliveredResponse.status(), 200)
-  assert.equal((await kiyiDeliveredResponse.json()).status, 'delivered')
 
+  const shipmentKey = denizUiShipment.idempotencyKey
   const replayResponse = await deniz.request.post(shipmentUrl, {
     headers: { ...headers, 'Idempotency-Key': shipmentKey }, data: shipmentInput,
   })
   assert.equal(replayResponse.status(), 200)
-  assert.equal((await replayResponse.json()).shipmentId, shipment.shipmentId, 'same key and payload returns the same shipment')
+  assert.equal((await replayResponse.json()).shipmentId, shipment.shipmentId,
+    'the API replays the exact shipment created through the seller form')
   const reusedKey = await deniz.request.post(shipmentUrl, {
     headers: { ...headers, 'Idempotency-Key': shipmentKey },
     data: { ...shipmentInput, trackingNumber: `CHANGED-${runId}` },
   })
   assert.equal(reusedKey.status(), 409, 'same key with a changed payload conflicts')
 
-  const deliveredResponse = await deniz.request.post(
-    `/api/v1/seller/orders/${accepted.orderId}/${denizOrder.sellerOrderId}/shipments/${shipment.shipmentId}/delivered`,
-    { headers },
-  )
-  assert.equal(deliveredResponse.status(), 200, 'the synthetic seller can record carrier delivery confirmation')
-  assert.equal((await deliveredResponse.json()).status, 'delivered')
+  await markShipmentDeliveredInSellerUi(kiyi, kiyiOrderCard, accepted.orderId, kiyiOrder, kiyiShipment)
+  await markShipmentDeliveredInSellerUi(deniz, denizOrderCard, accepted.orderId, denizOrder, shipment)
+  checkpoint('both boutique shipments are delivered')
 
   const customerShipmentsResponse = await customer.request.get(`/api/v1/orders/${accepted.orderId}/shipments`, { headers })
   assert.equal(customerShipmentsResponse.status(), 200)
@@ -434,29 +678,144 @@ try {
   assert.equal(customerShipments.shipments.length, 2)
   assert.deepEqual(customerShipments.shipments.map(item => item.sellerId).sort(), ['deniz', 'kiyi'])
   assert.ok(customerShipments.shipments.every(item => item.status === 'delivered'))
-  await customer.goto(`/orders/${accepted.orderId}`)
+  checkpoint('customer: open order tracking and return page')
+  await customer.goto(`/orders/${accepted.orderId}`, { waitUntil: 'domcontentloaded' })
+  checkpoint('customer: order page DOM loaded; verify visible content')
   await customer.getByRole('heading', { name: 'Boutique shipping and tracking' }).waitFor()
   await customer.getByText(`SYN-${runId}`).waitFor()
+  await customer.getByText(`KIYI-${runId}`).waitFor()
   await customer.getByRole('heading', { name: 'Request a return' }).waitFor()
+  const merchandiseSubtotalMinor = confirmed.sellerOrders.reduce((total, sellerOrder) =>
+    total + sellerOrder.merchandiseSubtotalMinor, 0)
+  const sellerDeliveryTotalMinor = confirmed.sellerOrders.reduce((total, sellerOrder) =>
+    total + sellerOrder.deliveryFeeMinor, 0)
+  assert.equal(confirmed.merchandiseSubtotalMinor, merchandiseSubtotalMinor,
+    'the order merchandise total equals the sum of the boutique line groups')
+  assert.ok(confirmed.sellerOrders.every(sellerOrder => sellerOrder.deliveryFeeMinor > 0),
+    'each boutique order includes its own positive synthetic delivery fee')
+  assert.equal(confirmed.deliverySubtotalMinor, sellerDeliveryTotalMinor,
+    'the order delivery total equals the sum of the two boutique delivery fees')
+  assert.equal(confirmed.payableTotalMinor, merchandiseSubtotalMinor + sellerDeliveryTotalMinor,
+    'the grand total equals merchandise plus each boutique delivery fee')
+  const visibleSellerGroups = customer.locator('.cart-group')
+  assert.equal(await visibleSellerGroups.count(), confirmed.sellerOrders.length,
+    'the customer sees a separate order breakdown for each boutique')
+  for (const sellerOrder of confirmed.sellerOrders) {
+    const group = visibleSellerGroups.filter({ hasText: sellerOrder.sellerName })
+    assert.equal(await group.count(), 1, `${sellerOrder.sellerName} has one visible order breakdown`)
+    await group.getByRole('heading', { name: sellerOrder.sellerName, exact: true }).waitFor()
+    assert.equal(await group.locator('ul > li').count(), sellerOrder.lines.length,
+      `${sellerOrder.sellerName}'s purchased lines are visible in the order breakdown`)
+    for (const line of sellerOrder.lines) {
+      const lineRow = group.locator('ul > li').filter({ hasText: line.productName })
+      assert.equal(await lineRow.count(), 1, `${line.productName} appears under ${sellerOrder.sellerName}`)
+      const lineText = await lineRow.textContent()
+      assert.ok(lineText.includes(line.variantLabel), `${sellerOrder.sellerName}'s order line shows its variant`)
+      assert.ok(lineText.includes(`${line.quantity} ×`), `${sellerOrder.sellerName}'s order line shows its quantity`)
+      assert.equal((await lineRow.locator('strong').textContent()).trim(),
+        await formatMoney(customer, line.lineSubtotalMinor),
+        `${sellerOrder.sellerName}'s visible line amount matches its order snapshot`)
+    }
+    const feeRow = group.locator('.delivery-total-line')
+    assert.equal(await feeRow.count(), 1, `${sellerOrder.sellerName} has a visible per-boutique delivery fee`)
+    assert.ok((await feeRow.textContent()).includes('Delivery fee'))
+    assert.equal((await feeRow.locator('strong').textContent()).trim(),
+      await formatMoney(customer, sellerOrder.deliveryFeeMinor),
+      `${sellerOrder.sellerName}'s visible fee matches its seller-order snapshot`)
+  }
+  const deliveryTotalRow = customer.locator('.delivery-total-line').last()
+  assert.ok((await deliveryTotalRow.textContent()).includes('Delivery total'))
+  assert.equal((await deliveryTotalRow.locator('strong').textContent()).trim(),
+    await formatMoney(customer, confirmed.deliverySubtotalMinor),
+    'the visible delivery total matches the order snapshot')
+  const payableTotal = customer.locator('.checkout-grand-total')
+  assert.ok((await payableTotal.textContent()).includes('Payable total'))
+  assert.equal((await payableTotal.locator('strong').textContent()).trim(),
+    await formatMoney(customer, confirmed.payableTotalMinor),
+    'the visible grand total matches the confirmed order')
+
+  const returnForm = customer.locator('.return-request-form')
+  checkpoint('customer order breakdown and return form loaded')
+  await customer.getByText('You can record a return request here. This does not approve a return or issue a refund.',
+    { exact: true }).waitFor()
   for (const width of [320, 768, 1440]) {
     await customer.setViewportSize({ width, height: 900 })
     const overflow = await readHorizontalOverflow(customer)
     assert.equal(overflow.hasOverflow, false,
       `customer tracking and returns fit at ${width}px; ${JSON.stringify(overflow)}`)
-  }
-
-  await deniz.goto('/seller')
-  await deniz.getByRole('button', { name: 'Orders and shipping' }).click()
-  await deniz.getByRole('heading', { name: 'Orders and shipping' }).waitFor()
-  await deniz.getByText(`SYN-${runId}`).waitFor()
-  for (const width of [320, 768, 1440]) {
-    await deniz.setViewportSize({ width, height: 900 })
-    const overflow = await deniz.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
-    assert.equal(overflow, false, `seller order operations fit at ${width}px`)
+    assert.equal(await returnForm.isVisible(), true, `the customer return form is visible at ${width}px`)
+    const controlsFit = await returnForm.locator('select,input,textarea,button').evaluateAll(elements =>
+      elements.length === 4 && elements.every(element => {
+        const rect = element.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0 && rect.left >= -1 && rect.right <= window.innerWidth + 1
+      }))
+    assert.equal(controlsFit, true, `all return controls fit the ${width}px viewport`)
   }
 
   const otherCustomerView = await otherCustomer.request.get(`/api/v1/orders/${accepted.orderId}/shipments`, { headers })
   assert.equal(otherCustomerView.status(), 404, 'another customer cannot view this order shipment')
+
+  await fulfillmentDb.connect()
+  fulfillmentDbConnected = true
+  await checkoutDb.connect()
+  checkoutDbConnected = true
+  await paymentsDb.connect()
+  paymentsDbConnected = true
+  const paymentStateBeforeUiReturn = await readPaymentState(accepted.orderId, attempt.attemptId)
+  assert.equal(paymentStateBeforeUiReturn.order.status, 'confirmed')
+  assert.ok(paymentStateBeforeUiReturn.order.paidAt, 'Checkout records the captured payment time')
+  assert.equal(paymentStateBeforeUiReturn.attempt.status, 'captured')
+  assert.ok(paymentStateBeforeUiReturn.attempt.capturedAt, 'Payments records the capture time')
+  assert.deepEqual(paymentStateBeforeUiReturn.events, [{ outcome: 'captured', status: 'processed' }],
+    'Payments contains one processed capture event before the customer submits a return request')
+
+  await returnForm.getByLabel('Delivered item').selectOption(kiyiLine.orderItemId)
+  assert.equal(await returnForm.getByLabel('Delivered item').inputValue(), kiyiLine.orderItemId,
+    'the customer can select the other boutique\'s delivered line in the UI')
+  await returnForm.getByLabel('Quantity to return').fill('1')
+  await returnForm.getByLabel('Reason for return').fill('Synthetic return submitted from the customer order page')
+  const uiReturnRequestPromise = customer.waitForResponse(response =>
+    new URL(response.url()).pathname === `/api/v1/orders/${accepted.orderId}/returns` &&
+    response.request().method() === 'POST', { timeout: 15000 })
+  checkpoint('customer: submit return request from order page')
+  const attemptedRefunds = []
+  customer.on('request', request => {
+    if (request.method() !== 'GET' && /refund/i.test(new URL(request.url()).pathname))
+      attemptedRefunds.push(request.url())
+  })
+  await returnForm.getByRole('button', { name: 'Send return request', exact: true }).click()
+  const uiReturnResponse = await uiReturnRequestPromise
+  checkpoint('customer: return response received; verify persisted state and payment invariance')
+  assert.equal(uiReturnResponse.status(), 201, 'the customer form submits a return request through the storefront')
+  const uiReturnCorrelation = uiReturnResponse.headers()['x-correlation-id']
+  assert.match(uiReturnCorrelation || '', /^[0-9a-f]{32}$/,
+    'the customer UI return request returns its persisted correlation ID')
+  const secondReturnRequest = await uiReturnResponse.json()
+  assert.equal(secondReturnRequest.status, 'requested', 'the customer UI records a request without approving it')
+  assert.deepEqual(secondReturnRequest.items.map(item => ({
+    orderItemId: item.orderItemId, sellerOrderId: item.sellerOrderId, sellerId: item.sellerId, quantity: item.quantity,
+  })), [{ orderItemId: kiyiLine.orderItemId, sellerOrderId: kiyiOrder.sellerOrderId, sellerId: 'kiyi', quantity: 1 }],
+  'the UI request is scoped to Kıyı Studio\'s delivered line and exact quantity')
+  await returnForm.getByRole('status').filter({
+    hasText: 'Return request received. No refund has been issued.',
+  }).waitFor()
+  await returnForm.getByRole('status').filter({ hasText: 'Return request recorded.' }).waitFor()
+  assert.deepEqual(attemptedRefunds, [], 'submitting a return request does not call a refund mutation')
+  const persistedUiReturn = await fulfillmentDb.query(`
+    SELECT r.status,r.order_id::text AS order_id,r.is_synthetic,
+           i.order_item_id::text AS order_item_id,i.seller_order_id::text AS seller_order_id,
+           i.seller_id,i.quantity
+    FROM return_requests r JOIN return_request_items i ON i.return_request_id=r.id
+    WHERE r.id=$1
+  `, [secondReturnRequest.returnRequestId])
+  assert.deepEqual(persistedUiReturn.rows, [{
+    status: 'requested', order_id: accepted.orderId, is_synthetic: true,
+    order_item_id: kiyiLine.orderItemId, seller_order_id: kiyiOrder.sellerOrderId,
+    seller_id: 'kiyi', quantity: 1,
+  }], 'Fulfillment persists the UI return request with the exact delivered seller line and quantity')
+  const paymentStateAfterUiReturn = await readPaymentState(accepted.orderId, attempt.attemptId)
+  assert.deepEqual(paymentStateAfterUiReturn, paymentStateBeforeUiReturn,
+    'the return request leaves the order confirmed, payment captured, and payment event history unchanged')
 
   const returnInput = {
     reason: 'Synthetic partial return <script>alert(1)</script> customer@example.test',
@@ -473,16 +832,6 @@ try {
   const returnRequest = await returnResponse.json()
   assert.equal(returnRequest.status, 'requested', 'the customer request is recorded without issuing a refund')
   assert.equal(returnRequest.items[0].quantity, 1)
-  const secondReturnInput = {
-    reason: 'Synthetic boutique return for a separate order line',
-    items: [{ orderItemId: kiyiLine.orderItemId, quantity: 1 }],
-  }
-  const secondReturnResponse = await customer.request.post(returnUrl, {
-    headers: { ...headers, 'Idempotency-Key': randomUUID() }, data: secondReturnInput,
-  })
-  assert.equal(secondReturnResponse.status(), 201)
-  const secondReturnRequest = await secondReturnResponse.json()
-  assert.equal(secondReturnRequest.status, 'requested')
   const returnReplay = await customer.request.post(returnUrl, {
     headers: { ...headers, 'Idempotency-Key': returnKey }, data: returnInput,
   })
@@ -511,10 +860,6 @@ try {
   const otherCustomerReturnRead = await otherCustomer.request.get(returnUrl, { headers })
   assert.equal(otherCustomerReturnRead.status(), 404, 'another customer cannot read this order\'s return requests')
 
-  await fulfillmentDb.connect()
-  fulfillmentDbConnected = true
-  await checkoutDb.connect()
-  checkoutDbConnected = true
   await verifyCheckoutProvenanceMigration()
   await verifyFulfillmentReturnQueueMigration()
   await assertPersistedAuditEvent({
@@ -525,6 +870,23 @@ try {
     orderId: accepted.orderId,
     sellerOrderId: denizOrder.sellerOrderId,
     resourceId: shipment.shipmentId,
+  })
+  await assertPersistedAuditEvent({
+    correlationId: kiyiUiShipment.correlationId,
+    action: 'shipment-created',
+    actorType: 'seller',
+    actorId: 'kiyi',
+    orderId: accepted.orderId,
+    sellerOrderId: kiyiOrder.sellerOrderId,
+    resourceId: kiyiShipment.shipmentId,
+  })
+  await assertPersistedAuditEvent({
+    correlationId: uiReturnCorrelation,
+    action: 'return-requested',
+    actorType: 'customer',
+    actorId: customerSession.id,
+    orderId: accepted.orderId,
+    resourceId: secondReturnRequest.returnRequestId,
   })
   await assertPersistedAuditEvent({
     correlationId: returnAuditCorrelation,
@@ -563,8 +925,10 @@ try {
   const operatorPage = await newPage()
   const anonymousPage = await newPage()
   try {
+    checkpoint('Admin and operator: sign-in started')
     await signInPage(adminPage, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local')
     await signInPage(operatorPage, 'operator', process.env.MODA_OPERATOR_PASSWORD || 'operator-local')
+    checkpoint('Admin and operator: sign-in complete; open Admin UI')
     await adminPage.goto('/admin', { waitUntil: 'domcontentloaded' })
     await operatorPage.locator('.admin-access').waitFor()
     await adminPage.locator('.admin-access').waitFor()
@@ -931,7 +1295,7 @@ try {
     returnSellerOrderId: denizOrder.sellerOrderId,
     returnSellerId: denizOrder.sellerId,
   }, null, 2), 'utf8')
-  console.log('Verified synthetic provenance, read-only case-audited return queue, authorization, privacy, pagination, XSS-safe rendering and responsive Admin views:', slug)
+  console.log('Verified customer-visible multi-boutique delivery totals, UI return request without refund, captured payment invariance, synthetic provenance, read-only case-audited return queue, authorization, privacy, pagination, XSS-safe rendering and responsive views:', slug)
 } catch (error) {
   const detail = String(error instanceof Error ? error.stack ?? error.message : error)
     .split('\n').slice(0, 5).join(' | ').slice(0, 1200)
@@ -942,5 +1306,6 @@ try {
 } finally {
   if (fulfillmentDbConnected) await fulfillmentDb.end()
   if (checkoutDbConnected) await checkoutDb.end()
+  if (paymentsDbConnected) await paymentsDb.end()
   await browser.close()
 }
