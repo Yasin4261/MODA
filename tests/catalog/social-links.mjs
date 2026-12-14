@@ -27,6 +27,18 @@ async function newPage() {
   return page
 }
 
+async function gotoDomContentLoaded(page, target, stage) {
+  const targetPath = new URL(target, baseURL).pathname
+  checkpoint(`${stage} navigation started`)
+  try {
+    const response = await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 15000 })
+    checkpoint(`${stage} DOM content loaded`)
+    return response
+  } catch (error) {
+    throw new Error(`${stage} navigation to ${targetPath} failed before DOMContentLoaded (${error?.name ?? 'Error'})`)
+  }
+}
+
 async function waitForMail(email) {
   for (let attempt = 0; attempt < 30; attempt++) {
     const response = await fetch('http://mailpit:8025/api/v1/message/latest')
@@ -216,7 +228,7 @@ try {
     })
     const initialView = waitForViewResponse(anonymous)
     checkpoint('anonymous campaign product opened')
-    const productResponse = await anonymous.goto(sharePagePath)
+    const productResponse = await gotoDomContentLoaded(anonymous, sharePagePath, 'Instagram product')
     assert.equal(productResponse?.headers()['referrer-policy'], 'no-referrer', 'the storefront forbids sending share URL referrers to external origins')
     assert.equal((await anonymous.getByRole('radio', { name: 'M', exact: true }).isChecked()), true,
       'anonymous product visit opens the linked variant')
@@ -244,7 +256,7 @@ try {
     assert.equal(verifyUrl.pathname, '/verify-email')
     assert.equal(new URLSearchParams(verifyUrl.hash.slice(1)).get('returnTo'), sharePagePath,
       'the verification email carries only a fragment return target, including the exact campaign link')
-    await anonymous.goto(verifyUrl.pathname + verifyUrl.search + verifyUrl.hash)
+    await gotoDomContentLoaded(anonymous, verifyUrl.pathname + verifyUrl.search + verifyUrl.hash, 'Email verification')
     await anonymous.getByRole('button', { name: 'Verify email', exact: true }).click()
     await anonymous.getByText('Email verified. You can now sign in.').waitFor()
     checkpoint('customer email verified')
@@ -274,7 +286,7 @@ try {
     checkpoint('first-touch cart add completed')
 
     const secondCampaignPage = waitForViewResponse(anonymous)
-    await anonymous.goto(tiktok.shareUrl)
+    await gotoDomContentLoaded(anonymous, tiktok.shareUrl, 'TikTok product')
     await anonymous.getByRole('radio', { name: 'M', exact: true }).waitFor()
     assert.equal((await secondCampaignPage).counted, true)
     const secondAdd = await anonymous.request.put('/api/v1/cart/items/' + kiyiOffer.id, {
@@ -331,12 +343,12 @@ try {
     })
     assert.equal((await revokedView.json()).counted, false, 'a revoked code cannot add page-load events')
     const revokedProductView = waitForViewResponse(anonymous)
-    await anonymous.goto(tiktok.shareUrl)
+    await gotoDomContentLoaded(anonymous, tiktok.shareUrl, 'Revoked TikTok product')
     await anonymous.getByRole('radio', { name: 'M', exact: true }).waitFor()
     assert.equal((await revokedProductView).counted, false, 'a revoked campaign link still opens its product and variant without counting a load')
     const invalidCode = 'X'.repeat(43)
     const invalidProductView = waitForViewResponse(anonymous)
-    await anonymous.goto(`/products/${slug}?variant=${variant.id}#campaign=${invalidCode}`)
+    await gotoDomContentLoaded(anonymous, `/products/${slug}?variant=${variant.id}#campaign=${invalidCode}`, 'Invalid-link product')
     await anonymous.getByRole('radio', { name: 'M', exact: true }).waitFor()
     assert.equal((await invalidProductView).counted, false, 'an invalid campaign code does not block the product or count a load')
 
