@@ -304,9 +304,19 @@ async function readHorizontalOverflow(page) {
 }
 
 async function findSellerOrderCard(page, orderId, sellerOrder) {
-  const card = page.locator('.seller-order-card').filter({ hasText: orderId.slice(0, 8) })
+  const orderPrefix = orderId.slice(0, 8)
+  const card = page.locator('.seller-order-card').filter({ hasText: `Order · ${orderPrefix}` })
+  try {
+    await card.first().waitFor({ state: 'visible', timeout: 15000 })
+  } catch (error) {
+    const visibleCards = await page.locator('.seller-order-card').allTextContents()
+    throw new Error(
+      `${sellerOrder.sellerName}'s order card ${orderPrefix} did not appear; visible cards: ${JSON.stringify(visibleCards)}. ${error.message}`)
+  }
   assert.equal(await card.count(), 1,
     `${sellerOrder.sellerName} has one visible card for the current synthetic order`)
+  assert.equal((await card.locator('header small').textContent()).trim(), `Order · ${orderPrefix}`,
+    `${sellerOrder.sellerName}'s card is the exact current order prefix`)
   await card.getByRole('heading', { name: sellerOrder.sellerName, exact: true }).waitFor()
   return card
 }
