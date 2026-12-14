@@ -184,12 +184,25 @@ try {
     assert.ok(grantedSession.adminGrants?.some(grant => grant.capability === capability &&
       grant.scopeType === 'global' && grant.scopeId === '*'), `${capability} is granted at global scope`)
 
+  const emptyFilter = await operator.get(paymentRoute, { headers: searchHeaders,
+    params: queryParams(paymentFilters, undefined, { action: '' }) })
+  assert.equal(emptyFilter.status(), 400, 'empty optional filters are rejected instead of collapsing into null filters')
+  await assertNewSearchWasAudited(paymentsDb, 'payments_admin_audit_search_events', emptyFilter,
+    'payments.audit.read', 'denied', 'invalid_query')
+  const whitespaceFilter = await operator.get(fulfillmentRoute, { headers: searchHeaders,
+    params: queryParams(fulfillmentFilters, undefined, { targetType: '   ' }) })
+  assert.equal(whitespaceFilter.status(), 400, 'whitespace-only optional filters are rejected')
+  await assertNewSearchWasAudited(fulfillmentDb, 'fulfillment_admin_audit_search_events', whitespaceFilter,
+    'fulfillment.audit.read', 'denied', 'invalid_query')
+
   await seedServiceEvents()
   const piiActor = `private-${runId}@example.test`
+  const guidCustomerActor = randomUUID()
   await fulfillmentDb.query(`INSERT INTO fulfillment_audit_events
     (id,actor_type,actor_id,action,order_id,outcome,correlation_id,created_at)
-    VALUES (gen_random_uuid(),'customer',$1,'return-requested',gen_random_uuid(),'succeeded',$2,clock_timestamp())`,
-  [piiActor, `pii-${runId}`])
+    VALUES (gen_random_uuid(),'customer',$1,'return-requested',gen_random_uuid(),'succeeded',$2,clock_timestamp()),
+           (gen_random_uuid(),'customer',$3,'return-requested',gen_random_uuid(),'succeeded',$4,clock_timestamp())`,
+  [piiActor, `pii-email-${runId}`, guidCustomerActor, `pii-guid-${runId}`])
 
   const paymentFirst = await operator.get(paymentRoute, { headers: searchHeaders, params: queryParams() })
   assert.equal(paymentFirst.status(), 200)
@@ -206,6 +219,17 @@ try {
   assert.equal(JSON.stringify(paymentPage1).toLowerCase().includes('sellerSplits'.toLowerCase()), false)
   await assertNewSearchWasAudited(paymentsDb, 'payments_admin_audit_search_events', paymentFirst,
     'payments.audit.read', 'succeeded', 'admin_audit_search_review')
+
+  const compactActorResponse = await operator.get(paymentRoute, { headers: searchHeaders,
+    params: queryParams(paymentFilters, undefined, { actorUserId: operatorId.replaceAll('-', '') }) })
+  assert.equal(compactActorResponse.status(), 200, 'GUID N-format actor filters are accepted')
+  const compactActorPage = await compactActorResponse.json()
+  assert.equal(compactActorPage.items.length, 25)
+  const normalizedActorCursorResponse = await operator.get(paymentRoute, { headers: searchHeaders,
+    params: queryParams(paymentFilters, compactActorPage.nextCursor) })
+  assert.equal(normalizedActorCursorResponse.status(), 200,
+    'the N-format cursor continues when the equivalent actor filter is supplied in D format')
+  assert.equal((await normalizedActorCursorResponse.json()).items.length, 15)
 
   const paymentPage2Response = await operator.get(paymentRoute, { headers: searchHeaders,
     params: queryParams(paymentFilters, paymentPage1.nextCursor) })
@@ -265,12 +289,20 @@ try {
     'Fulfillment never returns a customer actor identifier that may contain personal information')
   const customerActorSearch = await operator.get(fulfillmentRoute, { headers: searchHeaders,
     params: queryParams({ action: 'return-requested', targetType: 'order' }, undefined,
-      { actorUserId: piiActor }) })
+      { actorUserId: guidCustomerActor }) })
   assert.equal(customerActorSearch.status(), 200)
   const redacted = (await customerActorSearch.json()).items.find(item => item.action === 'return-requested')
-  assert.ok(redacted, 'actor filters still locate the customer-owned operational event')
+  assert.ok(redacted, 'Guid actor filters still locate the customer-owned operational event')
   assert.equal(redacted.actorId, null, 'customer actor IDs are redacted from returned metadata')
   assert.equal(redacted.actorType, 'customer')
+  const emailActorFilter = await operator.get(fulfillmentRoute, { headers: searchHeaders,
+    params: queryParams({ action: 'return-requested', targetType: 'order' }, undefined,
+      { actorUserId: piiActor }) })
+  assert.equal(emailActorFilter.status(), 400, 'email-shaped actor filters are rejected to prevent PII-based event lookup')
+  await assertNewSearchWasAudited(fulfillmentDb, 'fulfillment_admin_audit_search_events', emailActorFilter,
+    'fulfillment.audit.read', 'denied', 'invalid_query')
+  assert.equal((await emailActorFilter.text()).includes(piiActor), false,
+    'validation errors do not echo the rejected email filter')
 
   const anonymousResponse = await anonymous.get(paymentRoute, { headers: searchHeaders, params: queryParams() })
   assert.equal(anonymousResponse.status(), 401, 'anonymous callers cannot search service audits')

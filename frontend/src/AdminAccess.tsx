@@ -560,6 +560,7 @@ export function AdminAccess({ session, initialTargetUserId = '' }: AdminAccessPr
         <label>{t('From date')}<input type="date" value={draftFilters.from} onChange={event => updateFilter('from', event.target.value)} /></label>
         <label>{t('Until date')}<input type="date" value={draftFilters.until} onChange={event => updateFilter('until', event.target.value)} /></label>
         <label>{t('Correlation ID')}<input value={draftFilters.correlationId} onChange={event => updateFilter('correlationId', event.target.value)} /></label>
+        <p className="admin-audit-hint">{t('Actor filters accept GUID values in D or N format. Empty filters are rejected.')}</p>
         <p className="admin-audit-hint">{t('Payments and Fulfillment searches require a support case reference and a date range of at most 90 days.')}</p>
         <div className="editor-actions">
           <button type="submit" disabled={identityFeed.loading || catalogFeed.loading || paymentsFeed.loading || fulfillmentFeed.loading}>{t('Search audit events')}</button>

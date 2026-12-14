@@ -54,6 +54,12 @@ public sealed class AdminAuditSearchApplication(NpgsqlDataSource database, strin
 
         string? Get(string key) => query.TryGetValue(key, out var value) ? value[0] : null;
         var actor = Get("actorUserId");
+        if (actor is not null)
+        {
+            if (!Guid.TryParseExact(actor, "D", out var actorGuid) && !Guid.TryParseExact(actor, "N", out actorGuid))
+                return false;
+            actor = actorGuid.ToString("D");
+        }
         var action = Get("action");
         var targetType = Get("targetType");
         var targetId = Get("targetId");
@@ -63,7 +69,7 @@ public sealed class AdminAuditSearchApplication(NpgsqlDataSource database, strin
         var untilText = Get("until");
         var limitText = Get("limit");
         cursor = Get("cursor");
-        if (!ValidFilter(actor, 450) || !ValidFilter(action, 100) || !ValidFilter(targetType, 64) ||
+        if (!ValidFilter(action, 100) || !ValidFilter(targetType, 64) ||
             !ValidFilter(targetId, 128) || !ValidFilter(correlation, 128) ||
             outcome is not (null or "succeeded" or "denied" or "conflict" or "not-found") ||
             cursor is { Length: > 2048 }) return false;
@@ -315,7 +321,7 @@ public sealed class AdminAuditSearchApplication(NpgsqlDataSource database, strin
     }
 
     private static bool ValidFilter(string? value, int max) => value is null ||
-        value.Length <= max && !value.Any(char.IsControl);
+        value.Length <= max && !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl);
     private static bool ValidActor(string? value) => value is { Length: > 0 and <= 450 } && !value.Any(char.IsControl);
     private static bool ValidCorrelation(string? value) => value is { Length: > 0 and <= 128 } && !value.Any(char.IsControl);
     private static bool ValidCase(string? value) => value is { Length: >= 3 and <= 64 } &&

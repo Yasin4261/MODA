@@ -380,6 +380,7 @@ const turkish: Record<string, string> = {
   "Payments and Fulfillment searches require a support case reference and a date range of at most 90 days.": "Ödeme ve teslimat aramaları için destek vaka referansı ve en fazla 90 günlük tarih aralığı gerekir.",
   "Enter a support case reference to search this service feed.": "Bu hizmet kayıtlarını aramak için destek vaka referansı girin.",
   "Set a valid From and Until date for a bounded service audit search.": "Sınırlı hizmet denetim araması için geçerli başlangıç ve bitiş tarihleri girin.",
+  "Actor filters accept GUID values in D or N format. Empty filters are rejected.": "İşlemi yapan filtreleri D veya N biçiminde GUID kabul eder. Boş filtreler reddedilir.",
   "All services": "Tüm hizmetler",
   "Actor user ID": "İşlemi yapan kullanıcı kimliği",
   "Action": "İşlem",
