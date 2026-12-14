@@ -200,6 +200,7 @@ try {
     assert.equal(await page.getByLabel('Maximum price (TRY)').inputValue(), '800')
     assert.equal(new URL(page.url()).search, sharedFilterSearch, 'reloading preserves the shareable filter URL')
 
+    await page.getByLabel('Minimum price (TRY)').fill('720')
     await page.getByLabel('Maximum price (TRY)').fill('740')
     await page.getByRole('button', { name: 'Apply filters', exact: true }).click()
     await waitForFilterParam('maxPrice', '740')
