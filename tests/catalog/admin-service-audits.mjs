@@ -46,7 +46,6 @@ const fulfillmentFilters = { action: 'return-request-list-read', targetType: 're
 
 function queryParams(filters = paymentFilters, cursor = undefined, extra = {}) {
   return {
-    actorUserId: operatorId,
     ...filters,
     outcome: 'succeeded',
     ...searchWindow,
@@ -71,6 +70,16 @@ async function seedServiceEvents() {
       'return-request-list','global','*',$2,'synthetic_return_review','succeeded',$3 || '-' || n,1,
       clock_timestamp()-make_interval(secs => n::double precision)
     FROM generate_series(1,40) AS series(n)`, [operatorId, caseReference, runId])
+}
+
+async function seedPaymentCustomerTimelineEvents(actorId) {
+  await paymentsDb.query(`INSERT INTO payments_admin_order_timeline_audit_events
+    (id,actor_id,actor_type,permission,action,target_type,target_order_id,scope_type,scope_id,
+     case_reference,reason_code,outcome,correlation_id,result_count,created_at)
+    SELECT gen_random_uuid(),$1,'customer','orders.timeline.read','order-timeline-read','order',
+      gen_random_uuid(),'global','*',$2,'synthetic_order_timeline_review','succeeded',$3 || '-' || n,0,
+      clock_timestamp()-make_interval(secs => n::double precision)
+    FROM generate_series(1,40) AS series(n)`, [actorId, caseReference, runId])
 }
 
 async function readSearchAudit(db, table, correlationId) {
@@ -118,8 +127,6 @@ try {
   assert.equal(adminSession.role, 'Admin')
   assert.equal(operatorSession.role, 'Admin')
   assert.equal(customerSession.role, 'Customer')
-  assert.match(operatorId, /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/i,
-    'Identity Admin user IDs use GUID D or N format')
   assert.ok(!operatorSession.adminGrants?.some(grant => grant.capability === 'payments.audit.read'),
     'a regular Admin starts without the Payments audit grant')
   assert.ok(!operatorSession.adminGrants?.some(grant => grant.capability === 'fulfillment.audit.read'),
@@ -200,6 +207,7 @@ try {
   await seedServiceEvents()
   const piiActor = `private-${runId}@example.test`
   const guidCustomerActor = randomUUID()
+  await seedPaymentCustomerTimelineEvents(guidCustomerActor)
   await fulfillmentDb.query(`INSERT INTO fulfillment_audit_events
     (id,actor_type,actor_id,action,order_id,outcome,correlation_id,created_at)
     VALUES (gen_random_uuid(),'customer',$1,'return-requested',gen_random_uuid(),'succeeded',$2,clock_timestamp()),
@@ -215,7 +223,8 @@ try {
     const query = queryParams()
     assert.fail(`Payments audit search returned HTTP ${paymentFirst.status()}: ${await paymentFirst.text()}; context=${JSON.stringify({
       queryKeys: Object.keys(query),
-      actorUserIdIsGuid: /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/i.test(query.actorUserId),
+      actorFilterPresent: Object.hasOwn(query, 'actorUserId'),
+      actorFilterIsGuid: query.actorUserId === undefined || /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/i.test(query.actorUserId),
       from: query.from,
       until: query.until,
       correlationIdIsGuidN: /^[0-9a-f]{32}$/i.test(correlationId),
@@ -239,16 +248,21 @@ try {
   await assertNewSearchWasAudited(paymentsDb, 'payments_admin_audit_search_events', paymentFirst,
     'payments.audit.read', 'succeeded', 'admin_audit_search_review')
 
-  const compactActorResponse = await operator.get(paymentRoute, { headers: searchHeaders,
-    params: queryParams(paymentFilters, undefined, { actorUserId: operatorId.replaceAll('-', '') }) })
-  assert.equal(compactActorResponse.status(), 200, 'GUID N-format actor filters are accepted')
-  const compactActorPage = await compactActorResponse.json()
-  assert.equal(compactActorPage.items.length, 25)
-  const normalizedActorCursorResponse = await operator.get(paymentRoute, { headers: searchHeaders,
-    params: queryParams(paymentFilters, compactActorPage.nextCursor) })
-  assert.equal(normalizedActorCursorResponse.status(), 200,
-    'the N-format cursor continues when the equivalent actor filter is supplied in D format')
-  assert.equal((await normalizedActorCursorResponse.json()).items.length, 15)
+  const customerPaymentFilters = { action: 'order-timeline-read', targetType: 'order' }
+  const customerPaymentPage1Response = await operator.get(paymentRoute, { headers: searchHeaders,
+    params: queryParams(customerPaymentFilters, undefined, { actorUserId: guidCustomerActor }) })
+  assert.equal(customerPaymentPage1Response.status(), 200, 'GUID D-format actor filters are accepted')
+  const customerPaymentPage1 = await customerPaymentPage1Response.json()
+  assert.equal(customerPaymentPage1.items.length, 25)
+  assert.ok(customerPaymentPage1.items.every(item => item.actorId === null && item.actorType === 'customer'),
+    'Payments redacts customer actor IDs even when a GUID actor filter is used')
+  const compactCustomerPaymentPage2Response = await operator.get(paymentRoute, { headers: searchHeaders,
+    params: queryParams(customerPaymentFilters, customerPaymentPage1.nextCursor,
+      { actorUserId: guidCustomerActor.replaceAll('-', '') }) })
+  assert.equal(compactCustomerPaymentPage2Response.status(), 200,
+    'the cursor accepts the equivalent N-format actor filter after a D-format first page')
+  const customerPaymentPage2 = await compactCustomerPaymentPage2Response.json()
+  assert.equal(customerPaymentPage2.items.length, 15)
 
   const paymentPage2Response = await operator.get(paymentRoute, { headers: searchHeaders,
     params: queryParams(paymentFilters, paymentPage1.nextCursor) })
@@ -286,7 +300,8 @@ try {
       paymentPage1.nextCursor.slice(1)) })
   assert.equal(tampered.status(), 400, 'a modified cursor signature is rejected')
   const anotherActor = await admin.get(paymentRoute, { headers: searchHeaders,
-    params: { ...queryParams(paymentFilters, paymentPage1.nextCursor), actorUserId: operatorId } })
+    params: queryParams(customerPaymentFilters, customerPaymentPage1.nextCursor,
+      { actorUserId: guidCustomerActor }) })
   assert.equal(anotherActor.status(), 400, 'a cursor is bound to the authenticated actor')
   const otherServiceCursor = await operator.get(fulfillmentRoute, { headers: searchHeaders,
     params: queryParams(paymentFilters, paymentPage1.nextCursor) })
@@ -322,6 +337,13 @@ try {
     'fulfillment.audit.read', 'denied', 'invalid_query')
   assert.equal((await emailActorFilter.text()).includes(piiActor), false,
     'validation errors do not echo the rejected email filter')
+  const aliasActorFilter = await operator.get(paymentRoute, { headers: searchHeaders,
+    params: queryParams(paymentFilters, undefined, { actorUserId: 'operator' }) })
+  assert.equal(aliasActorFilter.status(), 400, 'non-GUID Identity aliases are rejected as actor lookup keys')
+  await assertNewSearchWasAudited(paymentsDb, 'payments_admin_audit_search_events', aliasActorFilter,
+    'payments.audit.read', 'denied', 'invalid_query')
+  assert.equal((await aliasActorFilter.text()).includes('operator'), false,
+    'validation errors do not echo a non-GUID Identity alias')
 
   const anonymousResponse = await anonymous.get(paymentRoute, { headers: searchHeaders, params: queryParams() })
   assert.equal(anonymousResponse.status(), 401, 'anonymous callers cannot search service audits')
@@ -344,13 +366,19 @@ try {
   const today = new Date().toISOString().slice(0, 10)
   await workspace.getByLabel('From date', { exact: true }).fill(today)
   await workspace.getByLabel('Until date', { exact: true }).fill(today)
-  await workspace.getByLabel('Actor user ID', { exact: true }).fill(operatorId)
-  await workspace.getByLabel('Action', { exact: true }).fill('audit-search')
+  await workspace.getByLabel('Actor user ID', { exact: true }).fill(guidCustomerActor)
+  await workspace.getByLabel('Action', { exact: true }).fill('order-timeline-read')
+  await workspace.getByLabel('Target type', { exact: true }).fill('order')
   await workspace.getByRole('button', { name: 'Search audit events', exact: true }).click()
   await workspace.getByRole('heading', { name: 'Payments audit events', exact: true }).waitFor()
   await workspace.locator('.admin-audit-table').waitFor()
+  const paymentAuditTable = workspace.locator('.admin-audit-table')
+  await paymentAuditTable.getByText('order-timeline-read', { exact: true }).waitFor()
+  assert.equal((await paymentAuditTable.innerText()).includes(guidCustomerActor), false,
+    'the Payments Admin feed never displays the filtered customer actor GUID')
   await serviceSelect.selectOption('fulfillment')
   await workspace.getByRole('heading', { name: 'Fulfillment audit events', exact: true }).waitFor()
+  await workspace.getByLabel('Actor user ID', { exact: true }).fill('')
   await workspace.getByLabel('Action', { exact: true }).fill('return-request-list-read')
   await workspace.getByLabel('Target type', { exact: true }).fill('return-request-list')
   await workspace.getByRole('button', { name: 'Search audit events', exact: true }).click()
