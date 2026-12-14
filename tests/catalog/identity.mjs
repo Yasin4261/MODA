@@ -411,7 +411,7 @@ try {
   assert.equal(accountRecoveryGrant.status(), 204)
 
   const recoveryPanelContext = await browser.newContext({
-    baseURL, viewport: { width: 768, height: 1024 }, storageState: await operator.storageState(),
+    baseURL, viewport: { width: 768, height: 1024 }, storageState: await operator.context().storageState(),
   })
   try {
     await recoveryPanelContext.addInitScript(() => localStorage.setItem('moda.language', 'en'))
