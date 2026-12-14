@@ -362,7 +362,8 @@ async function createShipmentInSellerUi(page, card, orderId, sellerOrder, line, 
     new URL(response.url()).pathname === `/api/v1/seller/orders/${orderId}/${sellerOrder.sellerOrderId}/shipments` &&
     response.request().method() === 'POST', { timeout: 15000 })
   checkpoint(`${sellerOrder.sellerName}: submit tracking form`)
-  await form.getByRole('button', { name: 'Save tracking', exact: true }).click()
+  await form.getByRole('button', { name: 'Save tracking', exact: true }).click({ noWaitAfter: true, timeout: 15000 })
+  checkpoint(`${sellerOrder.sellerName}: tracking submit dispatched; wait for response`)
   const response = await responsePromise
   assert.equal(response.status(), 200, `${sellerOrder.sellerName} submits tracking through its order form`)
   const correlationId = response.headers()['x-correlation-id']
@@ -556,7 +557,9 @@ try {
   assert.equal(customerShipments.shipments.length, 2)
   assert.deepEqual(customerShipments.shipments.map(item => item.sellerId).sort(), ['deniz', 'kiyi'])
   assert.ok(customerShipments.shipments.every(item => item.status === 'delivered'))
-  await customer.goto(`/orders/${accepted.orderId}`)
+  checkpoint('customer: open order tracking and return page')
+  await customer.goto(`/orders/${accepted.orderId}`, { waitUntil: 'domcontentloaded' })
+  checkpoint('customer: order page DOM loaded; verify visible content')
   await customer.getByRole('heading', { name: 'Boutique shipping and tracking' }).waitFor()
   await customer.getByText(`SYN-${runId}`).waitFor()
   await customer.getByText(`KIYI-${runId}`).waitFor()
