@@ -16,6 +16,7 @@ jobs:
     env:
       MODA_RESERVATION_TTL_SECONDS: '8'
       MODA_AUTH_RATE_LIMIT: '100'
+      MODA_ADMIN_SERVICE_AUDIT_RATE_LIMIT: '50'
       MODA_TEST_SLUG: ci-boutique-jacket
       MODA_PAYMENT_SIMULATOR_ENABLED: 'true'
       MODA_SYNTHETIC_SHIPPING_ENABLED: 'true'
@@ -97,6 +98,8 @@ jobs:
         run: docker compose run --rm --entrypoint node catalog-test settlement-simulation.mjs
       - name: Verify synthetic Admin order timeline
         run: docker compose run --rm --entrypoint node catalog-test admin-order-timeline.mjs
+      - name: Verify Payments and Fulfillment Admin audit search
+        run: docker compose run --rm --entrypoint node catalog-test admin-service-audits.mjs
       - name: Verify Admin timeline fails closed when a source is unavailable
         run: |
           docker compose stop fulfillment

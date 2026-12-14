@@ -3,7 +3,8 @@ import { hasAdminCapability, hasGlobalAdminGrant, request, type Session } from '
 import { useText } from './language'
 
 type ScopeType = 'global' | 'seller' | 'product' | 'account'
-type AuditService = 'all' | 'identity' | 'catalog'
+type AuditService = 'all' | 'identity' | 'catalog' | 'payments' | 'fulfillment'
+type SearchableAuditService = Exclude<AuditService, 'all'>
 
 type AdminGrant = {
   id: string
@@ -35,6 +36,7 @@ type AuditItem = {
   id: string
   occurredAt: string
   actorUserId: string
+  actorType: string
   permission: string
   action: string
   targetType: string
@@ -69,7 +71,9 @@ const capabilityOptions: GrantCapability[] = [
   { name: 'catalog.audit.read', scopes: ['global', 'product'] },
   { name: 'payments.settlements.simulate', scopes: ['global'] },
   { name: 'payments.reconciliation.read', scopes: ['global'] },
+  { name: 'payments.audit.read', scopes: ['global'] },
   { name: 'fulfillment.returns.read', scopes: ['global'] },
+  { name: 'fulfillment.audit.read', scopes: ['global'] },
   { name: 'orders.timeline.read', scopes: ['global'] },
 ]
 
@@ -99,7 +103,8 @@ function normalizeAuditItem(item: Record<string, unknown>): AuditItem {
   return {
     id: String(item.id ?? item.eventId ?? ''),
     occurredAt: String(item.createdAt ?? item.occurredAt ?? ''),
-    actorUserId: String(item.actorUserId ?? ''),
+    actorUserId: String(item.actorUserId ?? item.actorId ?? ''),
+    actorType: String(item.actorType ?? ''),
     permission: String(item.permission ?? ''),
     action: String(item.action ?? ''),
     targetType: String(item.targetType ?? ''),
@@ -112,7 +117,7 @@ function normalizeAuditItem(item: Record<string, unknown>): AuditItem {
   }
 }
 
-function appendAuditQuery(filters: AuditFilters, cursor: string | null) {
+function appendAuditQuery(filters: AuditFilters, cursor: string | null, boundedDateRange = false) {
   const query = new URLSearchParams()
   const values: Array<[keyof AuditFilters, string]> = [
     ['actorUserId', filters.actorUserId],
@@ -124,13 +129,18 @@ function appendAuditQuery(filters: AuditFilters, cursor: string | null) {
   ]
   for (const [key, value] of values) if (value.trim()) query.set(key, value.trim())
   if (filters.from) query.set('from', `${filters.from}T00:00:00.000Z`)
-  if (filters.until) query.set('until', `${filters.until}T23:59:59.999Z`)
+  if (filters.until) {
+    const until = new Date(`${filters.until}T00:00:00.000Z`)
+    if (boundedDateRange) until.setUTCDate(until.getUTCDate() + 1)
+    else until.setUTCHours(23, 59, 59, 999)
+    query.set('until', until.toISOString())
+  }
   if (cursor) query.set('cursor', cursor)
   query.set('limit', '25')
   return query.toString()
 }
 
-function AuditTable({ service, feed }: { service: 'Identity' | 'Catalog'; feed: AuditFeed }) {
+function AuditTable({ service, feed }: { service: 'Identity' | 'Catalog' | 'Payments' | 'Fulfillment'; feed: AuditFeed }) {
   const t = useText()
   return <section className="workspace admin-audit-feed" aria-labelledby={`admin-${service.toLowerCase()}-audit-heading`}>
     <h3 id={`admin-${service.toLowerCase()}-audit-heading`}>{t(`${service} audit events`)}</h3>
@@ -152,7 +162,7 @@ function AuditTable({ service, feed }: { service: 'Identity' | 'Catalog'; feed: 
         </tr></thead>
         <tbody>{feed.items.map(item => <tr key={`${service}-${item.id}-${item.occurredAt}`}>
           <td>{displayDate(item.occurredAt)}</td>
-          <td>{item.actorUserId}</td>
+          <td>{item.actorUserId || item.actorType || '—'}</td>
           <td>{item.permission}</td>
           <td>{item.action}</td>
           <td>{displayValue(item.targetType)}{item.targetId ? ` · ${item.targetId}` : ''}</td>
@@ -175,7 +185,9 @@ export function AdminAccess({ session, initialTargetUserId = '' }: AdminAccessPr
   const canManageGrants = hasGlobalAdminGrant(session, 'identity.grants.manage')
   const canReadIdentityAudit = hasAdminCapability(session, 'identity.audit.read')
   const canReadCatalogAudit = hasAdminCapability(session, 'catalog.audit.read')
-  const canReadAnyAudit = canReadIdentityAudit || canReadCatalogAudit
+  const canReadPaymentsAudit = hasGlobalAdminGrant(session, 'payments.audit.read')
+  const canReadFulfillmentAudit = hasGlobalAdminGrant(session, 'fulfillment.audit.read')
+  const canReadAnyAudit = canReadIdentityAudit || canReadCatalogAudit || canReadPaymentsAudit || canReadFulfillmentAudit
   const [targetUserId, setTargetUserId] = useState(initialTargetUserId)
   const [grants, setGrants] = useState<AdminGrant[]>([])
   const [grantsLoading, setGrantsLoading] = useState(false)
@@ -194,11 +206,19 @@ export function AdminAccess({ session, initialTargetUserId = '' }: AdminAccessPr
   const [auditService, setAuditService] = useState<AuditService>('all')
   const [identityCursor, setIdentityCursor] = useState<string | null>(null)
   const [catalogCursor, setCatalogCursor] = useState<string | null>(null)
+  const [paymentsCursor, setPaymentsCursor] = useState<string | null>(null)
+  const [fulfillmentCursor, setFulfillmentCursor] = useState<string | null>(null)
   const [identityHistory, setIdentityHistory] = useState<Array<string | null>>([])
   const [catalogHistory, setCatalogHistory] = useState<Array<string | null>>([])
+  const [paymentsHistory, setPaymentsHistory] = useState<Array<string | null>>([])
+  const [fulfillmentHistory, setFulfillmentHistory] = useState<Array<string | null>>([])
+  const [draftCaseReference, setDraftCaseReference] = useState('')
+  const [appliedCaseReference, setAppliedCaseReference] = useState('')
   const [auditRefresh, setAuditRefresh] = useState(0)
   const [identityFeed, setIdentityFeed] = useState<AuditFeed>(emptyFeed)
   const [catalogFeed, setCatalogFeed] = useState<AuditFeed>(emptyFeed)
+  const [paymentsFeed, setPaymentsFeed] = useState<AuditFeed>(emptyFeed)
+  const [fulfillmentFeed, setFulfillmentFeed] = useState<AuditFeed>(emptyFeed)
 
   const selectedCapability = useMemo(
     () => capabilityOptions.find(option => option.name === capability) ?? capabilityOptions[0],
@@ -294,20 +314,52 @@ export function AdminAccess({ session, initialTargetUserId = '' }: AdminAccessPr
   useEffect(() => {
     if (session.role !== 'Admin') return
     const controller = new AbortController()
-    const services: Array<'identity' | 'catalog'> = auditService === 'all'
-      ? [
-          ...(canReadIdentityAudit ? ['identity' as const] : []),
-          ...(canReadCatalogAudit ? ['catalog' as const] : []),
-        ]
+    const access = {
+      identity: canReadIdentityAudit,
+      catalog: canReadCatalogAudit,
+      payments: canReadPaymentsAudit,
+      fulfillment: canReadFulfillmentAudit,
+    }
+    const feeds = {
+      identity: [identityFeed, setIdentityFeed] as const,
+      catalog: [catalogFeed, setCatalogFeed] as const,
+      payments: [paymentsFeed, setPaymentsFeed] as const,
+      fulfillment: [fulfillmentFeed, setFulfillmentFeed] as const,
+    }
+    const cursors: Record<SearchableAuditService, string | null> = {
+      identity: identityCursor, catalog: catalogCursor, payments: paymentsCursor, fulfillment: fulfillmentCursor,
+    }
+    const services: SearchableAuditService[] = auditService === 'all'
+      ? (Object.keys(access) as SearchableAuditService[]).filter(service => access[service])
       : [auditService]
-    if (!canReadIdentityAudit) setIdentityFeed({ ...emptyFeed, error: t('You do not have permission to read Identity audit events.') })
-    if (!canReadCatalogAudit) setCatalogFeed({ ...emptyFeed, error: t('You do not have permission to read Catalog audit events.') })
+    const serviceNames: Record<SearchableAuditService, string> = {
+      identity: 'Identity', catalog: 'Catalog', payments: 'Payments', fulfillment: 'Fulfillment',
+    }
     for (const service of services) {
-      const cursor = service === 'identity' ? identityCursor : catalogCursor
-      const setFeed = service === 'identity' ? setIdentityFeed : setCatalogFeed
+      const setFeed = feeds[service][1]
+      if (!access[service]) {
+        setFeed({ ...emptyFeed, error: t(`You do not have permission to read ${serviceNames[service]} audit events.`) })
+        continue
+      }
+      const isServiceOwnedFeed = service === 'payments' || service === 'fulfillment'
+      if (isServiceOwnedFeed && !appliedCaseReference.trim()) {
+        setFeed({ ...emptyFeed, error: t('Enter a support case reference to search this service feed.') })
+        continue
+      }
+      if (isServiceOwnedFeed && (!appliedFilters.from || !appliedFilters.until || appliedFilters.from > appliedFilters.until)) {
+        setFeed({ ...emptyFeed, error: t('Set a valid From and Until date for a bounded service audit search.') })
+        continue
+      }
+      const cursor = cursors[service]
       setFeed(current => ({ ...current, loading: true, error: '' }))
-      const path = service === 'identity' ? 'admin/audit-events' : 'admin/catalog/audit-events'
-      request(`${path}?${appendAuditQuery(appliedFilters, cursor)}`, 'GET', undefined, { signal: controller.signal })
+      const path = service === 'identity' ? 'admin/audit-events' : service === 'catalog'
+        ? 'admin/catalog/audit-events' : `admin/${service}/audit-events`
+      const headers = isServiceOwnedFeed ? {
+        'X-Moda-Case-Reference': appliedCaseReference.trim(),
+        'X-Moda-Reason-Code': 'admin_audit_search_review',
+      } : undefined
+      request(`${path}?${appendAuditQuery(appliedFilters, cursor, isServiceOwnedFeed)}`, 'GET', undefined,
+        { signal: controller.signal, headers })
         .then(async response => {
           const data = await response.json() as { items?: Record<string, unknown>[]; nextCursor?: string | null }
           if (controller.signal.aborted) return
@@ -324,8 +376,9 @@ export function AdminAccess({ session, initialTargetUserId = '' }: AdminAccessPr
         })
     }
     return () => controller.abort()
-  }, [appliedFilters, auditService, auditRefresh, catalogCursor, identityCursor, session.role,
-    canReadIdentityAudit, canReadCatalogAudit, t])
+  }, [appliedFilters, appliedCaseReference, auditService, auditRefresh, catalogCursor, fulfillmentCursor,
+    identityCursor, paymentsCursor, session.role, canReadIdentityAudit, canReadCatalogAudit,
+    canReadPaymentsAudit, canReadFulfillmentAudit, t])
 
   function updateFilter(key: keyof AuditFilters, value: string) {
     setDraftFilters(current => ({ ...current, [key]: value }))
@@ -335,46 +388,74 @@ export function AdminAccess({ session, initialTargetUserId = '' }: AdminAccessPr
     event.preventDefault()
     if (draftFilters.from && draftFilters.until && draftFilters.from > draftFilters.until) return
     setAppliedFilters({ ...draftFilters })
+    setAppliedCaseReference(draftCaseReference.trim())
     setIdentityCursor(null)
     setCatalogCursor(null)
+    setPaymentsCursor(null)
+    setFulfillmentCursor(null)
     setIdentityHistory([])
     setCatalogHistory([])
+    setPaymentsHistory([])
+    setFulfillmentHistory([])
     setAuditRefresh(value => value + 1)
   }
 
   function resetAuditFilters() {
     setDraftFilters(emptyFilters)
     setAppliedFilters(emptyFilters)
+    setDraftCaseReference('')
+    setAppliedCaseReference('')
     setIdentityCursor(null)
     setCatalogCursor(null)
+    setPaymentsCursor(null)
+    setFulfillmentCursor(null)
     setIdentityHistory([])
     setCatalogHistory([])
+    setPaymentsHistory([])
+    setFulfillmentHistory([])
     setAuditRefresh(value => value + 1)
   }
 
-  function nextAuditPage(service: 'identity' | 'catalog') {
-    const feed = service === 'identity' ? identityFeed : catalogFeed
+  function nextAuditPage(service: SearchableAuditService) {
+    const feed = service === 'identity' ? identityFeed : service === 'catalog' ? catalogFeed :
+      service === 'payments' ? paymentsFeed : fulfillmentFeed
     if (!feed.nextCursor) return
     if (service === 'identity') {
       setIdentityHistory(history => [...history, identityCursor])
       setIdentityCursor(feed.nextCursor)
-    } else {
+    } else if (service === 'catalog') {
       setCatalogHistory(history => [...history, catalogCursor])
       setCatalogCursor(feed.nextCursor)
+    } else if (service === 'payments') {
+      setPaymentsHistory(history => [...history, paymentsCursor])
+      setPaymentsCursor(feed.nextCursor)
+    } else {
+      setFulfillmentHistory(history => [...history, fulfillmentCursor])
+      setFulfillmentCursor(feed.nextCursor)
     }
   }
 
-  function previousAuditPage(service: 'identity' | 'catalog') {
+  function previousAuditPage(service: SearchableAuditService) {
     if (service === 'identity') {
       const previous = identityHistory.at(-1)
       if (identityHistory.length === 0) return
       setIdentityHistory(history => history.slice(0, -1))
       setIdentityCursor(previous ?? null)
-    } else {
+    } else if (service === 'catalog') {
       const previous = catalogHistory.at(-1)
       if (catalogHistory.length === 0) return
       setCatalogHistory(history => history.slice(0, -1))
       setCatalogCursor(previous ?? null)
+    } else if (service === 'payments') {
+      const previous = paymentsHistory.at(-1)
+      if (paymentsHistory.length === 0) return
+      setPaymentsHistory(history => history.slice(0, -1))
+      setPaymentsCursor(previous ?? null)
+    } else {
+      const previous = fulfillmentHistory.at(-1)
+      if (fulfillmentHistory.length === 0) return
+      setFulfillmentHistory(history => history.slice(0, -1))
+      setFulfillmentCursor(previous ?? null)
     }
   }
 
@@ -448,13 +529,22 @@ export function AdminAccess({ session, initialTargetUserId = '' }: AdminAccessPr
             setAuditService(event.target.value as AuditService)
             setIdentityCursor(null)
             setCatalogCursor(null)
+            setPaymentsCursor(null)
+            setFulfillmentCursor(null)
             setIdentityHistory([])
             setCatalogHistory([])
+            setPaymentsHistory([])
+            setFulfillmentHistory([])
           }}>
             <option value="all">{t('All services')}</option>
             {canReadIdentityAudit && <option value="identity">Identity</option>}
             {canReadCatalogAudit && <option value="catalog">Catalog</option>}
+            {canReadPaymentsAudit && <option value="payments">Payments</option>}
+            {canReadFulfillmentAudit && <option value="fulfillment">Fulfillment</option>}
           </select>
+        </label>
+        <label>{t('Support case reference')}
+          <input value={draftCaseReference} onChange={event => setDraftCaseReference(event.target.value)} maxLength={64} autoComplete="off" />
         </label>
         <label>{t('Actor user ID')}<input value={draftFilters.actorUserId} onChange={event => updateFilter('actorUserId', event.target.value)} /></label>
         <label>{t('Action')}<input value={draftFilters.action} onChange={event => updateFilter('action', event.target.value)} /></label>
@@ -470,8 +560,9 @@ export function AdminAccess({ session, initialTargetUserId = '' }: AdminAccessPr
         <label>{t('From date')}<input type="date" value={draftFilters.from} onChange={event => updateFilter('from', event.target.value)} /></label>
         <label>{t('Until date')}<input type="date" value={draftFilters.until} onChange={event => updateFilter('until', event.target.value)} /></label>
         <label>{t('Correlation ID')}<input value={draftFilters.correlationId} onChange={event => updateFilter('correlationId', event.target.value)} /></label>
+        <p className="admin-audit-hint">{t('Payments and Fulfillment searches require a support case reference and a date range of at most 90 days.')}</p>
         <div className="editor-actions">
-          <button type="submit" disabled={identityFeed.loading || catalogFeed.loading}>{t('Search audit events')}</button>
+          <button type="submit" disabled={identityFeed.loading || catalogFeed.loading || paymentsFeed.loading || fulfillmentFeed.loading}>{t('Search audit events')}</button>
           <button type="button" onClick={resetAuditFilters}>{t('Reset filters')}</button>
         </div>
         {draftFilters.from && draftFilters.until && draftFilters.from > draftFilters.until && <p role="alert">{t('The From date must be on or before the Until date.')}</p>}
@@ -491,6 +582,20 @@ export function AdminAccess({ session, initialTargetUserId = '' }: AdminAccessPr
       <div className="editor-actions">
         <button type="button" disabled={catalogHistory.length === 0 || catalogFeed.loading} onClick={() => previousAuditPage('catalog')}>{t('Previous service page')}</button>
         <button type="button" disabled={!catalogFeed.nextCursor || catalogFeed.loading} onClick={() => nextAuditPage('catalog')}>{t('Next service page')}</button>
+      </div>
+    </>}
+    {canReadPaymentsAudit && (auditService === 'all' || auditService === 'payments') && <>
+      <AuditTable service="Payments" feed={paymentsFeed} />
+      <div className="editor-actions">
+        <button type="button" disabled={paymentsHistory.length === 0 || paymentsFeed.loading} onClick={() => previousAuditPage('payments')}>{t('Previous service page')}</button>
+        <button type="button" disabled={!paymentsFeed.nextCursor || paymentsFeed.loading} onClick={() => nextAuditPage('payments')}>{t('Next service page')}</button>
+      </div>
+    </>}
+    {canReadFulfillmentAudit && (auditService === 'all' || auditService === 'fulfillment') && <>
+      <AuditTable service="Fulfillment" feed={fulfillmentFeed} />
+      <div className="editor-actions">
+        <button type="button" disabled={fulfillmentHistory.length === 0 || fulfillmentFeed.loading} onClick={() => previousAuditPage('fulfillment')}>{t('Previous service page')}</button>
+        <button type="button" disabled={!fulfillmentFeed.nextCursor || fulfillmentFeed.loading} onClick={() => nextAuditPage('fulfillment')}>{t('Next service page')}</button>
       </div>
     </>}
   </div>
