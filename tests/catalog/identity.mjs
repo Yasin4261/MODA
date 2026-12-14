@@ -424,6 +424,10 @@ try {
     await recoveryPanel.getByRole('heading', { name: 'Admin MFA recovery', exact: true }).waitFor()
     await recoveryPanel.getByLabel('Independent identity check completed').waitFor()
     await recoveryPanel.getByLabel('Opaque evidence reference').waitFor()
+    const recoveryCaseInput = recoveryPanel.getByLabel('Support case reference')
+    await recoveryCaseInput.fill('ORDER_4111_1111_1111_1111')
+    assert.equal(await recoveryCaseInput.evaluate(input => input.validity.valid), false,
+      'MFA recovery blocks payment-number-like case references but keeps the evidence reference separate')
     await recoveryPanel.getByLabel('Target account ID').fill(recoveryTargetUserId)
     await recoveryPanel.getByText('You have recovery permission for this target account.', { exact: true }).waitFor()
   } finally {
@@ -431,6 +435,13 @@ try {
   }
 
   const recoveryCase = 'CASE-MFA-' + slug
+  const invalidPaymentLikeCase = await operator.request.post(
+    '/api/v1/admin/accounts/' + recoveryTargetUserId + '/mfa-recovery', { headers, data: {
+      caseReference: 'ORDER-4111-1111-1111-1111', reason: 'Reject unsafe case context',
+      verificationMethod: 'existing_account_records', verificationReference: 'record-check-' + slug,
+    } })
+  assert.equal(invalidPaymentLikeCase.status(), 400,
+    'Identity rejects payment-number-like case references before starting MFA recovery')
   const incompleteRecoveryEvidence = await operator.request.post(
     '/api/v1/admin/accounts/' + recoveryTargetUserId + '/mfa-recovery', { headers, data: {
       caseReference: recoveryCase, reason: 'Verify missing independent evidence is rejected',

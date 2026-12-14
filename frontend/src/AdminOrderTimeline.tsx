@@ -284,7 +284,7 @@ export function AdminOrderTimeline({ session }: { session: Session }) {
       </label>
       <label htmlFor={`${id}-case`}>{t('Support case reference')}
         <input id={`${id}-case`} name="caseReference" type="text" required minLength={3} maxLength={64}
-          pattern="(?!.*[0-9](?:[._\\-]?[0-9]){11})[A-Za-z0-9][A-Za-z0-9._\\-]{1,62}[A-Za-z0-9]"
+          pattern="(?!.*[0-9](?:[._\x2d]?[0-9]){11})[A-Za-z0-9][A-Za-z0-9._\x2d]{1,62}[A-Za-z0-9]"
           autoComplete="off" spellCheck={false}
           value={caseReference} aria-describedby={`${id}-case-help`} onChange={event => setCaseReference(event.target.value)} />
         <small id={`${id}-case-help`}>{t('Use an opaque reference with letters, numbers, dots, dashes, or underscores. Do not include personal or payment data; sequences of 12 or more digits are rejected even with separators.')}</small>

@@ -338,15 +338,14 @@ public static class AdminCustomerEndpoints
             ? correlationId
             : Guid.NewGuid().ToString("N");
 
-    private static bool ValidCase(string? value) => value is { Length: >= 3 and <= 64 } &&
-        value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.' or ':' or '/');
+    private static bool ValidCase(string? value) => IdentityCaseReferenceRules.IsAdminCustomerReference(value);
 
     private static bool ValidReason(string? value) => value is { Length: >= 5 and <= 400 };
 
     private static bool ValidAccountId(string value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 450;
 
     private static string AuditReason(string? caseReference, string? reason) =>
-        $"case:{caseReference?.Trim()}; {reason?.Trim()}";
+        $"case:{IdentityCaseReferenceRules.NormalizeAdminCustomerReference(caseReference?.Trim())}; {reason?.Trim()}";
 
     private static string QueryReference(string query) =>
         "lookup:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(query.ToLowerInvariant()))).ToLowerInvariant();

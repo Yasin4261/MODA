@@ -1248,7 +1248,7 @@ app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery", async (
         Id = Guid.NewGuid(),
         TargetUserId = targetUserId,
         RequestedByAdminUserId = actorId,
-        CaseReference = requestInput.CaseReference,
+        CaseReference = IdentityCaseReferenceRules.NormalizeMfaRecoveryReference(requestInput.CaseReference),
         Reason = requestInput.Reason,
         VerificationMethod = requestInput.VerificationMethod,
         VerificationReference = requestInput.VerificationReference,
@@ -1310,7 +1310,7 @@ app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery", async (
     {
         await database.SaveChangesAsync(cancellationToken);
         await email.SendMfaRecoveryChallengeAsync(target.Email!, target.DisplayName,
-            requestInput.CaseReference, challengeCode, cancellationToken);
+            recoveryRequest.CaseReference, challengeCode, cancellationToken);
         database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
             "mfa-recovery-challenge-sent", "account", targetUserId, AdminScopes.Account, targetUserId,
             MfaRecoveryAuditReason(recoveryRequest), "succeeded", CorrelationId(context), now));
@@ -1418,7 +1418,8 @@ app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery/{recoveryRequest
     {
         database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
             "mfa-recovery-completion-denied", "account", targetUserId, AdminScopes.Account, targetUserId,
-            input.CaseReference, recoveryRequest is null ? "not-found" : "denied", correlationId));
+            IdentityCaseReferenceRules.NormalizeMfaRecoveryReference(input.CaseReference),
+            recoveryRequest is null ? "not-found" : "denied", correlationId));
         await database.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return Results.Unauthorized();
@@ -1487,7 +1488,8 @@ app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery/{recoveryRequest
             recoveryRequest.CaseReference, CancellationToken.None);
         database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
             "mfa-recovery-owner-notified", "account", targetUserId, AdminScopes.Account, targetUserId,
-            recoveryRequest.CaseReference, "succeeded", correlationId));
+            IdentityCaseReferenceRules.NormalizeMfaRecoveryReference(recoveryRequest.CaseReference),
+            "succeeded", correlationId));
         await database.SaveChangesAsync(CancellationToken.None);
         return Results.NoContent();
     }
@@ -1496,7 +1498,9 @@ app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery/{recoveryRequest
         logger.LogWarning("MFA recovery owner notification failed ({ExceptionType}).", exception.GetType().Name);
         database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
             "mfa-recovery-owner-notification-failed", "account", targetUserId,
-            AdminScopes.Account, targetUserId, recoveryRequest.CaseReference, "failed", correlationId));
+            AdminScopes.Account, targetUserId,
+            IdentityCaseReferenceRules.NormalizeMfaRecoveryReference(recoveryRequest.CaseReference),
+            "failed", correlationId));
         await database.SaveChangesAsync(CancellationToken.None);
         return Results.Accepted(value: new { resetCompleted = true, ownerNotified = false });
     }
@@ -1755,8 +1759,10 @@ static string CreateMfaRecoveryCode() => Convert.ToBase64String(RandomNumberGene
     .TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
 static bool IsMfaRecoveryReference(string? value, int maximumLength) =>
-    value is not null && value.Length > 0 && value.Length <= maximumLength &&
-    Regex.IsMatch(value, @"\A[A-Za-z0-9][A-Za-z0-9._:/-]*\z", RegexOptions.CultureInvariant);
+    IdentityCaseReferenceRules.IsMfaRecoveryReference(value, maximumLength);
+
+static bool IsMfaVerificationReference(string? value, int maximumLength) =>
+    IdentityCaseReferenceRules.IsMfaVerificationReference(value, maximumLength);
 
 static bool TryNormalizeMfaRecoveryInput(MfaRecoveryRequestInput input, out NormalizedMfaRecoveryInput normalized)
 {
@@ -1767,7 +1773,7 @@ static bool TryNormalizeMfaRecoveryInput(MfaRecoveryRequestInput input, out Norm
     if (!IsMfaRecoveryReference(caseReference, 64) ||
         reason is null || reason.Length is < 8 or > 200 || reason.Contains('\r') || reason.Contains('\n') ||
         verificationMethod is null || !MfaRecoveryPolicy.VerificationMethods.Contains(verificationMethod) ||
-        !IsMfaRecoveryReference(verificationReference, 96))
+        !IsMfaVerificationReference(verificationReference, 96))
     {
         normalized = default!;
         return false;
@@ -1778,7 +1784,7 @@ static bool TryNormalizeMfaRecoveryInput(MfaRecoveryRequestInput input, out Norm
 }
 
 static string MfaRecoveryAuditReason(MfaRecoveryRequest recoveryRequest) =>
-    $"case={recoveryRequest.CaseReference}; method={recoveryRequest.VerificationMethod}; " +
+    $"case={IdentityCaseReferenceRules.NormalizeMfaRecoveryReference(recoveryRequest.CaseReference)}; method={recoveryRequest.VerificationMethod}; " +
     $"verification={recoveryRequest.VerificationReference}; reason={recoveryRequest.Reason}";
 
 static int MfaChallengeLifetime(IConfiguration configuration) =>

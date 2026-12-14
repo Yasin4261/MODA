@@ -59,6 +59,12 @@ try {
     'X-Moda-Case-Reference': `CASE-${runId}`,
     'X-Moda-Case-Reason': 'Customer requested an account access review',
   }
+  const invalidCaseReference = await operator.get('/api/v1/admin/customers', {
+    params: { q: runId, limit: 10 },
+    headers: { ...supportContext, 'X-Moda-Case-Reference': 'ORDER-4111-1111-1111-1111' },
+  })
+  assert.equal(invalidCaseReference.status(), 400,
+    'Identity rejects case references containing payment-number-like digit sequences')
   assert.equal((await operator.get(targetPath, { headers: supportContext })).status(), 403,
     'an Admin without customer read grant cannot view account data')
   assert.equal((await operator.post(`${targetPath}/status-transitions`, {
@@ -104,7 +110,11 @@ try {
       const workspace = page.locator('.admin-customer-workspace')
       await workspace.getByRole('heading', { name: 'Customer support', exact: true }).waitFor()
       await workspace.getByLabel('Name, email, phone, or account ID').fill(runId)
-      await workspace.getByLabel('Support case reference').fill(`CASE-${runId}`)
+      const caseReferenceInput = workspace.getByLabel('Support case reference')
+      await caseReferenceInput.fill('ORDER.4111.1111.1111.1111')
+      assert.equal(await caseReferenceInput.evaluate(input => input.validity.valid), false,
+        'the customer support form blocks payment-number-like case references')
+      await caseReferenceInput.fill(`CASE-${runId}`)
       await workspace.getByLabel('Access reason').fill('Customer account support check')
       await workspace.locator('.admin-customer-search').getByRole('button', { name: 'Search', exact: true }).click()
       const row = workspace.locator('.admin-customer-result').filter({ hasText: 'Fixture one' })

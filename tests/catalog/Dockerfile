@@ -12,4 +12,5 @@ COPY backend/Moda.Checkout/Migrations/005_admin_order_timeline.sql ./
 COPY backend/Moda.Checkout/Migrations/007_admin_case_reference_safety.sql ./
 COPY backend/Moda.Fulfillment/Migrations/003_admin_order_timeline.sql ./
 COPY backend/Moda.Fulfillment/Migrations/005_admin_case_reference_safety.sql ./
+COPY backend/Moda.Identity/Migrations/014_admin_case_reference_safety.sql ./
 ENTRYPOINT ["node", "journey.mjs"]

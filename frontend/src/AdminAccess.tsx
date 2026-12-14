@@ -545,7 +545,7 @@ export function AdminAccess({ session, initialTargetUserId = '' }: AdminAccessPr
         </label>
         <label>{t('Support case reference')}
           <input value={draftCaseReference} onChange={event => setDraftCaseReference(event.target.value)}
-            maxLength={64} pattern="(?!.*[0-9](?:[._\\-]?[0-9]){11})[A-Za-z0-9][A-Za-z0-9._\\-]{1,62}[A-Za-z0-9]"
+            maxLength={64} pattern="(?!.*[0-9](?:[._\x2d]?[0-9]){11})[A-Za-z0-9][A-Za-z0-9._\x2d]{1,62}[A-Za-z0-9]"
             autoComplete="off" />
         </label>
         <label>{t('Actor user ID')}<input value={draftFilters.actorUserId} onChange={event => updateFilter('actorUserId', event.target.value)} /></label>

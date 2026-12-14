@@ -36,6 +36,7 @@ services:
       - CHECKOUT_TEST_DB_PASSWORD=${CHECKOUT_PASSWORD:-checkout-local}
       - FULFILLMENT_TEST_DB_PASSWORD=${FULFILLMENT_PASSWORD:-fulfillment-local}
       - PAYMENTS_TEST_DB_PASSWORD=${PAYMENTS_PASSWORD:-payments-local}
+      - IDENTITY_TEST_DB_PASSWORD=${IDENTITY_PASSWORD:-identity-local}
     volumes:
       - payments-test-state:/teststate
 

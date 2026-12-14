@@ -42,6 +42,14 @@ const fulfillmentDb = new pg.Client({
   password: process.env.FULFILLMENT_TEST_DB_PASSWORD || 'fulfillment-local',
   connectionTimeoutMillis: 5000,
 })
+const identityDb = new pg.Client({
+  host: process.env.IDENTITY_TEST_DB_HOST || 'identity-db',
+  port: Number(process.env.IDENTITY_TEST_DB_PORT || 5432),
+  database: process.env.IDENTITY_TEST_DB_NAME || 'identity',
+  user: process.env.IDENTITY_TEST_DB_USER || 'identity',
+  password: process.env.IDENTITY_TEST_DB_PASSWORD || 'identity-local',
+  connectionTimeoutMillis: 5000,
+})
 
 const route = '/api/v1/admin/payment-exceptions'
 const capability = 'payments.reconciliation.read'
@@ -58,6 +66,7 @@ let capabilityGranted = false
 let paymentsDbConnected = false
 let checkoutDbConnected = false
 let fulfillmentDbConnected = false
+let identityDbConnected = false
 
 function signEvent(event) {
   const canonical = [event.eventId, event.attemptId, String(event.amountMinor), event.currency, event.outcome].join('\n')
@@ -352,14 +361,78 @@ async function verifyAllServiceCaseReferenceMigrations() {
     })
 }
 
+async function verifyIdentityCaseReferenceMigration() {
+  const schema = `identity_case_${randomUUID().replaceAll('-', '')}`
+  const migration = await readFile(new URL('./014_admin_case_reference_safety.sql', import.meta.url), 'utf8')
+  await identityDb.query('BEGIN')
+  try {
+    await identityDb.query(`CREATE SCHEMA ${schema}`)
+    await identityDb.query(`SET LOCAL search_path TO ${schema}`)
+    await identityDb.query(`CREATE TABLE mfa_recovery_requests ("CaseReference" varchar(64) NOT NULL)`)
+    await identityDb.query(`CREATE TABLE admin_audit_events (
+      "Action" varchar(64) NOT NULL, "Reason" varchar(500)
+    )`)
+    await identityDb.query(`CREATE TABLE mfa_audit_events ("Reason" varchar(500))`)
+    await identityDb.query(`INSERT INTO mfa_recovery_requests ("CaseReference")
+      VALUES ('ORDER-4111-1111-1111-1111')`)
+    await identityDb.query(`INSERT INTO admin_audit_events ("Action","Reason") VALUES
+      ('customer-search','case:ORDER-4111-1111-1111-1111; customer support review'),
+      ('mfa-recovery-completed','case=ORDER_4111_1111_1111_1111; method=existing_account_records; verification=EVIDENCE-411111111111; reason=owner verified'),
+      ('mfa-recovery-completion-denied','CASE-4111-1111-1111-1111'),
+      ('mfa-recovery-owner-notified','ORDER.4111.1111.1111.1111')`)
+    await identityDb.query(`INSERT INTO mfa_audit_events ("Reason") VALUES
+      ('case=ORDER.4111.1111.1111.1111; method=existing_account_records; verification=EVIDENCE-411111111111; reason=owner verified')`)
+
+    await identityDb.query(migration)
+    const recovery = await identityDb.query('SELECT "CaseReference" FROM mfa_recovery_requests')
+    assert.equal(recovery.rows[0]?.CaseReference, 'legacy-case',
+      'Identity migration scrubs unsafe structured MFA recovery case references')
+    const adminReasons = await identityDb.query('SELECT "Action","Reason" FROM admin_audit_events ORDER BY "Action"')
+    assert.equal(adminReasons.rowCount, 4)
+    assert.ok(adminReasons.rows.every(row => !row.Reason?.includes('4111')),
+      'Identity migration scrubs historic case references from Admin audit reasons')
+    assert.ok(adminReasons.rows.find(row => row.Action === 'customer-search')?.Reason?.startsWith('case:legacy-case;'))
+    assert.ok(adminReasons.rows.find(row => row.Action === 'mfa-recovery-completed')?.Reason?.startsWith('case=legacy-case;'))
+    assert.equal(adminReasons.rows.find(row => row.Action === 'mfa-recovery-owner-notified')?.Reason, 'legacy-case',
+      'Identity migration scrubs raw MFA owner-notification audit references')
+    assert.equal(adminReasons.rows.find(row => row.Action === 'mfa-recovery-completion-denied')?.Reason, 'legacy-case',
+      'Identity migration scrubs raw denied MFA completion audit references')
+    const mfaReasons = await identityDb.query('SELECT "Reason" FROM mfa_audit_events')
+    assert.equal(mfaReasons.rows[0]?.Reason,
+      'case=legacy-case; method=existing_account_records; verification=EVIDENCE-411111111111; reason=owner verified',
+      'Identity migration preserves MFA evidence references and reason suffixes')
+
+    for (const [index, unsafeCaseReference] of [
+      'CASE-4111-1111-1111-1111',
+      'CASE.4111.1111.1111.1111',
+      'CASE_4111_1111_1111_1111',
+    ].entries()) {
+      const savepoint = `identity_unsafe_reference_${index}`
+      await identityDb.query(`SAVEPOINT ${savepoint}`)
+      try {
+        await assert.rejects(() => identityDb.query(`INSERT INTO mfa_recovery_requests ("CaseReference")
+          VALUES ($1)`, [unsafeCaseReference]), error => error.code === '23514',
+        'Identity database rejects new payment-number-like MFA recovery references')
+      } finally {
+        await identityDb.query(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+        await identityDb.query(`RELEASE SAVEPOINT ${savepoint}`)
+      }
+    }
+  } finally {
+    await identityDb.query('ROLLBACK')
+  }
+}
+
 try {
   await Promise.all([
     paymentsDb.connect().then(() => { paymentsDbConnected = true }),
     checkoutDb.connect().then(() => { checkoutDbConnected = true }),
     fulfillmentDb.connect().then(() => { fulfillmentDbConnected = true }),
+    identityDb.connect().then(() => { identityDbConnected = true }),
   ])
   await verifyLegacyAuditMigration()
   await verifyAllServiceCaseReferenceMigrations()
+  await verifyIdentityCaseReferenceMigration()
   const auditColumns = await paymentsDb.query(`
     SELECT column_name, data_type, character_maximum_length
     FROM information_schema.columns
@@ -685,5 +758,6 @@ try {
   if (paymentsDbConnected) cleanup.push(paymentsDb.end())
   if (checkoutDbConnected) cleanup.push(checkoutDb.end())
   if (fulfillmentDbConnected) cleanup.push(fulfillmentDb.end())
+  if (identityDbConnected) cleanup.push(identityDb.end())
   await Promise.all(cleanup)
 }

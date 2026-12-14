@@ -26,7 +26,7 @@ type ReturnRequestPage = {
   limit: number
 }
 
-const caseReferencePattern = '(?!.*[0-9](?:[._\\-]?[0-9]){11})[A-Za-z0-9][A-Za-z0-9._\\-]{1,62}[A-Za-z0-9]'
+const caseReferencePattern = '(?!.*[0-9](?:[._\\x2d]?[0-9]){11})[A-Za-z0-9][A-Za-z0-9._\\x2d]{1,62}[A-Za-z0-9]'
 
 function formatDate(value: string, language: 'tr' | 'en') {
   const date = new Date(value)

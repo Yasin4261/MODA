@@ -5,6 +5,7 @@ import './admin-mfa-recovery.css'
 type Language = 'tr' | 'en'
 type VerificationMethod = 'in_person_id_review' | 'on_file_phone_callback' | 'existing_account_records'
 type RecoveryChallenge = { recoveryRequestId: string; expiresAt: string }
+const caseReferencePattern = '(?!.*[0-9](?:[._\\x2d]?[0-9]){11})[A-Za-z0-9][A-Za-z0-9._\\x2d]{1,62}[A-Za-z0-9]'
 
 const copy = {
   tr: {
@@ -154,7 +155,7 @@ export function AdminMfaRecovery({ session, language = 'tr' }: { session: Sessio
       </p>}
       <div className="admin-mfa-recovery-grid">
         <label>{t.case}
-          <input required minLength={3} maxLength={64} pattern="[A-Za-z0-9][A-Za-z0-9._:/-]*" value={caseReference}
+          <input required minLength={3} maxLength={64} pattern={caseReferencePattern} value={caseReference}
             disabled={challenge !== null && !challengeExpired}
             onChange={event => setCaseReference(event.target.value)} />
         </label>
