@@ -110,7 +110,9 @@ try {
       const row = workspace.locator('.admin-customer-result').filter({ hasText: 'Fixture one' })
       await row.waitFor()
       await row.getByRole('button', { name: 'Open for this case', exact: true }).click()
-      await workspace.locator('.admin-customer-details').getByText(first.email, { exact: true }).waitFor()
+      const emailDetail = workspace.locator('.admin-customer-details dl > div')
+        .filter({ hasText: 'Email' }).locator('dd')
+      await emailDetail.getByText(first.email, { exact: false }).waitFor()
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
         `Admin customer support fits ${viewport.width}px without horizontal scrolling`)
     } finally { await page.close() }
