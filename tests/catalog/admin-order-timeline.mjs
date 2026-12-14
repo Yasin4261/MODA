@@ -58,6 +58,17 @@ function safeHeaders(caseValue = caseReference, reason = reasonCode) {
   return { ...marker, 'X-Moda-Case-Reference': caseValue, 'X-Moda-Reason-Code': reason }
 }
 
+async function assertConstraintViolationInSavepoint(db, query, values, message) {
+  const savepoint = 'expected_constraint_violation'
+  await db.query('SAVEPOINT ' + savepoint)
+  try {
+    await assert.rejects(db.query(query, values), error => error.code === '23514', message)
+  } finally {
+    await db.query('ROLLBACK TO SAVEPOINT ' + savepoint)
+    await db.query('RELEASE SAVEPOINT ' + savepoint)
+  }
+}
+
 async function verifyCheckoutTimelineMigration() {
   const schema = `checkout_timeline_${randomUUID().replaceAll('-', '')}`
   const migration = await readFile(new URL('./005_admin_order_timeline.sql', import.meta.url), 'utf8')
@@ -85,9 +96,9 @@ async function verifyCheckoutTimelineMigration() {
       { status: 'confirmed', previous_status: null, is_baseline: true },
       { status: 'expired', previous_status: 'confirmed', is_baseline: false },
     ], 'future transitions append after the migration-time baseline')
-    await assert.rejects(checkoutDb.query(
-      'UPDATE checkout_order_status_events SET status=$2 WHERE order_id=$1', [syntheticId, 'confirmed']),
-    error => error.code === '23514', 'Checkout timeline events are append-only')
+    await assertConstraintViolationInSavepoint(checkoutDb,
+      'UPDATE checkout_order_status_events SET status=$2 WHERE order_id=$1', [syntheticId, 'confirmed'],
+      'Checkout timeline events are append-only')
   } finally {
     await checkoutDb.query('ROLLBACK')
   }
@@ -129,9 +140,9 @@ async function verifyFulfillmentTimelineMigration() {
       { order_id: shipmentOnlyOrder, is_synthetic: null },
     ].sort((left, right) => left.order_id.localeCompare(right.order_id)),
     'Fulfillment backfills only proven synthetic orders and preserves legacy shipment-only provenance as unknown')
-    await assert.rejects(fulfillmentDb.query(
-      'UPDATE fulfillment_orders SET is_synthetic=false WHERE order_id=$1', [evidencedOrder]),
-    error => error.code === '23514', 'authoritative synthetic-return provenance remains immutable')
+    await assertConstraintViolationInSavepoint(fulfillmentDb,
+      'UPDATE fulfillment_orders SET is_synthetic=false WHERE order_id=$1', [evidencedOrder],
+      'authoritative synthetic-return provenance remains immutable')
     const legacyShipment = await fulfillmentDb.query('SELECT count(*)::int AS count FROM shipments WHERE order_id=$1',
       [shipmentOnlyOrder])
     assert.equal(legacyShipment.rows[0].count, 1, 'the legacy shipment remains attached to its unknown projection')
@@ -140,9 +151,9 @@ async function verifyFulfillmentTimelineMigration() {
     const reconciled = await fulfillmentDb.query('SELECT is_synthetic FROM fulfillment_orders WHERE order_id=$1',
       [shipmentOnlyOrder])
     assert.equal(reconciled.rows[0].is_synthetic, true, 'unknown provenance can be reconciled once from Checkout')
-    await assert.rejects(fulfillmentDb.query(
-      'UPDATE fulfillment_orders SET is_synthetic=false WHERE order_id=$1', [shipmentOnlyOrder]),
-    error => error.code === '23514', 'reconciled Fulfillment provenance is immutable')
+    await assertConstraintViolationInSavepoint(fulfillmentDb,
+      'UPDATE fulfillment_orders SET is_synthetic=false WHERE order_id=$1', [shipmentOnlyOrder],
+      'reconciled Fulfillment provenance is immutable')
   } finally {
     await fulfillmentDb.query('ROLLBACK')
   }
