@@ -118,6 +118,8 @@ try {
   assert.equal(adminSession.role, 'Admin')
   assert.equal(operatorSession.role, 'Admin')
   assert.equal(customerSession.role, 'Customer')
+  assert.match(operatorId, /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/i,
+    'Identity Admin user IDs use GUID D or N format')
   assert.ok(!operatorSession.adminGrants?.some(grant => grant.capability === 'payments.audit.read'),
     'a regular Admin starts without the Payments audit grant')
   assert.ok(!operatorSession.adminGrants?.some(grant => grant.capability === 'fulfillment.audit.read'),
@@ -205,7 +207,24 @@ try {
   [piiActor, `pii-email-${runId}`, guidCustomerActor, `pii-guid-${runId}`])
 
   const paymentFirst = await operator.get(paymentRoute, { headers: searchHeaders, params: queryParams() })
-  assert.equal(paymentFirst.status(), 200)
+  if (paymentFirst.status() !== 200) {
+    const correlationId = paymentFirst.headers()['x-correlation-id'] || ''
+    const ownerAudit = correlationId
+      ? await readSearchAudit(paymentsDb, 'payments_admin_audit_search_events', correlationId)
+      : []
+    const query = queryParams()
+    assert.fail(`Payments audit search returned HTTP ${paymentFirst.status()}: ${await paymentFirst.text()}; context=${JSON.stringify({
+      queryKeys: Object.keys(query),
+      actorUserIdIsGuid: /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/i.test(query.actorUserId),
+      from: query.from,
+      until: query.until,
+      correlationIdIsGuidN: /^[0-9a-f]{32}$/i.test(correlationId),
+      caseReference: searchHeaders['X-Moda-Case-Reference'],
+      reasonCode: searchHeaders['X-Moda-Reason-Code'],
+      requestMarker: searchHeaders['X-Moda-Request'],
+      persistedOwnerAudit: ownerAudit[0] ?? null,
+    })}`)
+  }
   assert.equal(paymentFirst.headers()['cache-control'], 'no-store')
   const paymentPage1 = await paymentFirst.json()
   assert.equal(paymentPage1.items.length, 25)
