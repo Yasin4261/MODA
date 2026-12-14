@@ -209,6 +209,10 @@ public sealed class CheckoutApplication(
         var order = await store.GetOrderAsync(customerId, orderId, cancellationToken);
         if (order is null)
             throw new CheckoutFailure(404, "order_not_found", "The order was not found.");
+        // A lost simulator response may be retried after capture confirmed the order;
+        // Payments validates the order/attempt pair and replays its deterministic event.
+        if (order.Status == "confirmed")
+            return await payments.SimulateCaptureAsync(orderId, attemptId, cancellationToken);
         if (order.Status != "awaiting_payment")
             throw new CheckoutFailure(409, "order_not_payable", "The order is no longer awaiting payment.");
         await EnsureOrderSellersActiveAsync(order, cancellationToken);

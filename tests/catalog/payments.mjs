@@ -333,7 +333,9 @@ try {
   const simulateReplay = await customer.request.post(
     `/api/v1/orders/${order.orderId}/payment-attempts/${attempt.attemptId}/simulate`, { headers })
   assert.equal(simulateReplay.status(), 200)
-  assert.equal((await simulateReplay.json()).eventId, simulated.eventId, 'retrying a lost capture response replays the same local event')
+  const replayedCapture = await simulateReplay.json()
+  assert.equal(replayedCapture.status, 'processed', 'a captured order still replays the original simulator event')
+  assert.equal(replayedCapture.eventId, simulated.eventId, 'retrying a lost capture response replays the same local event')
   const confirmed = await waitForOrder(customer, order.orderId, ['confirmed'])
   assert.ok(confirmed.sellerOrders.every(seller => seller.status === 'confirmed'))
 
