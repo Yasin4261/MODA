@@ -69,7 +69,7 @@ async function seedServiceEvents() {
     FROM generate_series(1,40) AS series(n)`, [operatorId, caseReference, runId])
   await paymentsDb.query(`INSERT INTO payment_admin_audit_events
     (id,actor_id,actor_type,permission,action,target_type,scope_type,scope_id,case_reference,
-     reason,correlation_id,result_count,created_at)
+     reason_code,correlation_id,result_count,created_at)
     VALUES (gen_random_uuid(),$1,'admin','payments.reconciliation.read','payment-exception-list-read',
       'payment-exception-list','global','*',$2,'late_capture_review',$3 || '-1',1,clock_timestamp())`,
   [operatorId, caseReference, runId])
