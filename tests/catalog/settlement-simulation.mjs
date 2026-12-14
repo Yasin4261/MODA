@@ -147,7 +147,10 @@ try {
         items: [{ orderItemId: line.orderItemId, quantity: 1 }] },
     },
   )
-  assert.equal(shipmentResponse.status(), 200)
+  if (shipmentResponse.status() !== 200) {
+    const body = (await shipmentResponse.text()).slice(0, 1000)
+    throw new Error(`Synthetic shipment creation returned ${shipmentResponse.status()}: ${body}`)
+  }
   const shipment = await shipmentResponse.json()
   const delivered = await seller.post(
     `/api/v1/seller/orders/${accepted.orderId}/${sellerOrder.sellerOrderId}/shipments/${shipment.shipmentId}/delivered`,
