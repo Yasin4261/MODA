@@ -450,6 +450,31 @@ try {
     checkpoint('anonymous product load counted')
     assert.equal(pageViewPosts, 1, 'React StrictMode effect replay sends only one view event for this page load')
     assert.deepEqual(viewVariantIds, [variant.id], 'page-load attribution stays tied to the immutable linked variant')
+
+    const missingSlug = 'missing-' + runId
+    const missingPage = await newPage()
+    let missingPageViewPosts = 0
+    missingPage.on('request', request => {
+      if (isViewPath(request.url()) && request.method() === 'POST') missingPageViewPosts++
+    })
+    const missingCatalogResponse = missingPage.waitForResponse(response => {
+      try { return new URL(response.url()).pathname === '/api/catalog/products/' + missingSlug }
+      catch { return false }
+    }, { timeout: 15000 })
+    const pageLoadsBeforeMissing = await promotionsDb.query(
+      'SELECT product_page_loads FROM share_links WHERE id=$1', [instagram.id])
+    const missingProductPath = `/products/${missingSlug}?variant=${variant.id}#campaign=${instagramCode}`
+    await gotoDomContentLoaded(missingPage, missingProductPath, 'Missing campaign product')
+    assert.equal((await missingCatalogResponse).status(), 404, 'the synthetic missing product route returns 404')
+    await missingPage.getByText('Product not found.', { exact: true }).waitFor()
+    await missingPage.waitForTimeout(200)
+    assert.equal(missingPageViewPosts, 0, 'a 404 product does not submit a campaign page-load event')
+    const pageLoadsAfterMissing = await promotionsDb.query(
+      'SELECT product_page_loads FROM share_links WHERE id=$1', [instagram.id])
+    assert.equal(pageLoadsAfterMissing.rows[0]?.product_page_loads, pageLoadsBeforeMissing.rows[0]?.product_page_loads,
+      'a 404 product leaves the campaign page-load aggregate unchanged')
+    await missingPage.close()
+
     const alternateVariant = product.variants.find(item => item.id !== variant.id)
     assert.ok(alternateVariant, 'the measurement fixture has another active size')
     for (const width of [320, 768, 1440]) {

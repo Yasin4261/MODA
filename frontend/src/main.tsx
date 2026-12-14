@@ -148,7 +148,8 @@ function Storefront({ language, select }: { language: Language; select: (value: 
   }
 
   useEffect(() => {
-    if (!productSlug || status !== 'ready' || !campaignCode || !campaignLinkVariantId.current) return
+    if (!productSlug || !product || status !== 'ready' || !campaignCode || !campaignLinkVariantId.current ||
+      !product.variants.some(variant => variant.id === campaignLinkVariantId.current)) return
     const viewKey = `${productSlug}:${campaignCode}`
     if (viewedCampaigns.current.has(viewKey)) return
     viewedCampaigns.current.add(viewKey)
@@ -157,7 +158,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
       headers: { 'Content-Type': 'application/json', 'X-Moda-Request': '1' },
       body: JSON.stringify({ code: campaignCode, slug: productSlug, variantId: campaignLinkVariantId.current }),
     }).then(response => response.json()).catch(() => {})
-  }, [productSlug, status, campaignCode])
+  }, [productSlug, product, status, campaignCode])
 
   function selectProductVariant(variantId: string) {
     if (variantId !== selectedProductVariant?.id)
