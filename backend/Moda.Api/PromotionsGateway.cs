@@ -39,41 +39,77 @@ sealed class PromotionsGateway(HttpClient client)
         using (request)
         {
             request.Headers.TryAddWithoutValidation("X-Moda-Request", "1");
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
-            context.Response.StatusCode = (int)response.StatusCode;
-            context.Response.Headers.CacheControl = "no-store";
-            if (response.Headers.Location is not null)
-                context.Response.Headers.Location = request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath.EndsWith("/share-links", StringComparison.Ordinal) == true
-                    ? "/api/v1/seller/share-links"
-                    : response.Headers.Location.ToString();
-            if (response.Content.Headers.ContentLength == 0) return;
-            context.Response.ContentType = response.Content.Headers.ContentType?.ToString() ?? "application/json";
-            if (response.IsSuccessStatusCode && request.Method == HttpMethod.Get)
+            var isViewRequest = request.Method == HttpMethod.Post &&
+                request.RequestUri?.AbsolutePath.EndsWith("/share-links/views", StringComparison.Ordinal) == true;
+            var completionOption = isViewRequest ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead;
+            HttpResponseMessage response;
+            try
             {
-                var result = await response.Content.ReadFromJsonAsync<ShareLinkListResponse>(JsonDefaults.Web, context.RequestAborted);
-                var items = result?.Items.Select(item => item with
-                {
-                    ShareUrl = item.Code is null ? null : "/products/" + item.ProductSlug + "?variant=" + item.VariantId.ToString("D") +
-                        "#campaign=" + Uri.EscapeDataString(item.Code),
-                }).ToArray() ?? [];
-                await context.Response.WriteAsJsonAsync(new ShareLinkListResponse(items), JsonDefaults.Web, context.RequestAborted);
+                response = await client.SendAsync(request, completionOption, context.RequestAborted);
+            }
+            catch (OperationCanceledException) when (!context.RequestAborted.IsCancellationRequested)
+            {
+                context.Response.StatusCode = StatusCodes.Status504GatewayTimeout;
                 return;
             }
-            if (response.IsSuccessStatusCode && request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath.EndsWith("/share-links", StringComparison.Ordinal) == true)
+
+            using (response)
             {
-                var created = await response.Content.ReadFromJsonAsync<ShareLinkView>(JsonDefaults.Web, context.RequestAborted);
-                if (created?.Code is { Length: > 0 })
+                context.Response.StatusCode = (int)response.StatusCode;
+                context.Response.Headers.CacheControl = "no-store";
+                if (response.Headers.Location is not null)
+                    context.Response.Headers.Location = request.Method == HttpMethod.Post &&
+                        request.RequestUri?.AbsolutePath.EndsWith("/share-links", StringComparison.Ordinal) == true
+                        ? "/api/v1/seller/share-links"
+                        : response.Headers.Location.ToString();
+
+                if (response.IsSuccessStatusCode && isViewRequest)
                 {
-                    created = created with
+                    if (response.Content.Headers.ContentLength == 0)
                     {
-                        ShareUrl = "/products/" + created.ProductSlug + "?variant=" + created.VariantId.ToString("D") +
-                            "#campaign=" + Uri.EscapeDataString(created.Code),
-                    };
-                    await context.Response.WriteAsJsonAsync(created, JsonDefaults.Web, context.RequestAborted);
+                        context.Response.StatusCode = StatusCodes.Status502BadGateway;
+                        return;
+                    }
+                    var result = await response.Content.ReadFromJsonAsync<ShareLinkViewResult>(JsonDefaults.Web, context.RequestAborted);
+                    if (result is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status502BadGateway;
+                        return;
+                    }
+                    await context.Response.WriteAsJsonAsync(result, JsonDefaults.Web, context.RequestAborted);
                     return;
                 }
+
+                if (response.Content.Headers.ContentLength == 0) return;
+                context.Response.ContentType = response.Content.Headers.ContentType?.ToString() ?? "application/json";
+                if (response.IsSuccessStatusCode && request.Method == HttpMethod.Get)
+                {
+                    var result = await response.Content.ReadFromJsonAsync<ShareLinkListResponse>(JsonDefaults.Web, context.RequestAborted);
+                    var items = result?.Items.Select(item => item with
+                    {
+                        ShareUrl = item.Code is null ? null : "/products/" + item.ProductSlug + "?variant=" + item.VariantId.ToString("D") +
+                            "#campaign=" + Uri.EscapeDataString(item.Code),
+                    }).ToArray() ?? [];
+                    await context.Response.WriteAsJsonAsync(new ShareLinkListResponse(items), JsonDefaults.Web, context.RequestAborted);
+                    return;
+                }
+                if (response.IsSuccessStatusCode && request.Method == HttpMethod.Post &&
+                    request.RequestUri?.AbsolutePath.EndsWith("/share-links", StringComparison.Ordinal) == true)
+                {
+                    var created = await response.Content.ReadFromJsonAsync<ShareLinkView>(JsonDefaults.Web, context.RequestAborted);
+                    if (created?.Code is { Length: > 0 })
+                    {
+                        created = created with
+                        {
+                            ShareUrl = "/products/" + created.ProductSlug + "?variant=" + created.VariantId.ToString("D") +
+                                "#campaign=" + Uri.EscapeDataString(created.Code),
+                        };
+                        await context.Response.WriteAsJsonAsync(created, JsonDefaults.Web, context.RequestAborted);
+                        return;
+                    }
+                }
+                await response.Content.CopyToAsync(context.Response.Body, context.RequestAborted);
             }
-            await response.Content.CopyToAsync(context.Response.Body, context.RequestAborted);
         }
     }
 
@@ -92,6 +128,7 @@ sealed record ShareLinkView(Guid Id, Guid OfferId, Guid VariantId, string Produc
 sealed record PurchasedBoutiqueSummary(string SellerId, string SellerName, long ConfirmedOrders);
 sealed record ShareLinkCreateRequest(Guid OfferId, string Channel);
 sealed record ShareLinkViewRequest(string Code, string Slug, Guid VariantId);
+sealed record ShareLinkViewResult(bool Counted);
 static class JsonDefaults
 {
     public static readonly System.Text.Json.JsonSerializerOptions Web =
