@@ -36,7 +36,7 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
     {
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockAndSyncSourceAsync(connection, transaction, source, cancellationToken);
+        await LockAndSyncSourceAsync(connection, transaction, source, cancellationToken, sellerId);
         await AcquireIdempotencyLockAsync(connection, transaction, "seller", sellerId, idempotencyKey, cancellationToken);
 
         var existing = await ReadShipmentIdempotencyAsync(connection, transaction, sellerId, idempotencyKey, cancellationToken);
@@ -104,7 +104,7 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
     {
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockAndSyncSourceAsync(connection, transaction, source, cancellationToken);
+        await LockAndSyncSourceAsync(connection, transaction, source, cancellationToken, sellerId);
         string? status;
         await using (var find = new NpgsqlCommand("""
             SELECT status FROM shipments
@@ -282,8 +282,12 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
     }
 
     private static async Task LockAndSyncSourceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        CheckoutFulfillmentOrder source, CancellationToken cancellationToken)
+        CheckoutFulfillmentOrder source, CancellationToken cancellationToken, string? scopedSellerId = null)
     {
+        if (scopedSellerId is not null &&
+            (source.SellerOrders.Count != 1 || !string.Equals(source.SellerOrders[0].SellerId, scopedSellerId, StringComparison.Ordinal)))
+            throw Conflict("order_snapshot_changed", "Checkout did not return exactly the authenticated seller's order snapshot.");
+
         await using (var insert = new NpgsqlCommand("""
             INSERT INTO fulfillment_orders(order_id,customer_id,source_status)
             VALUES ($1,$2,'confirmed') ON CONFLICT (order_id) DO NOTHING
@@ -349,13 +353,15 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
             }
         }
 
-        await using (var count = new NpgsqlCommand("""
-            SELECT count(*) FROM fulfillment_seller_orders WHERE order_id=$1
-            """, connection, transaction))
+        var sellerOrderCountSql = scopedSellerId is null
+            ? "SELECT count(*) FROM fulfillment_seller_orders WHERE order_id=$1"
+            : "SELECT count(*) FROM fulfillment_seller_orders WHERE order_id=$1 AND seller_id=$2";
+        await using (var count = new NpgsqlCommand(sellerOrderCountSql, connection, transaction))
         {
             count.Parameters.AddWithValue(source.OrderId);
+            if (scopedSellerId is not null) count.Parameters.AddWithValue(scopedSellerId);
             if ((long)(await count.ExecuteScalarAsync(cancellationToken) ?? 0L) != source.SellerOrders.Count)
-                throw Conflict("order_snapshot_changed", "The set of seller orders no longer matches Fulfillment's records.");
+                throw Conflict("order_snapshot_changed", "The seller-order snapshot no longer matches Fulfillment's records.");
         }
         foreach (var sellerOrder in source.SellerOrders)
         {

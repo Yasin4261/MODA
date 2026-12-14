@@ -20,6 +20,10 @@ type CatalogRequest = {
 
 const blankVariant = (): VariantDraft => ({ label: '', measurements: [] })
 const blankImage = (): ImageDraft => ({ url: '', altText: '', rightsBasis: 'licensed', rightsConfirmed: false })
+function newIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  return `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+}
 const blankForm = (): RequestForm => ({
   brand: '', model: '', color: '', category: '', suggestedName: '', suggestedDescription: '', measurementMethod: '',
   variants: [blankVariant()], images: [blankImage()],
@@ -120,8 +124,8 @@ export function SellerCatalogRequests({ language = 'tr' }: { language?: Language
 
   async function submit(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError(''); setMessage('')
-    const key = editing ? (revisionKey.current ??= crypto.randomUUID()) : (submissionKey.current ??= crypto.randomUUID())
     try {
+      const key = editing ? (revisionKey.current ??= newIdempotencyKey()) : (submissionKey.current ??= newIdempotencyKey())
       const response = await request(editing ? `seller/catalog-requests/${editing.id}` : 'seller/catalog-requests',
         editing ? 'PUT' : 'POST', requestBody, { headers: { 'Idempotency-Key': key } })
       const saved: CatalogRequest | undefined = response.status === 204 ? undefined : await response.json()
