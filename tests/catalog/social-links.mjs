@@ -47,8 +47,12 @@ async function createLink(page, offerId, channel) {
     const button = [...document.querySelectorAll('button')].find(element => element.textContent?.trim() === 'Create share link')
     return button && !button.disabled
   })
-  await page.getByLabel('Active offer', { exact: true }).selectOption(offerId)
-  await page.getByLabel('Channel', { exact: true }).selectOption(channel)
+  const createForm = page.locator('.social-link-create')
+  const offerSelect = createForm.locator('select').nth(0)
+  const channelSelect = createForm.locator('select').nth(1)
+  await offerSelect.selectOption(offerId)
+  assert.equal(await offerSelect.inputValue(), offerId, 'the selected social offer matches its stable offer ID')
+  await channelSelect.selectOption(channel)
   const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/v1/seller/share-links') &&
     response.request().method() === 'POST')
   await page.getByRole('button', { name: 'Create share link', exact: true }).click()
@@ -92,16 +96,22 @@ try {
     const kiyiOffer = variant.offers.find(offer => offer.sellerId === 'kiyi')
     assert.ok(denizOffer && kiyiOffer, 'the social journey has seller-owned offers from two boutiques')
 
-    const offerOption = seller.locator(`.social-link-create select option[value="${denizOffer.id}"]`)
+    const createForm = seller.locator('.social-link-create')
+    const offerSelect = createForm.locator('select').nth(0)
+    const channelSelect = createForm.locator('select').nth(1)
+    const offerOption = offerSelect.locator(`option[value="${denizOffer.id}"]`)
     await offerOption.waitFor({ state: 'attached', timeout: 15000 })
-    assert.equal(await offerOption.count(), 1, 'seller link form contains its active offer')
+    await offerSelect.selectOption(denizOffer.id)
+    assert.equal(await offerSelect.inputValue(), denizOffer.id, 'seller link form selects its active offer by stable offer ID')
+    assert.equal(await createForm.getByLabel('Active offer').count(), 1, 'the active offer control is associated with its visible label')
+    assert.equal(await createForm.getByLabel('Channel').count(), 1, 'the channel control is associated with its visible label')
     await seller.setViewportSize({ width: 320, height: 844 })
     await seller.locator('.social-link-create').waitFor()
     assert.equal(await seller.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
       'seller social link flow has no horizontal overflow at 320px')
-    await seller.getByLabel('Active offer', { exact: true }).focus()
+    await offerSelect.focus()
     await seller.keyboard.press('Tab')
-    assert.equal(await seller.getByLabel('Channel', { exact: true }).evaluate(element => element === document.activeElement), true,
+    assert.equal(await channelSelect.evaluate(element => element === document.activeElement), true,
       'channel selection follows the offer in keyboard order')
     await seller.keyboard.press('Tab')
     assert.equal(await seller.getByRole('button', { name: 'Create share link', exact: true }).evaluate(element => element === document.activeElement), true,
