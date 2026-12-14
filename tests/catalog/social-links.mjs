@@ -92,8 +92,9 @@ try {
     const kiyiOffer = variant.offers.find(offer => offer.sellerId === 'kiyi')
     assert.ok(denizOffer && kiyiOffer, 'the social journey has seller-owned offers from two boutiques')
 
-    const offerOption = seller.locator('#root select').first().locator('option').filter({ hasText: product.name + ' · M' })
-    assert.ok(await offerOption.count() > 0, 'seller link form contains its active offer')
+    const offerOption = seller.locator(`.social-link-create select option[value="${denizOffer.id}"]`)
+    await offerOption.waitFor({ state: 'attached', timeout: 15000 })
+    assert.equal(await offerOption.count(), 1, 'seller link form contains its active offer')
     await seller.setViewportSize({ width: 320, height: 844 })
     await seller.locator('.social-link-create').waitFor()
     assert.equal(await seller.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
