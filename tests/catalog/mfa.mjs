@@ -134,7 +134,14 @@ async function waitForLanding(page, session) {
     : session?.role === 'Seller' ? '/seller'
     : session?.role === 'Customer' ? '/'
     : null
-  if (target) await page.waitForURL(url => url.pathname === target)
+  if (target) {
+    try {
+      await page.waitForURL(url => url.pathname === target, { timeout: 15000 })
+    } catch (error) {
+      const actualPath = await page.evaluate(() => location.pathname).catch(() => '<unavailable>')
+      throw new Error(`Sign-in did not reach ${target}; current path is ${actualPath}`, { cause: error })
+    }
+  }
 }
 
 export async function signInApi(api, account, password, headers = {}, configuredMfaSecret = process.env.MODA_TEST_MFA_SECRET) {
