@@ -100,7 +100,7 @@ export function AdminPaymentExceptions({ language = 'tr' }: { language?: 'tr' | 
     <p className="payment-exceptions-policy" role="note">{t.warning}</p>
     <form className="payment-exceptions-form" onSubmit={event => { event.preventDefault(); void load() }}>
       <label>{t.caseReference}<input required minLength={3} maxLength={64}
-        pattern="(?!.*[0-9](?:[._-]?[0-9]){11})[A-Za-z0-9][A-Za-z0-9._-]{1,62}[A-Za-z0-9]" value={caseReference}
+        pattern="(?!.*[0-9](?:[._\\-]?[0-9]){11})[A-Za-z0-9][A-Za-z0-9._\\-]{1,62}[A-Za-z0-9]" value={caseReference}
         onChange={event => setCaseReference(event.target.value)} /><small className="payment-exceptions-case-note">{t.casePrivacy}</small></label>
       <label>{t.reason}<select required value={reasonCode} onChange={event => setReasonCode(event.target.value)}>
         <option value="late_capture_review">{t.lateCaptureReview}</option>
