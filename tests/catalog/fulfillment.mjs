@@ -14,6 +14,7 @@ const customerPassword = 'Local-fulfillment-customer-1!'
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 let fulfillmentDbConnected = false
 let checkoutDbConnected = false
+let paymentsDbConnected = false
 let returnQueueGrantGranted = false
 let returnQueueOperatorId = null
 const fulfillmentDb = new pg.Client({
@@ -30,6 +31,14 @@ const checkoutDb = new pg.Client({
   database: process.env.CHECKOUT_TEST_DB_NAME || 'checkout',
   user: process.env.CHECKOUT_TEST_DB_USER || 'checkout',
   password: process.env.CHECKOUT_TEST_DB_PASSWORD || 'checkout-local',
+  connectionTimeoutMillis: 5000,
+})
+const paymentsDb = new pg.Client({
+  host: process.env.PAYMENTS_TEST_DB_HOST || 'payments-db',
+  port: Number(process.env.PAYMENTS_TEST_DB_PORT || 5432),
+  database: process.env.PAYMENTS_TEST_DB_NAME || 'payments',
+  user: process.env.PAYMENTS_TEST_DB_USER || 'payments',
+  password: process.env.PAYMENTS_TEST_DB_PASSWORD || 'payments-local',
   connectionTimeoutMillis: 5000,
 })
 
@@ -93,6 +102,29 @@ async function readReturnSnapshot(orderId) {
     SELECT count(*)::int AS count FROM return_request_items WHERE order_id=$1
   `, [orderId])
   return { requests: requests.rows, itemCount: itemCount.rows[0].count }
+}
+
+async function readPaymentState(orderId, attemptId) {
+  const checkout = await checkoutDb.query(
+    'SELECT status,paid_at FROM checkout_orders WHERE id=$1', [orderId])
+  const attempt = await paymentsDb.query(
+    'SELECT status,captured_at FROM payment_attempts WHERE id=$1 AND order_id=$2', [attemptId, orderId])
+  const events = await paymentsDb.query(`
+    SELECT outcome,status FROM payment_events WHERE attempt_id=$1 ORDER BY received_at,event_id
+  `, [attemptId])
+  assert.equal(checkout.rowCount, 1, 'Checkout retains the synthetic order payment snapshot')
+  assert.equal(attempt.rowCount, 1, 'Payments retains the captured attempt for this order')
+  return {
+    order: { status: checkout.rows[0].status, paidAt: checkout.rows[0].paid_at?.toISOString() ?? null },
+    attempt: { status: attempt.rows[0].status, capturedAt: attempt.rows[0].captured_at?.toISOString() ?? null },
+    events: events.rows,
+  }
+}
+
+async function formatMoney(page, amountMinor) {
+  return page.evaluate(value => new Intl.NumberFormat('tr-TR', {
+    style: 'currency', currency: 'TRY',
+  }).format(value / 100), amountMinor)
 }
 
 async function verifyCheckoutProvenanceMigration() {
@@ -438,11 +470,56 @@ try {
   await customer.getByRole('heading', { name: 'Boutique shipping and tracking' }).waitFor()
   await customer.getByText(`SYN-${runId}`).waitFor()
   await customer.getByRole('heading', { name: 'Request a return' }).waitFor()
+  const merchandiseSubtotalMinor = confirmed.sellerOrders.reduce((total, sellerOrder) =>
+    total + sellerOrder.merchandiseSubtotalMinor, 0)
+  const sellerDeliveryTotalMinor = confirmed.sellerOrders.reduce((total, sellerOrder) =>
+    total + sellerOrder.deliveryFeeMinor, 0)
+  assert.ok(confirmed.sellerOrders.every(sellerOrder => sellerOrder.deliveryFeeMinor > 0),
+    'each boutique order includes its own positive synthetic delivery fee')
+  assert.equal(confirmed.deliverySubtotalMinor, sellerDeliveryTotalMinor,
+    'the order delivery total equals the sum of the two boutique delivery fees')
+  assert.equal(confirmed.payableTotalMinor, merchandiseSubtotalMinor + sellerDeliveryTotalMinor,
+    'the grand total equals merchandise plus each boutique delivery fee')
+  const visibleSellerGroups = customer.locator('.cart-group')
+  assert.equal(await visibleSellerGroups.count(), confirmed.sellerOrders.length,
+    'the customer sees a separate order breakdown for each boutique')
+  for (const sellerOrder of confirmed.sellerOrders) {
+    const group = visibleSellerGroups.filter({ hasText: sellerOrder.sellerName })
+    assert.equal(await group.count(), 1, `${sellerOrder.sellerName} has one visible order breakdown`)
+    await group.getByRole('heading', { name: sellerOrder.sellerName, exact: true }).waitFor()
+    const feeRow = group.locator('.delivery-total-line')
+    assert.equal(await feeRow.count(), 1, `${sellerOrder.sellerName} has a visible per-boutique delivery fee`)
+    assert.ok((await feeRow.textContent()).includes('Delivery fee'))
+    assert.equal((await feeRow.locator('strong').textContent()).trim(),
+      await formatMoney(customer, sellerOrder.deliveryFeeMinor),
+      `${sellerOrder.sellerName}'s visible fee matches its seller-order snapshot`)
+  }
+  const deliveryTotalRow = customer.locator('.delivery-total-line').last()
+  assert.ok((await deliveryTotalRow.textContent()).includes('Delivery total'))
+  assert.equal((await deliveryTotalRow.locator('strong').textContent()).trim(),
+    await formatMoney(customer, confirmed.deliverySubtotalMinor),
+    'the visible delivery total matches the order snapshot')
+  const payableTotal = customer.locator('.checkout-grand-total')
+  assert.ok((await payableTotal.textContent()).includes('Payable total'))
+  assert.equal((await payableTotal.locator('strong').textContent()).trim(),
+    await formatMoney(customer, confirmed.payableTotalMinor),
+    'the visible grand total matches the confirmed order')
+
+  const returnForm = customer.locator('.return-request-form')
+  await customer.getByText('You can record a return request here. This does not approve a return or issue a refund.',
+    { exact: true }).waitFor()
   for (const width of [320, 768, 1440]) {
     await customer.setViewportSize({ width, height: 900 })
     const overflow = await readHorizontalOverflow(customer)
     assert.equal(overflow.hasOverflow, false,
       `customer tracking and returns fit at ${width}px; ${JSON.stringify(overflow)}`)
+    assert.equal(await returnForm.isVisible(), true, `the customer return form is visible at ${width}px`)
+    const controlsFit = await returnForm.locator('select,input,textarea,button').evaluateAll(elements =>
+      elements.length === 4 && elements.every(element => {
+        const rect = element.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0 && rect.left >= -1 && rect.right <= window.innerWidth + 1
+      }))
+    assert.equal(controlsFit, true, `all return controls fit the ${width}px viewport`)
   }
 
   await deniz.goto('/seller')
@@ -457,6 +534,66 @@ try {
 
   const otherCustomerView = await otherCustomer.request.get(`/api/v1/orders/${accepted.orderId}/shipments`, { headers })
   assert.equal(otherCustomerView.status(), 404, 'another customer cannot view this order shipment')
+
+  await fulfillmentDb.connect()
+  fulfillmentDbConnected = true
+  await checkoutDb.connect()
+  checkoutDbConnected = true
+  await paymentsDb.connect()
+  paymentsDbConnected = true
+  const paymentStateBeforeUiReturn = await readPaymentState(accepted.orderId, attempt.attemptId)
+  assert.equal(paymentStateBeforeUiReturn.order.status, 'confirmed')
+  assert.ok(paymentStateBeforeUiReturn.order.paidAt, 'Checkout records the captured payment time')
+  assert.equal(paymentStateBeforeUiReturn.attempt.status, 'captured')
+  assert.ok(paymentStateBeforeUiReturn.attempt.capturedAt, 'Payments records the capture time')
+  assert.deepEqual(paymentStateBeforeUiReturn.events, [{ outcome: 'captured', status: 'processed' }],
+    'Payments contains one processed capture event before the customer submits a return request')
+
+  await returnForm.getByLabel('Delivered item').selectOption(kiyiLine.orderItemId)
+  assert.equal(await returnForm.getByLabel('Delivered item').inputValue(), kiyiLine.orderItemId,
+    'the customer can select the other boutique\'s delivered line in the UI')
+  await returnForm.getByLabel('Quantity to return').fill('1')
+  await returnForm.getByLabel('Reason for return').fill('Synthetic return submitted from the customer order page')
+  const uiReturnRequestPromise = customer.waitForResponse(response =>
+    new URL(response.url()).pathname === `/api/v1/orders/${accepted.orderId}/returns` &&
+    response.request().method() === 'POST')
+  const attemptedRefunds = []
+  customer.on('request', request => {
+    if (request.method() !== 'GET' && /refund/i.test(new URL(request.url()).pathname))
+      attemptedRefunds.push(request.url())
+  })
+  await returnForm.getByRole('button', { name: 'Send return request', exact: true }).click()
+  const uiReturnResponse = await uiReturnRequestPromise
+  assert.equal(uiReturnResponse.status(), 201, 'the customer form submits a return request through the storefront')
+  const uiReturnCorrelation = uiReturnResponse.headers()['x-correlation-id']
+  assert.match(uiReturnCorrelation || '', /^[0-9a-f]{32}$/,
+    'the customer UI return request returns its persisted correlation ID')
+  const secondReturnRequest = await uiReturnResponse.json()
+  assert.equal(secondReturnRequest.status, 'requested', 'the customer UI records a request without approving it')
+  assert.deepEqual(secondReturnRequest.items.map(item => ({
+    orderItemId: item.orderItemId, sellerOrderId: item.sellerOrderId, sellerId: item.sellerId, quantity: item.quantity,
+  })), [{ orderItemId: kiyiLine.orderItemId, sellerOrderId: kiyiOrder.sellerOrderId, sellerId: 'kiyi', quantity: 1 }],
+  'the UI request is scoped to Kıyı Studio\'s delivered line and exact quantity')
+  await returnForm.getByRole('status').filter({
+    hasText: 'Return request received. No refund has been issued.',
+  }).waitFor()
+  await returnForm.getByRole('status').filter({ hasText: 'Return request recorded.' }).waitFor()
+  assert.deepEqual(attemptedRefunds, [], 'submitting a return request does not call a refund mutation')
+  const persistedUiReturn = await fulfillmentDb.query(`
+    SELECT r.status,r.order_id::text AS order_id,r.is_synthetic,
+           i.order_item_id::text AS order_item_id,i.seller_order_id::text AS seller_order_id,
+           i.seller_id,i.quantity
+    FROM return_requests r JOIN return_request_items i ON i.return_request_id=r.id
+    WHERE r.id=$1
+  `, [secondReturnRequest.returnRequestId])
+  assert.deepEqual(persistedUiReturn.rows, [{
+    status: 'requested', order_id: accepted.orderId, is_synthetic: true,
+    order_item_id: kiyiLine.orderItemId, seller_order_id: kiyiOrder.sellerOrderId,
+    seller_id: 'kiyi', quantity: 1,
+  }], 'Fulfillment persists the UI return request with the exact delivered seller line and quantity')
+  const paymentStateAfterUiReturn = await readPaymentState(accepted.orderId, attempt.attemptId)
+  assert.deepEqual(paymentStateAfterUiReturn, paymentStateBeforeUiReturn,
+    'the return request leaves the order confirmed, payment captured, and payment event history unchanged')
 
   const returnInput = {
     reason: 'Synthetic partial return <script>alert(1)</script> customer@example.test',
@@ -473,16 +610,6 @@ try {
   const returnRequest = await returnResponse.json()
   assert.equal(returnRequest.status, 'requested', 'the customer request is recorded without issuing a refund')
   assert.equal(returnRequest.items[0].quantity, 1)
-  const secondReturnInput = {
-    reason: 'Synthetic boutique return for a separate order line',
-    items: [{ orderItemId: kiyiLine.orderItemId, quantity: 1 }],
-  }
-  const secondReturnResponse = await customer.request.post(returnUrl, {
-    headers: { ...headers, 'Idempotency-Key': randomUUID() }, data: secondReturnInput,
-  })
-  assert.equal(secondReturnResponse.status(), 201)
-  const secondReturnRequest = await secondReturnResponse.json()
-  assert.equal(secondReturnRequest.status, 'requested')
   const returnReplay = await customer.request.post(returnUrl, {
     headers: { ...headers, 'Idempotency-Key': returnKey }, data: returnInput,
   })
@@ -511,10 +638,6 @@ try {
   const otherCustomerReturnRead = await otherCustomer.request.get(returnUrl, { headers })
   assert.equal(otherCustomerReturnRead.status(), 404, 'another customer cannot read this order\'s return requests')
 
-  await fulfillmentDb.connect()
-  fulfillmentDbConnected = true
-  await checkoutDb.connect()
-  checkoutDbConnected = true
   await verifyCheckoutProvenanceMigration()
   await verifyFulfillmentReturnQueueMigration()
   await assertPersistedAuditEvent({
@@ -525,6 +648,14 @@ try {
     orderId: accepted.orderId,
     sellerOrderId: denizOrder.sellerOrderId,
     resourceId: shipment.shipmentId,
+  })
+  await assertPersistedAuditEvent({
+    correlationId: uiReturnCorrelation,
+    action: 'return-requested',
+    actorType: 'customer',
+    actorId: customerSession.id,
+    orderId: accepted.orderId,
+    resourceId: secondReturnRequest.returnRequestId,
   })
   await assertPersistedAuditEvent({
     correlationId: returnAuditCorrelation,
@@ -931,7 +1062,7 @@ try {
     returnSellerOrderId: denizOrder.sellerOrderId,
     returnSellerId: denizOrder.sellerId,
   }, null, 2), 'utf8')
-  console.log('Verified synthetic provenance, read-only case-audited return queue, authorization, privacy, pagination, XSS-safe rendering and responsive Admin views:', slug)
+  console.log('Verified customer-visible multi-boutique delivery totals, UI return request without refund, captured payment invariance, synthetic provenance, read-only case-audited return queue, authorization, privacy, pagination, XSS-safe rendering and responsive views:', slug)
 } catch (error) {
   const detail = String(error instanceof Error ? error.stack ?? error.message : error)
     .split('\n').slice(0, 5).join(' | ').slice(0, 1200)
@@ -942,5 +1073,6 @@ try {
 } finally {
   if (fulfillmentDbConnected) await fulfillmentDb.end()
   if (checkoutDbConnected) await checkoutDb.end()
+  if (paymentsDbConnected) await paymentsDb.end()
   await browser.close()
 }
