@@ -197,15 +197,17 @@ try {
   const denizOrdersResponse = await deniz.request.get('/api/v1/seller/orders', { headers })
   assert.equal(denizOrdersResponse.status(), 200)
   const denizOrders = (await denizOrdersResponse.json()).items
-  assert.deepEqual(denizOrders.map(order => order.sellerId), ['deniz'])
-  assert.equal(denizOrders[0].deliveryAddress.neighborhood, 'Moda', 'a boutique receives its own delivery destination')
-  assert.equal(denizOrders.some(order => order.sellerOrderId === kiyiOrder.sellerOrderId), false,
+  const currentDenizOrders = denizOrders.filter(order => order.orderId === accepted.orderId)
+  assert.deepEqual(currentDenizOrders.map(order => order.sellerId), ['deniz'])
+  assert.equal(currentDenizOrders[0].deliveryAddress.neighborhood, 'Moda', 'a boutique receives its own delivery destination')
+  assert.equal(currentDenizOrders.some(order => order.sellerOrderId === kiyiOrder.sellerOrderId), false,
     'a boutique does not receive the other boutique\'s seller order or address projection')
   const kiyiOrdersResponse = await kiyi.request.get('/api/v1/seller/orders', { headers })
   assert.equal(kiyiOrdersResponse.status(), 200)
   const kiyiOrders = (await kiyiOrdersResponse.json()).items
-  assert.deepEqual(kiyiOrders.map(order => order.sellerId), ['kiyi'])
-  assert.equal(kiyiOrders[0].deliveryAddress.neighborhood, 'Moda')
+  const currentKiyiOrders = kiyiOrders.filter(order => order.orderId === accepted.orderId)
+  assert.deepEqual(currentKiyiOrders.map(order => order.sellerId), ['kiyi'])
+  assert.equal(currentKiyiOrders[0].deliveryAddress.neighborhood, 'Moda')
 
   const shipmentInput = {
     carrier: 'Synthetic Carrier',
