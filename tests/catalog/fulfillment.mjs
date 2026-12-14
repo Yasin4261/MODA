@@ -338,13 +338,13 @@ async function assertSellerShipmentFormResponsive(page, card, sellerName) {
   }
 }
 
-async function createShipmentInSellerUi(page, card, sellerOrder, line, carrier, trackingNumber, quantity) {
+async function createShipmentInSellerUi(page, card, orderId, sellerOrder, line, carrier, trackingNumber, quantity) {
   const form = card.locator('form.shipment-form')
   await form.getByLabel('Carrier').fill(carrier)
   await form.getByLabel('Tracking number').fill(trackingNumber)
   await form.locator(`input[name="qty-${line.orderItemId}"]`).fill(String(quantity))
   const responsePromise = page.waitForResponse(response =>
-    new URL(response.url()).pathname === `/api/v1/seller/orders/${sellerOrder.orderId}/${sellerOrder.sellerOrderId}/shipments` &&
+    new URL(response.url()).pathname === `/api/v1/seller/orders/${orderId}/${sellerOrder.sellerOrderId}/shipments` &&
     response.request().method() === 'POST')
   await form.getByRole('button', { name: 'Save tracking', exact: true }).click()
   const response = await responsePromise
@@ -363,10 +363,10 @@ async function createShipmentInSellerUi(page, card, sellerOrder, line, carrier, 
   return { shipment, correlationId, idempotencyKey }
 }
 
-async function markShipmentDeliveredInSellerUi(page, card, sellerOrder, shipment) {
+async function markShipmentDeliveredInSellerUi(page, card, orderId, sellerOrder, shipment) {
   const shipmentCard = card.locator('.shipment-card').filter({ hasText: shipment.trackingNumber })
   const deliveredPromise = page.waitForResponse(response =>
-    new URL(response.url()).pathname === `/api/v1/seller/orders/${sellerOrder.orderId}/${sellerOrder.sellerOrderId}/shipments/${shipment.shipmentId}/delivered` &&
+    new URL(response.url()).pathname === `/api/v1/seller/orders/${orderId}/${sellerOrder.sellerOrderId}/shipments/${shipment.shipmentId}/delivered` &&
     response.request().method() === 'POST')
   await shipmentCard.getByRole('button', { name: 'Mark as delivered', exact: true }).click()
   const response = await deliveredPromise
@@ -461,7 +461,7 @@ try {
     items: [{ orderItemId: denizLine.orderItemId, quantity: 1 }],
   }
   const denizUiShipment = await createShipmentInSellerUi(
-    deniz, denizOrderCard, denizOrder, denizLine,
+    deniz, denizOrderCard, accepted.orderId, denizOrder, denizLine,
     shipmentInput.carrier, shipmentInput.trackingNumber, shipmentInput.items[0].quantity)
   const shipment = denizUiShipment.shipment
   const shipmentAuditCorrelation = denizUiShipment.correlationId
@@ -496,7 +496,7 @@ try {
   const kiyiOrderCard = await findSellerOrderCard(kiyi, accepted.orderId, kiyiOrder)
   await assertSellerShipmentFormResponsive(kiyi, kiyiOrderCard, kiyiOrder.sellerName)
   const kiyiUiShipment = await createShipmentInSellerUi(
-    kiyi, kiyiOrderCard, kiyiOrder, kiyiLine, 'Synthetic Carrier', `KIYI-${runId}`, 1)
+    kiyi, kiyiOrderCard, accepted.orderId, kiyiOrder, kiyiLine, 'Synthetic Carrier', `KIYI-${runId}`, 1)
   const kiyiShipment = kiyiUiShipment.shipment
 
   const crossSellerShipmentRead = await deniz.request.get(
@@ -518,8 +518,8 @@ try {
   })
   assert.equal(reusedKey.status(), 409, 'same key with a changed payload conflicts')
 
-  await markShipmentDeliveredInSellerUi(kiyi, kiyiOrderCard, kiyiOrder, kiyiShipment)
-  await markShipmentDeliveredInSellerUi(deniz, denizOrderCard, denizOrder, shipment)
+  await markShipmentDeliveredInSellerUi(kiyi, kiyiOrderCard, accepted.orderId, kiyiOrder, kiyiShipment)
+  await markShipmentDeliveredInSellerUi(deniz, denizOrderCard, accepted.orderId, denizOrder, shipment)
 
   const customerShipmentsResponse = await customer.request.get(`/api/v1/orders/${accepted.orderId}/shipments`, { headers })
   assert.equal(customerShipmentsResponse.status(), 200)
