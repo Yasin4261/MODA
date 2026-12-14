@@ -270,7 +270,7 @@ try {
   } })
   assert.equal(forgedSellerRequest.status(), 403, 'caller-supplied Admin and service headers do not grant access')
   const sellerDeniedAudit = await readAudit(forgedSellerRequest.headers()['x-correlation-id'])
-  assert.notEqual(sellerSession.id, sellerSession.subjectId, 'seller session id is a seller ID, not the account subject')
+  assert.equal(sellerSession.id, sellerSession.sellerId, 'seller session id is the boutique ID')
   assert.equal(sellerDeniedAudit.actor_id, sellerSession.subjectId, 'the gateway audits the verified seller identity')
   assert.equal(sellerDeniedAudit.actor_type, 'seller')
   assert.equal(sellerDeniedAudit.outcome, 'denied')
