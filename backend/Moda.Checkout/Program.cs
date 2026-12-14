@@ -20,7 +20,14 @@ var inventoryKey = builder.Configuration["InventoryKey"] ?? throw new InvalidOpe
 var catalogUrl = builder.Configuration["CatalogUrl"] ?? throw new InvalidOperationException("CatalogUrl is required.");
 var identityUrl = builder.Configuration["IdentityUrl"] ?? throw new InvalidOperationException("IdentityUrl is required.");
 var identityKey = builder.Configuration["IdentityKey"] ?? throw new InvalidOperationException("IdentityKey is required.");
+var paymentsUrl = builder.Configuration["PaymentsUrl"] ?? throw new InvalidOperationException("PaymentsUrl is required.");
+var paymentsKey = builder.Configuration["PaymentsKey"] ?? throw new InvalidOperationException("PaymentsKey is required.");
+var simulatorEnabled = builder.Configuration.GetValue("PaymentSimulatorEnabled", false);
+if (simulatorEnabled && !builder.Environment.IsDevelopment())
+    throw new InvalidOperationException("The local payment simulator may only be enabled in Development.");
 var options = CheckoutOptions.From(builder.Configuration);
+if (options.SyntheticShippingEnabled && !builder.Environment.IsDevelopment())
+    throw new InvalidOperationException("Synthetic delivery fees may only be enabled in Development.");
 
 builder.Services.Configure<JsonOptions>(json => json.SerializerOptions.PropertyNameCaseInsensitive = true);
 builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));
@@ -44,6 +51,18 @@ builder.Services.AddHttpClient<IActiveSellerDirectory, IdentitySellerDirectory>(
     client.BaseAddress = new Uri(identityUrl);
     client.Timeout = TimeSpan.FromSeconds(8);
     client.DefaultRequestHeaders.Add("X-Service-Key", identityKey);
+});
+builder.Services.AddHttpClient<ICustomerAddressDirectory, IdentityCustomerAddressDirectory>(client =>
+{
+    client.BaseAddress = new Uri(identityUrl);
+    client.Timeout = TimeSpan.FromSeconds(8);
+    client.DefaultRequestHeaders.Add("X-Service-Key", identityKey);
+});
+builder.Services.AddHttpClient<IPaymentsClient, PaymentsClient>(client =>
+{
+    client.BaseAddress = new Uri(paymentsUrl);
+    client.Timeout = TimeSpan.FromSeconds(8);
+    client.DefaultRequestHeaders.Add("X-Service-Key", paymentsKey);
 });
 builder.Services.AddHealthChecks();
 builder.Services.AddHostedService<ReservationWorker>();
@@ -135,7 +154,7 @@ app.MapPost("/api/v1/checkout/quote", async (
     CancellationToken cancellationToken) =>
 {
     var customerId = RequireCustomer(context);
-    return Results.Ok(await checkout.CreateQuoteAsync(customerId, input.CartVersion, lang, cancellationToken));
+    return Results.Ok(await checkout.CreateQuoteAsync(customerId, input.CartVersion, input.AddressId, lang, cancellationToken));
 });
 
 app.MapPost("/api/v1/orders", async (
@@ -162,6 +181,77 @@ app.MapGet("/api/v1/orders/{orderId:guid}", async (
     return order is null ? Results.NotFound() : Results.Ok(order);
 });
 
+app.MapGet("/api/v1/seller/orders", async (
+    HttpContext context,
+    CheckoutApplication checkout,
+    CancellationToken cancellationToken) =>
+{
+    var sellerId = RequireSeller(context);
+    return Results.Ok(new { items = await checkout.GetSellerOrdersAsync(sellerId, cancellationToken) });
+});
+
+app.MapPost("/api/v1/orders/{orderId:guid}/payment-attempts", async (
+    Guid orderId,
+    HttpContext context,
+    CheckoutApplication checkout,
+    CancellationToken cancellationToken) =>
+{
+    if (!simulatorEnabled) return Results.Problem(statusCode: StatusCodes.Status404NotFound,
+        title: "Local payment simulation is unavailable.",
+        extensions: new Dictionary<string, object?> { ["code"] = "payment_simulator_unavailable" });
+    var customerId = RequireCustomer(context);
+    var attempt = await checkout.CreatePaymentAttemptAsync(customerId, orderId,
+        context.Request.Headers["Idempotency-Key"].ToString(), cancellationToken);
+    return Results.Ok(attempt);
+});
+
+app.MapPost("/api/v1/orders/{orderId:guid}/payment-attempts/{attemptId:guid}/simulate", async (
+    Guid orderId,
+    Guid attemptId,
+    HttpContext context,
+    CheckoutApplication checkout,
+    CancellationToken cancellationToken) =>
+{
+    if (!simulatorEnabled) return Results.NotFound();
+    var customerId = RequireCustomer(context);
+    return Results.Ok(await checkout.SimulatePaymentAsync(customerId, orderId, attemptId, cancellationToken));
+});
+
+app.MapPost("/api/v1/orders/{orderId:guid}/payment-attempts/{attemptId:guid}/simulate-failure", async (
+    Guid orderId,
+    Guid attemptId,
+    HttpContext context,
+    CheckoutApplication checkout,
+    CancellationToken cancellationToken) =>
+{
+    if (!simulatorEnabled) return Results.NotFound();
+    var customerId = RequireCustomer(context);
+    return Results.Ok(await checkout.SimulatePaymentFailureAsync(customerId, orderId, attemptId, cancellationToken));
+});
+
+app.MapPost("/internal/v1/payment-confirmations/{orderId:guid}", async (
+    Guid orderId,
+    CapturePaymentCommand input,
+    CheckoutApplication checkout,
+    CancellationToken cancellationToken) =>
+    Results.Ok(await checkout.CapturePaymentAsync(orderId, input, cancellationToken)));
+
+app.MapGet("/internal/v1/orders/{orderId:guid}/fulfillment", async (
+    Guid orderId,
+    string? sellerId,
+    CheckoutApplication checkout,
+    CancellationToken cancellationToken) =>
+{
+    if (orderId == Guid.Empty) return Results.BadRequest(new { code = "invalid_order_id" });
+    if (sellerId is not null && (string.IsNullOrWhiteSpace(sellerId) || sellerId.Length > 64 || sellerId.Any(char.IsControl)))
+        return Results.BadRequest(new { code = "invalid_seller_id" });
+    var order = await checkout.GetFulfillmentOrderAsync(orderId, sellerId, cancellationToken);
+    if (order is null) return Results.NotFound(new { code = "order_not_found" });
+    return order.Status == "confirmed"
+        ? Results.Ok(order)
+        : Results.Conflict(new { code = "order_not_fulfillable" });
+});
+
 app.Run();
 
 static string RequireCustomer(HttpContext context)
@@ -171,6 +261,15 @@ static string RequireCustomer(HttpContext context)
         throw new CheckoutFailure(StatusCodes.Status401Unauthorized, "customer_session_required",
             "A validated customer session is required.");
     return customerId;
+}
+
+static string RequireSeller(HttpContext context)
+{
+    var sellerId = context.Request.Headers["X-Moda-Seller-Id"].ToString();
+    if (string.IsNullOrWhiteSpace(sellerId) || sellerId.Length > 128 || sellerId.Any(char.IsControl))
+        throw new CheckoutFailure(StatusCodes.Status401Unauthorized, "seller_session_required",
+            "A validated seller session is required.");
+    return sellerId;
 }
 
 static Guid ReadQuoteId(JsonElement body)

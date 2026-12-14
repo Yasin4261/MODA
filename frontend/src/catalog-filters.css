@@ -1,0 +1,36 @@
+.catalog-filter-form { margin: 0 0 clamp(1rem, 2.5vw, 2rem); }
+.catalog-filter-panel { border: 1px solid #dfdcd7; border-radius: 1rem; background: white; }
+.catalog-filter-panel > summary { min-height: 44px; padding: .8rem 1rem; cursor: pointer; font-weight: 600; }
+.catalog-filter-panel > summary::marker { color: #716d66; }
+.catalog-filter-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: end;
+  gap: .8rem;
+  padding: 0 1rem 1rem;
+}
+.catalog-filter-fields label { min-width: 0; }
+.catalog-filter-fields select, .catalog-filter-fields input:not([type=checkbox]) {
+  width: 100%; min-width: 0; min-height: 44px; border: 1px solid #bcb9b4; border-radius: .65rem;
+  padding: .65rem .8rem; background: #fff; font: inherit; color: inherit;
+}
+.catalog-filter-fields .catalog-filter-stock { display: flex; align-items: center; gap: .65rem; min-height: 44px; }
+.catalog-filter-stock input { width: 1.2rem; height: 1.2rem; accent-color: #262522; }
+.catalog-filter-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.catalog-filter-actions button { min-height: 44px; }
+.catalog-filter-actions button[type=button] { background: white; color: inherit; border-color: #bcb9b4; }
+.catalog-filter-actions button[type=button]:hover { background: #f1efeb; }
+.catalog-filter-count { align-self: center; color: #56534e; font-size: .9rem; }
+.catalog-filter-error { grid-column: 1 / -1; color: #9b2721; font-size: .9rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .catalog-filter-fields { animation: catalog-filter-enter 140ms ease-out; }
+  @keyframes catalog-filter-enter { from { opacity: .6; transform: translateY(-3px); } to { opacity: 1; transform: translateY(0); } }
+}
+@media (max-width: 720px) {
+  .catalog-filter-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 430px) {
+  .catalog-filter-fields { grid-template-columns: minmax(0, 1fr); }
+  .catalog-filter-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .catalog-filter-actions button { width: 100%; }
+}

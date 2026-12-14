@@ -9,7 +9,7 @@ public sealed record CartLineView(Guid Id, Guid OfferId, int Quantity, long Vers
     long? UnitPriceMinor, string? Currency, int Available);
 public sealed record CartView(Guid Id, long Version, IReadOnlyList<CartLineView> Lines);
 public sealed record QuantityInput(int Quantity);
-public sealed record QuoteRequest(long CartVersion);
+public sealed record QuoteRequest(long CartVersion, Guid AddressId);
 
 public sealed record VariantText(Guid VariantId, string ProductName, string VariantLabel);
 public sealed record CatalogVariantResponse(VariantText[] Items);
@@ -28,27 +28,62 @@ public sealed record ReservationLineResult(Guid OrderItemId, Guid OfferId, strin
     int Quantity, long UnitPriceMinor, string Currency, string Status);
 public sealed record ReservationResult(Guid ReservationId, Guid OrderId, string Status, string? Code,
     DateTimeOffset? ExpiresAt, ReservationLineResult[] Lines);
+public sealed record ConsumeReservationCommand(string EventId);
+
+public sealed record PaymentSellerSplit(Guid SellerOrderId, string SellerId, long AmountMinor);
+public sealed record CreatePaymentAttemptRequest(Guid OrderId, string CustomerId, string IdempotencyKey,
+    long AmountMinor, string Currency, DateTimeOffset ExpiresAt, PaymentSellerSplit[] SellerSplits,
+    long NonSellerAmountMinor = 0);
+public sealed record PaymentSellerSplitView(Guid SellerOrderId, string SellerId, long GrossAmountMinor,
+    long CommissionAmountMinor, long SellerAmountMinor);
+public sealed record PaymentAttemptView(Guid AttemptId, Guid OrderId, string Status, long AmountMinor,
+    long NonSellerAmountMinor, string Currency, string Provider, DateTimeOffset ExpiresAt,
+    PaymentSellerSplitView[] SellerSplits);
+public sealed record SimulatedPaymentResult(Guid AttemptId, string Status, string EventId);
+public sealed record CapturePaymentCommand(Guid AttemptId, string EventId, long AmountMinor, string Currency);
 
 public sealed record QuoteLine(Guid OfferId, Guid VariantId, string SellerId, string SellerName,
     string ProductName, string VariantLabel, int Quantity, long UnitPriceMinor, string Currency,
     long LineSubtotalMinor);
 public sealed record QuoteSellerGroup(string SellerId, string SellerName, long MerchandiseSubtotalMinor,
-    IReadOnlyList<QuoteLine> Lines);
+    long DeliveryFeeMinor, long TotalMinor, IReadOnlyList<QuoteLine> Lines);
+public sealed record DeliveryAddressSnapshot(Guid AddressId, long AddressVersion, string Recipient, string Phone,
+    string CountryCode, string City, string District, string Neighborhood, string? PostalCode,
+    string AddressLine1, string? AddressLine2, string? DeliveryInstructions);
+public sealed record DeliveryDestinationSnapshot(string Recipient, string Phone, string CountryCode, string City,
+    string District, string Neighborhood, string? PostalCode, string AddressLine1, string? AddressLine2,
+    string? DeliveryInstructions);
 public sealed record QuoteView(Guid QuoteId, long CartVersion, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt,
-    string Currency, long MerchandiseSubtotalMinor, IReadOnlyList<QuoteSellerGroup> SellerGroups);
+    string Currency, long MerchandiseSubtotalMinor, long DeliverySubtotalMinor, long PayableTotalMinor,
+    bool SyntheticPricing, DeliveryAddressSnapshot DeliveryAddress, IReadOnlyList<QuoteSellerGroup> SellerGroups);
 
 public sealed record OrderLineView(Guid OrderItemId, Guid OfferId, Guid VariantId, string ProductName,
     string VariantLabel, int Quantity, long UnitPriceMinor, string Currency, long LineSubtotalMinor);
 public sealed record SellerOrderView(Guid SellerOrderId, string SellerId, string SellerName, string Status,
-    long MerchandiseSubtotalMinor, IReadOnlyList<OrderLineView> Lines);
+    long MerchandiseSubtotalMinor, long DeliveryFeeMinor, long TotalMinor, IReadOnlyList<OrderLineView> Lines);
 public sealed record OrderView(Guid OrderId, string Status, string Currency, long MerchandiseSubtotalMinor,
+    long DeliverySubtotalMinor, long PayableTotalMinor, bool SyntheticPricing, DeliveryAddressSnapshot? DeliveryAddress,
     DateTimeOffset? ReservationExpiresAt, string? FailureCode, IReadOnlyList<SellerOrderView> SellerOrders);
+public sealed record CheckoutFulfillmentOrder(Guid OrderId, string CustomerId, string Status,
+    IReadOnlyList<CheckoutFulfillmentSellerOrder> SellerOrders);
+public sealed record CheckoutFulfillmentSellerOrder(Guid SellerOrderId, string SellerId, string SellerName,
+    string Status, DeliveryDestinationSnapshot? DeliveryAddress, IReadOnlyList<CheckoutFulfillmentOrderItem> Items);
+public sealed record CheckoutFulfillmentOrderItem(Guid OrderItemId, int Quantity);
+public sealed record SellerOrderHistoryView(Guid OrderId, Guid SellerOrderId, string SellerId, string SellerName,
+    string Status, long MerchandiseSubtotalMinor, DeliveryDestinationSnapshot? DeliveryAddress,
+    IReadOnlyList<OrderLineView> Lines);
 public sealed record OrderAccepted(OrderView Order, bool Replayed);
 
 public sealed record QuoteToCreate(Guid Id, string CustomerId, Guid CartId, long CartVersion,
-    long MerchandiseSubtotalMinor, int TtlSeconds, IReadOnlyList<QuoteLine> Lines);
+    long MerchandiseSubtotalMinor, long DeliverySubtotalMinor, long PayableTotalMinor,
+    DeliveryAddressSnapshot DeliveryAddress, long TestDeliveryFeeMinor, bool SyntheticPricing, int TtlSeconds,
+    IReadOnlyList<QuoteLine> Lines);
 public sealed record QuoteCreated(Guid Id, long CartVersion, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt,
-    long MerchandiseSubtotalMinor, IReadOnlyList<QuoteLine> Lines);
+    long MerchandiseSubtotalMinor, long DeliverySubtotalMinor, long PayableTotalMinor,
+    DeliveryAddressSnapshot DeliveryAddress, long TestDeliveryFeeMinor, bool SyntheticPricing,
+    IReadOnlyList<QuoteLine> Lines);
+public readonly record struct QuoteShippingSnapshot(Guid AddressId, long AddressVersion, long TestDeliveryFeeMinor);
+public readonly record struct OrderIdempotencyResult(Guid OrderId, string Fingerprint);
 public sealed record PendingReservationWork(Guid OrderId, string CustomerId, Guid CartId,
     ReservationCommand Command, int AttemptCount);
 
@@ -70,14 +105,19 @@ public static class CheckoutProblem
         extensions: new Dictionary<string, object?> { ["code"] = failure.Code });
 }
 
-public sealed record CheckoutOptions(int QuoteTtlSeconds, int WorkerPollMilliseconds, int WorkerLeaseSeconds)
+public sealed record CheckoutOptions(int QuoteTtlSeconds, int WorkerPollMilliseconds, int WorkerLeaseSeconds,
+    bool SyntheticShippingEnabled, long SyntheticShippingFeeMinor)
 {
     public static CheckoutOptions From(IConfiguration configuration)
     {
         var quoteTtl = Read(configuration["QuoteTtlSeconds"], 300, 30, 3600, "QuoteTtlSeconds");
         var poll = Read(configuration["WorkerPollMilliseconds"], 500, 100, 10000, "WorkerPollMilliseconds");
         var lease = Read(configuration["WorkerLeaseSeconds"], 30, 5, 300, "WorkerLeaseSeconds");
-        return new(quoteTtl, poll, lease);
+        var shippingEnabled = bool.TryParse(configuration["SyntheticShippingEnabled"], out var enabled) && enabled;
+        var shippingFee = long.TryParse(configuration["SyntheticShippingFeeMinor"], out var parsedFee) ? parsedFee : 6000;
+        if (shippingFee <= 0 || shippingFee > 1_000_000)
+            throw new InvalidOperationException("SyntheticShippingFeeMinor must be between 1 and 1000000 minor units.");
+        return new(quoteTtl, poll, lease, shippingEnabled, shippingFee);
     }
 
     private static int Read(string? value, int fallback, int minimum, int maximum, string name)

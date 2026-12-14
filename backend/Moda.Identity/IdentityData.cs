@@ -100,6 +100,22 @@ public sealed class MfaAuditEvent
     public DateTimeOffset CreatedAt { get; set; }
 }
 
+public sealed class MfaRecoveryRequest
+{
+    public Guid Id { get; set; }
+    public string TargetUserId { get; set; } = "";
+    public string RequestedByAdminUserId { get; set; } = "";
+    public string CaseReference { get; set; } = "";
+    public string Reason { get; set; } = "";
+    public string VerificationMethod { get; set; } = "";
+    public string VerificationReference { get; set; } = "";
+    public string EmailChallengeHash { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset ExpiresAt { get; set; }
+    public int Attempts { get; set; }
+    public DateTimeOffset? ConsumedAt { get; set; }
+}
+
 public sealed class AdminGrant
 {
     public Guid Id { get; set; }
@@ -186,6 +202,7 @@ public sealed class ModaIdentityDbContext(DbContextOptions<ModaIdentityDbContext
     public DbSet<MfaRecoveryCode> MfaRecoveryCodes => Set<MfaRecoveryCode>();
     public DbSet<MfaChallenge> MfaChallenges => Set<MfaChallenge>();
     public DbSet<MfaAuditEvent> MfaAuditEvents => Set<MfaAuditEvent>();
+    public DbSet<MfaRecoveryRequest> MfaRecoveryRequests => Set<MfaRecoveryRequest>();
     public DbSet<AdminGrant> AdminGrants => Set<AdminGrant>();
     public DbSet<AdminAuditEvent> AdminAuditEvents => Set<AdminAuditEvent>();
     public DbSet<AdminBootstrapMarker> AdminBootstrapMarkers => Set<AdminBootstrapMarker>();
@@ -325,6 +342,25 @@ public sealed class ModaIdentityDbContext(DbContextOptions<ModaIdentityDbContext
             entity.HasIndex(x => new { x.TargetUserId, x.CreatedAt });
             entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.ActorUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.TargetUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<MfaRecoveryRequest>(entity =>
+        {
+            entity.ToTable("mfa_recovery_requests");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.TargetUserId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.RequestedByAdminUserId).HasMaxLength(450).IsRequired();
+            entity.Property(x => x.CaseReference).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Reason).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.VerificationMethod).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.VerificationReference).HasMaxLength(96).IsRequired();
+            entity.Property(x => x.EmailChallengeHash).HasMaxLength(64).IsRequired();
+            entity.HasIndex(x => x.EmailChallengeHash).IsUnique();
+            entity.HasIndex(x => new { x.TargetUserId, x.ConsumedAt });
+            entity.HasIndex(x => x.ExpiresAt);
+            entity.HasIndex(x => x.TargetUserId).IsUnique().HasFilter("\"ConsumedAt\" IS NULL");
+            entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.TargetUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<ModaUser>().WithMany().HasForeignKey(x => x.RequestedByAdminUserId).OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<AdminGrant>(entity =>

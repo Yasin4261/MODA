@@ -137,6 +137,131 @@ try {
     await card.waitFor()
     return card
   }
+  async function verifyCatalogFilters() {
+    const page = customer
+    await chooseEnglish(page)
+    await page.getByLabel('Search products').fill(name)
+    const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
+    await card.waitFor()
+
+    const filters = page.getByRole('form', { name: 'Filters', exact: true })
+    const panel = filters.locator('details')
+    const summary = panel.locator('summary')
+    const size = filters.getByLabel('Size')
+    const inStock = filters.getByLabel('In stock')
+    const minimum = filters.getByLabel('Minimum price (TRY)')
+    const maximum = filters.getByLabel('Maximum price (TRY)')
+
+    // The disclosure, native select, checkbox, and submit path must all work by keyboard.
+    await summary.focus()
+    await page.keyboard.press('Enter')
+    assert.equal(await size.isVisible(), false, 'the desktop filter panel closes from the keyboard')
+    await page.keyboard.press('Enter')
+    assert.equal(await size.isVisible(), true, 'the desktop filter panel reopens from the keyboard')
+    await page.keyboard.press('Tab')
+    assert.equal(await size.evaluate(element => element === document.activeElement), true,
+      'the size control follows the disclosure in keyboard order')
+    const sizeValues = await size.locator('option').evaluateAll(options => options.map(option => option.value))
+    const mediumIndex = sizeValues.indexOf('M')
+    assert.ok(mediumIndex > 0, 'the fixture medium size is an available filter option')
+    await page.keyboard.press('Home')
+    for (let index = 0; index < mediumIndex; index++) await page.keyboard.press('ArrowDown')
+    assert.equal(await size.inputValue(), 'M', 'keyboard selection reaches the fixture medium size')
+    await page.keyboard.press('Tab')
+    assert.equal(await inStock.evaluate(element => element === document.activeElement), true,
+      'the availability checkbox follows the size control')
+    await page.keyboard.press('Space')
+    assert.equal(await inStock.isChecked(), true, 'the availability checkbox toggles from the keyboard')
+    await minimum.fill('760')
+    await maximum.fill('800')
+    await maximum.press('Enter')
+
+    async function waitForFilterParam(key, value) {
+      await page.waitForFunction(([parameter, expected]) => new URL(location.href).searchParams.get(parameter) === expected,
+        [key, value])
+    }
+    await waitForFilterParam('size', 'M')
+    await waitForFilterParam('inStock', '1')
+    await waitForFilterParam('minPrice', '760')
+    await waitForFilterParam('maxPrice', '800')
+    await filters.getByRole('status').filter({ hasText: '1 product found' }).waitFor()
+    await card.getByText('1 boutique', { exact: true }).waitFor()
+    const matchingPrice = new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(795)
+    assert.equal(await card.getByText(matchingPrice, { exact: true }).count(), 1,
+      'size, stock, and price filters keep the matching Kıyı offer together')
+
+    const sharedFilterSearch = new URL(page.url()).search
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.getByLabel('Search products').fill(name)
+    await page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) }).waitFor()
+    assert.equal(await page.getByLabel('Size').inputValue(), 'M', 'a shared URL restores the selected size')
+    assert.equal(await page.getByLabel('In stock').isChecked(), true, 'a shared URL restores availability')
+    assert.equal(await page.getByLabel('Minimum price (TRY)').inputValue(), '760')
+    assert.equal(await page.getByLabel('Maximum price (TRY)').inputValue(), '800')
+    assert.equal(new URL(page.url()).search, sharedFilterSearch, 'reloading preserves the shareable filter URL')
+
+    await page.getByLabel('Maximum price (TRY)').fill('740')
+    await page.getByRole('button', { name: 'Apply filters', exact: true }).click()
+    await waitForFilterParam('maxPrice', '740')
+    await page.getByText('No matching products.', { exact: true }).waitFor()
+    await page.goBack()
+    await waitForFilterParam('maxPrice', '800')
+    await page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) }).waitFor()
+    await page.goForward()
+    await waitForFilterParam('maxPrice', '740')
+    await page.getByText('No matching products.', { exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Clear filters', exact: true }).click()
+    await page.waitForFunction(() => ['size', 'inStock', 'minPrice', 'maxPrice'].every(key =>
+      !new URL(location.href).searchParams.has(key)))
+    await page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
+      .getByText('2 boutiques', { exact: true }).waitFor()
+
+    await page.getByRole('button', { name: 'Türkçe', exact: true }).click()
+    await page.getByLabel('Ürün ara').fill(turkishName)
+    const turkishCard = page.locator('article').filter({ has: page.getByRole('heading', { name: turkishName, exact: true }) })
+    await turkishCard.waitFor()
+    const turkishFilters = page.getByRole('form', { name: 'Filtreler', exact: true })
+    await turkishFilters.getByLabel('Beden').selectOption('M')
+    await turkishFilters.getByLabel('Stokta olanlar').check()
+    await turkishFilters.getByLabel('En düşük fiyat (TRY)').fill('900')
+    await turkishFilters.getByLabel('En yüksek fiyat (TRY)').fill('950')
+    await turkishFilters.getByRole('button', { name: 'Filtreleri uygula', exact: true }).click()
+    await turkishFilters.getByRole('status').filter({ hasText: '0 ürün bulundu' }).waitFor()
+    await page.getByText('Eşleşen ürün bulunamadı.', { exact: true }).waitFor()
+    await turkishFilters.getByRole('button', { name: 'Filtreleri temizle', exact: true }).click()
+    await turkishCard.waitFor()
+
+    const mobile = await browser.newPage({
+      baseURL,
+      viewport: { width: 320, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    })
+    try {
+      await mobile.addInitScript(() => localStorage.setItem('moda.language', 'en'))
+      await mobile.goto('/?size=M&inStock=1&minPrice=760&maxPrice=800', { waitUntil: 'domcontentloaded' })
+      await mobile.getByRole('heading', { name: 'Product catalog' }).waitFor()
+      const mobilePanel = mobile.locator('.catalog-filter-panel')
+      const mobileSummary = mobilePanel.locator('summary')
+      await mobileSummary.waitFor()
+      assert.equal(await mobilePanel.getByLabel('Size').isVisible(), false,
+        'the filter controls collapse into a mobile panel')
+      await mobileSummary.tap()
+      assert.equal(await mobilePanel.getByLabel('Size').inputValue(), 'M',
+        'mobile visitors can open filters restored from the URL')
+      assert.equal(await mobilePanel.getByLabel('In stock').isChecked(), true)
+      const bounds = await mobilePanel.evaluate(element => {
+        const { left, right } = element.getBoundingClientRect()
+        return { left, right, viewport: window.innerWidth }
+      })
+      assert.ok(bounds.left >= 0 && bounds.right <= bounds.viewport,
+        'the opened mobile filter panel fits a 320px viewport')
+      assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        'the mobile filters do not cause horizontal scrolling')
+    } finally {
+      await mobile.close()
+    }
+  }
   async function verifyCatalogLanguages() {
     const page = customer
       await page.goto('/', { waitUntil: 'domcontentloaded' })
@@ -273,6 +398,7 @@ try {
     assert.equal((await first.request.put(path, { headers, data: update })).status(), 409)
   }
   await verifyCatalogLanguages()
+  await verifyCatalogFilters()
   await chooseEnglish(customer)
   const card = await find(customer)
   await card.getByRole('link', { name, exact: true }).click()

@@ -1,0 +1,356 @@
+import assert from 'node:assert/strict'
+import { createHmac, randomUUID } from 'node:crypto'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { chromium } from 'playwright'
+import { signInPage } from './mfa.mjs'
+
+const baseURL = 'http://storefront'
+const slug = process.env.MODA_TEST_SLUG
+assert.ok(slug && /^[a-z0-9-]+$/.test(slug), 'Set MODA_TEST_SLUG to the two-seller fixture from journey.mjs')
+const runId = slug + '-' + Date.now().toString(36) + '-' + randomUUID().slice(0, 8)
+const headers = { 'X-Moda-Request': '1' }
+const password = 'Local-checkout-password-1!'
+const paymentsKey = process.env.PAYMENTS_KEY
+const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET
+assert.ok(paymentsKey, 'PAYMENTS_KEY is required for internal local payment tests')
+assert.ok(webhookSecret && Buffer.byteLength(webhookSecret) >= 32, 'PAYMENT_WEBHOOK_SECRET must contain at least 32 bytes')
+const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
+
+async function newEnglishPage() {
+  const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
+  await page.goto('/sign-in')
+  await page.getByRole('button', { name: 'English', exact: true }).click()
+  return page
+}
+
+async function followMailpitLink(page, email, path) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const response = await fetch('http://mailpit:8025/api/v1/message/latest')
+    if (response.ok) {
+      const { To, Text } = await response.json()
+      const link = Text?.match(/https?:\/\/[^\s<>]+/)?.[0]
+      if (To?.some(recipient => recipient.Address === email) && link) {
+        const url = new URL(link)
+        if (url.pathname === path) {
+          await page.goto(url.pathname + url.search)
+          return
+        }
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 500))
+  }
+  assert.fail('No test email delivered for ' + path)
+}
+
+async function createCustomer() {
+  const page = await newEnglishPage()
+  const email = `payments-${runId}@example.test`
+  await page.getByRole('link', { name: 'Create a customer account', exact: true }).click()
+  await page.getByLabel('Display name').fill('Payments Fixture')
+  await page.getByLabel('Email', { exact: true }).fill(email)
+  await page.getByLabel('New password').fill(password)
+  await page.getByRole('button', { name: 'Create account', exact: true }).click()
+  await page.getByText('Check your email to verify your account.').waitFor()
+  await followMailpitLink(page, email, '/verify-email')
+  await page.getByRole('button', { name: 'Verify email', exact: true }).click()
+  await page.getByText('Email verified. You can now sign in.').waitFor()
+  await signInPage(page, email, password)
+  const session = await (await page.request.get('/api/v1/auth/session', { headers })).json()
+  assert.equal(session.role, 'Customer')
+  return page
+}
+
+async function createDeliveryAddress(page) {
+  const response = await page.request.post('/api/v1/customer/addresses', { headers, data: {
+    recipient: 'Payments Fixture', phone: '+905551112233', countryCode: 'TR',
+    city: 'İstanbul', district: 'Kadıköy', neighborhood: 'Moda', postalCode: '34710',
+    addressLine1: 'Test Sokak 12', addressLine2: 'Daire 3', deliveryInstructions: 'Sentetik test adresi',
+  } })
+  assert.equal(response.status(), 201)
+  return response.json()
+}
+
+async function readProduct(page) {
+  const response = await page.request.get('/api/catalog/products/' + slug + '?lang=en', { headers })
+  assert.equal(response.status(), 200)
+  return response.json()
+}
+
+async function readInventory(offerIds) {
+  const response = await fetch('http://inventory:8080/internal/v1/offers/lookup', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'X-Service-Key': process.env.INVENTORY_KEY || 'local-inventory-key',
+      'X-Moda-Request': '1',
+    },
+    body: JSON.stringify({ offerIds }),
+  })
+  assert.equal(response.status, 200, 'Inventory internal test lookup succeeds')
+  return (await response.json()).offers
+}
+
+function signEvent(event) {
+  const canonical = [event.eventId, event.attemptId, String(event.amountMinor), event.currency, event.outcome].join('\n')
+  return 'sha256=' + createHmac('sha256', webhookSecret).update(canonical, 'utf8').digest('hex')
+}
+
+async function postEvent(event) {
+  const response = await fetch('http://payments:8080/internal/v1/events', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'X-Service-Key': paymentsKey,
+      'X-Moda-Request': '1',
+      'X-Moda-Payment-Signature': signEvent(event),
+    },
+    body: JSON.stringify(event),
+  })
+  return { response, body: await response.json() }
+}
+
+async function createInternalAttempt(orderId, customerId, idempotencyKey, sellerOrderId, amountMinor = 100) {
+  const response = await fetch('http://payments:8080/internal/v1/attempts', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'X-Service-Key': paymentsKey,
+      'X-Moda-Request': '1',
+      'Idempotency-Key': idempotencyKey,
+    },
+    body: JSON.stringify({
+      orderId, customerId, idempotencyKey, amountMinor, currency: 'TRY',
+      expiresAt: new Date(Date.now() + 600000).toISOString(),
+      sellerSplits: [{ sellerOrderId, sellerId: 'synthetic-seller', amountMinor }],
+    }),
+  })
+  return { response, body: await response.json() }
+}
+
+async function waitForOrder(page, orderId, statuses) {
+  const deadline = Date.now() + 15000
+  let order
+  while (Date.now() < deadline) {
+    const response = await page.request.get('/api/v1/orders/' + orderId, { headers })
+    assert.equal(response.status(), 200)
+    order = await response.json()
+    if (statuses.includes(order.status)) return order
+    await new Promise(resolve => setTimeout(resolve, 200))
+  }
+  assert.fail(`Order did not reach ${statuses.join(' or ')}; status was ${order?.status}`)
+}
+
+try {
+  const customer = await createCustomer()
+  const deliveryAddress = await createDeliveryAddress(customer)
+  const product = await readProduct(customer)
+  const variant = product.variants.find(item => item.label === 'M')
+  assert.ok(variant, 'the fixture must include an M variant')
+  const deniz = variant.offers.find(offer => offer.sellerId === 'deniz')
+  const kiyi = variant.offers.find(offer => offer.sellerId === 'kiyi')
+  assert.ok(deniz && kiyi, 'the fixture must include offers from both sellers')
+
+  // A prior checkout test may have left a short reservation; wait until both offers are sellable again.
+  let startingInventory
+  const availabilityDeadline = Date.now() + 20000
+  while (Date.now() < availabilityDeadline) {
+    startingInventory = await readInventory([deniz.id, kiyi.id])
+    if (startingInventory.length === 2 && startingInventory.every(offer => offer.available > 0)) break
+    await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  assert.equal(startingInventory.length, 2)
+  assert.ok(startingInventory.every(offer => offer.available > 0), 'both fixture offers need one sellable unit')
+
+  for (const offer of [deniz, kiyi]) {
+    const added = await customer.request.put('/api/v1/cart/items/' + offer.id, {
+      headers,
+      data: { quantity: 1 },
+    })
+    assert.equal(added.status(), 200)
+  }
+  const cart = await (await customer.request.get('/api/v1/cart?lang=en', { headers })).json()
+  const quoteResponse = await customer.request.post('/api/v1/checkout/quote', {
+    headers,
+    data: { cartVersion: cart.version, addressId: deliveryAddress.id },
+  })
+  assert.equal(quoteResponse.status(), 200)
+  const quote = await quoteResponse.json()
+  assert.equal(quote.sellerGroups.length, 2)
+  assert.equal(quote.merchandiseSubtotalMinor,
+    quote.sellerGroups.reduce((sum, seller) => sum + seller.merchandiseSubtotalMinor, 0))
+
+  const orderKey = `payment-order-${runId}`
+  const acceptedResponse = await customer.request.post('/api/v1/orders', {
+    headers: { ...headers, 'Idempotency-Key': orderKey },
+    data: { quoteId: quote.quoteId },
+  })
+  assert.equal(acceptedResponse.status(), 202)
+  const accepted = await acceptedResponse.json()
+  const order = await waitForOrder(customer, accepted.orderId, ['awaiting_payment', 'expired'])
+  assert.equal(order.status, 'awaiting_payment')
+  assert.deepEqual(order.sellerOrders.map(seller => seller.sellerId).sort(), ['deniz', 'kiyi'])
+
+  const orderLines = order.sellerOrders.flatMap(seller => seller.lines)
+  const reservedInventory = await readInventory([deniz.id, kiyi.id])
+  for (const before of startingInventory) {
+    const reserved = reservedInventory.find(item => item.id === before.id)
+    const quantity = orderLines.filter(line => line.offerId === before.id).reduce((sum, line) => sum + line.quantity, 0)
+    assert.equal(reserved.onHand, before.onHand, 'reservation does not consume on-hand stock before capture')
+    assert.equal(reserved.reserved, before.reserved + quantity, 'reservation only increments reserved stock')
+  }
+
+  const attemptKey = `payment-attempt-${runId}`
+  const createAttempt = () => customer.request.post(`/api/v1/orders/${order.orderId}/payment-attempts`, {
+    headers: { ...headers, 'Idempotency-Key': attemptKey },
+  })
+  const attemptResponse = await createAttempt()
+  assert.equal(attemptResponse.status(), 200)
+  const firstAttempt = await attemptResponse.json()
+  assert.equal(firstAttempt.orderId, order.orderId)
+  assert.equal(firstAttempt.status, 'pending')
+  assert.equal(firstAttempt.amountMinor, order.payableTotalMinor)
+  assert.equal(firstAttempt.nonSellerAmountMinor, order.deliverySubtotalMinor)
+  assert.equal(firstAttempt.sellerSplits.length, 2)
+  assert.equal(firstAttempt.sellerSplits.reduce((sum, split) => sum + split.grossAmountMinor, 0), order.merchandiseSubtotalMinor)
+  assert.ok(firstAttempt.sellerSplits.every(split => split.commissionAmountMinor === 0 && split.sellerAmountMinor === split.grossAmountMinor))
+  const replayResponse = await createAttempt()
+  assert.equal(replayResponse.status(), 200)
+  assert.equal((await replayResponse.json()).attemptId, firstAttempt.attemptId, 'same-key payment attempt replay returns one attempt')
+
+  const failedResponse = await customer.request.post(
+    `/api/v1/orders/${order.orderId}/payment-attempts/${firstAttempt.attemptId}/simulate-failure`, { headers })
+  assert.equal(failedResponse.status(), 200)
+  const failedSimulation = await failedResponse.json()
+  assert.equal(failedSimulation.status, 'processed', 'a failed sandbox attempt is recorded without changing the order')
+  const failedReplay = await customer.request.post(
+    `/api/v1/orders/${order.orderId}/payment-attempts/${firstAttempt.attemptId}/simulate-failure`, { headers })
+  assert.equal(failedReplay.status(), 200)
+  assert.equal((await failedReplay.json()).eventId, failedSimulation.eventId, 'retrying a lost failure response replays the same local event')
+  const stillPayable = await waitForOrder(customer, order.orderId, ['awaiting_payment', 'confirmed'])
+  assert.equal(stillPayable.status, 'awaiting_payment')
+  const failedAttemptResponse = await fetch(`http://payments:8080/internal/v1/attempts/${firstAttempt.attemptId}`, {
+    headers: { 'X-Service-Key': paymentsKey },
+  })
+  assert.equal(failedAttemptResponse.status, 200)
+  assert.equal((await failedAttemptResponse.json()).status, 'failed')
+
+  const retryKey = `payment-attempt-retry-${runId}`
+  const retryResponse = await customer.request.post(`/api/v1/orders/${order.orderId}/payment-attempts`, {
+    headers: { ...headers, 'Idempotency-Key': retryKey },
+  })
+  assert.equal(retryResponse.status(), 200)
+  const attempt = await retryResponse.json()
+  assert.notEqual(attempt.attemptId, firstAttempt.attemptId, 'a failed attempt can be retried with a new idempotency key while stock is held')
+  assert.equal(attempt.status, 'pending')
+
+  const badEvent = {
+    eventId: `wrong-amount-${randomUUID()}`,
+    attemptId: attempt.attemptId,
+    amountMinor: attempt.amountMinor + 1,
+    currency: attempt.currency,
+    outcome: 'captured',
+  }
+  const badResult = await postEvent(badEvent)
+  assert.equal(badResult.response.status, 422)
+  assert.equal(badResult.body.code, 'amount_or_currency_mismatch')
+  const stillReserved = await waitForOrder(customer, order.orderId, ['awaiting_payment', 'confirmed'])
+  assert.equal(stillReserved.status, 'awaiting_payment', 'a wrong amount cannot confirm the order')
+  const beforeCapture = await readInventory([deniz.id, kiyi.id])
+  for (const before of startingInventory) {
+    const current = beforeCapture.find(item => item.id === before.id)
+    assert.equal(current.onHand, before.onHand, 'invalid and pending payment events do not consume stock')
+  }
+
+  const anonymous = await browser.newPage({ baseURL })
+  const unauthorizedCapture = await anonymous.request.post(
+    `/api/v1/orders/${order.orderId}/payment-attempts/${attempt.attemptId}/simulate`, { headers })
+  assert.ok([401, 403].includes(unauthorizedCapture.status()), 'the simulator cannot be invoked without the owning customer session')
+  await anonymous.close()
+
+  const simulateResponse = await customer.request.post(
+    `/api/v1/orders/${order.orderId}/payment-attempts/${attempt.attemptId}/simulate`, { headers })
+  assert.equal(simulateResponse.status(), 200)
+  const simulated = await simulateResponse.json()
+  assert.equal(simulated.status, 'processed')
+  const simulateReplay = await customer.request.post(
+    `/api/v1/orders/${order.orderId}/payment-attempts/${attempt.attemptId}/simulate`, { headers })
+  assert.equal(simulateReplay.status(), 200)
+  assert.equal((await simulateReplay.json()).eventId, simulated.eventId, 'retrying a lost capture response replays the same local event')
+  const confirmed = await waitForOrder(customer, order.orderId, ['confirmed'])
+  assert.ok(confirmed.sellerOrders.every(seller => seller.status === 'confirmed'))
+
+  const successfulEvent = {
+    eventId: simulated.eventId,
+    attemptId: attempt.attemptId,
+    amountMinor: attempt.amountMinor,
+    currency: attempt.currency,
+    outcome: 'captured',
+  }
+  for (let replay = 0; replay < 2; replay++) {
+    const result = await postEvent(successfulEvent)
+    assert.equal(result.response.status, 200)
+    assert.equal(result.body.status, 'processed', 'repeated callback returns the already processed payment event')
+  }
+
+  const capturedInventory = await readInventory([deniz.id, kiyi.id])
+  for (const before of startingInventory) {
+    const after = capturedInventory.find(item => item.id === before.id)
+    const quantity = orderLines.filter(line => line.offerId === before.id).reduce((sum, line) => sum + line.quantity, 0)
+    assert.equal(after.onHand, before.onHand - quantity, 'successful simulator capture consumes each reserved line once')
+    assert.equal(after.reserved, before.reserved, 'capture releases the reservation counter as stock is consumed')
+  }
+
+  const idempotencyCustomer = `idempotency-${runId}`
+  const idempotencyKey = `same-customer-key-${runId}`
+  const idempotencyOrder = randomUUID()
+  const idempotencyAttempt = await createInternalAttempt(idempotencyOrder, idempotencyCustomer,
+    idempotencyKey, randomUUID())
+  assert.equal(idempotencyAttempt.response.status, 201)
+  const crossOrderKey = await createInternalAttempt(randomUUID(), idempotencyCustomer,
+    idempotencyKey, randomUUID(), 200)
+  assert.equal(crossOrderKey.response.status, 409)
+  assert.equal(crossOrderKey.body.code, 'idempotency_key_reused', 'a customer cannot reuse a payment key on another order')
+
+  const recoveryCustomer = `recovery-${runId}`
+  const recoveryOrder = randomUUID()
+  const failedKey = `late-capture-failed-${runId}`
+  const failedAttemptResult = await createInternalAttempt(recoveryOrder, recoveryCustomer, failedKey, randomUUID())
+  assert.equal(failedAttemptResult.response.status, 201)
+  const failedAttempt = failedAttemptResult.body
+  const syntheticFailure = {
+    eventId: `recovery-fail-${runId}`, attemptId: failedAttempt.attemptId,
+    amountMinor: failedAttempt.amountMinor, currency: failedAttempt.currency, outcome: 'failed',
+  }
+  assert.equal((await postEvent(syntheticFailure)).response.status, 200)
+  const retryAttemptResult = await createInternalAttempt(recoveryOrder, recoveryCustomer,
+    `late-capture-retry-${runId}`, randomUUID())
+  assert.equal(retryAttemptResult.response.status, 201)
+  const lateCapture = await postEvent({
+    eventId: `recovery-late-capture-${runId}`, attemptId: failedAttempt.attemptId,
+    amountMinor: failedAttempt.amountMinor, currency: failedAttempt.currency, outcome: 'captured',
+  })
+  assert.equal(lateCapture.response.status, 409)
+  assert.equal(lateCapture.body.code, 'late_capture_after_failure')
+  const blockedRetryCapture = await postEvent({
+    eventId: `recovery-blocked-capture-${runId}`, attemptId: retryAttemptResult.body.attemptId,
+    amountMinor: retryAttemptResult.body.amountMinor, currency: retryAttemptResult.body.currency, outcome: 'captured',
+  })
+  assert.equal(blockedRetryCapture.response.status, 409)
+  assert.equal(blockedRetryCapture.body.code, 'order_reconciliation_required')
+  const thirdAttempt = await createInternalAttempt(recoveryOrder, recoveryCustomer,
+    `late-capture-third-${runId}`, randomUUID())
+  assert.equal(thirdAttempt.response.status, 409, 'an order cannot start another attempt while capture needs reconciliation')
+
+  await mkdir('/teststate', { recursive: true })
+  await writeFile('/teststate/captured-payment.json', JSON.stringify({
+    attemptId: attempt.attemptId,
+    orderId: order.orderId,
+    event: successfulEvent,
+    signature: signEvent(successfulEvent),
+    offerIds: [deniz.id, kiyi.id],
+    inventoryAfterCapture: capturedInventory.map(({ id, onHand, reserved }) => ({ id, onHand, reserved })),
+  }), 'utf8')
+  console.log('Verified local payment attempt idempotency, two-seller split, signed amount checks, callback replay and consume-after-capture:', order.orderId)
+} finally {
+  await browser.close()
+}

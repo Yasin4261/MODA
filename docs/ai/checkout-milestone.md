@@ -1,8 +1,8 @@
 # Cart and stock reservation milestone
 
-This contract covers the cart and stock reservation milestone. [GitHub issue #6](https://github.com/Yasin4261/MODA/issues/6)
+This document records the original cart and stock reservation milestone for [GitHub issue #6](https://github.com/Yasin4261/MODA/issues/6), and remains the reservation contract. The current unmerged branch extends the customer checkout with owned delivery addresses, immutable quote/order destination and payable-total snapshots, a Development-only synthetic TRY 60 per-boutique fee, local sandbox payment, seller-scoped fulfillment reads and report-only settlement. That branch work is implemented but unmerged and unverified until integrated CI passes. Read [payment milestone](payment-milestone.md) and [roadmap](roadmap.md) for current delivery and release gates. The synthetic delivery fee is a test fixture, never a production price; allocation to sellers remains undecided.
 
-This milestone defines customer cart, quote, order, and stock reservation behavior across Checkout and Orders and Offers and Inventory. It follows the ownership boundaries in the [architecture plan](architecture.md) and the transaction rules in the [database plan](database.md). It is intentionally limited to merchandise quotes and expiring stock holds.
+The reservation behavior below defines customer cart, quote, order, and stock reservation across Checkout and Orders and Offers and Inventory. It follows the ownership boundaries in the [architecture plan](architecture.md) and transaction rules in the [database plan](database.md). The implementation has since been extended by the current branch as described above.
 
 ## Decisions and scope
 
@@ -13,7 +13,7 @@ This milestone defines customer cart, quote, order, and stock reservation behavi
 - Each checkout creates one customer order and one seller order for each distinct seller represented by its lines. A seller is derived from the current offer record, never trusted from cart or order input.
 - Persist money as integer minor units with currency `TRY`, using `bigint` in PostgreSQL as proposed in the [database plan](../../README.md#postgresql-database-plan). Initial totals cover merchandise only. They do not claim to include shipping, tax, promotions, commission, or any other undecided commercial amount.
 
-Payment provider selection and commercial terms remain open in [open decisions](decisions.md). Payment attempts, authorization/capture, provider webhooks, refunds, settlement, delivery addresses and shipping quotes, shipment creation, tracking, and returns are **deferred**. An order in this milestone is never marked paid, confirmed for fulfillment, or shipped. Its stock hold expires if no later milestone consumes it.
+Payment provider selection and commercial terms remain open in [open decisions](decisions.md). Live provider integrations, real shipping quotes, refunds, settlement transfers and the real boutique pilot remain deferred. The local sandbox and synthetic fulfillment/reporting code described above do not resolve those business or operational decisions.
 
 ## Customer contracts
 

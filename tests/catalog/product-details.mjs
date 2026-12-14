@@ -173,6 +173,10 @@ try {
   assert.equal(publishedMedium.measurements[0].unit, 'cm')
   assert.deepEqual(publishedMedium.measurements.map(measurement => measurement.key), ['waist', 'hip'],
     'the admin-entered size chart order survives publication')
+  const colorSearchResponse = await admin.request.get('/api/v1/products?q=Navy&lang=en', { headers })
+  assert.equal(colorSearchResponse.status(), 200)
+  assert.ok((await colorSearchResponse.json()).items.some(product => product.slug === slug),
+    'seller catalog search also matches product color')
   const publicTurkish = await admin.request.get(publicPath + '?lang=tr', { headers })
   assert.equal(publicTurkish.status(), 200)
   const turkishProduct = await publicTurkish.json()

@@ -201,6 +201,7 @@ app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapHealthChecks("/health");
+app.MapIdentityCustomerAdminEndpoints();
 
 app.MapPost("/api/v1/auth/customers/register", async (
     CustomerRegistration input,
@@ -1208,6 +1209,289 @@ app.MapPut("/api/v1/admin/accounts/{targetUserId}/grants", async (
     }
 }).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin));
 
+app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery", async (
+    string targetUserId,
+    MfaRecoveryRequestInput input,
+    ClaimsPrincipal principal,
+    HttpContext context,
+    ModaIdentityDbContext database,
+    UserManager<ModaUser> users,
+    IAccountEmailDelivery email,
+    ILogger<Program> logger,
+    CancellationToken cancellationToken) =>
+{
+    var actorId = principal.FindFirstValue(ClaimTypes.NameIdentifier)!;
+    if (actorId == targetUserId)
+    {
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-self-reset-denied", "account", targetUserId, AdminScopes.Account, targetUserId,
+            null, "denied", CorrelationId(context)));
+        await database.SaveChangesAsync(cancellationToken);
+        return Results.Forbid();
+    }
+
+    if (string.IsNullOrWhiteSpace(targetUserId) || targetUserId.Length > 450 ||
+        !TryNormalizeMfaRecoveryInput(input, out var requestInput))
+        return Results.BadRequest();
+
+    var now = DateTimeOffset.UtcNow;
+    var challengeCode = CreateMfaRecoveryCode();
+    var recoveryRequest = new MfaRecoveryRequest
+    {
+        Id = Guid.NewGuid(),
+        TargetUserId = targetUserId,
+        RequestedByAdminUserId = actorId,
+        CaseReference = requestInput.CaseReference,
+        Reason = requestInput.Reason,
+        VerificationMethod = requestInput.VerificationMethod,
+        VerificationReference = requestInput.VerificationReference,
+        EmailChallengeHash = HashMfaChallengeToken(challengeCode),
+        CreatedAt = now,
+        ExpiresAt = now.AddMinutes(10)
+    };
+
+    await using var transaction = await database.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+    if (!await LockAccountScopedMfaRecoveryGrantAsync(database, actorId, targetUserId, cancellationToken))
+    {
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "authorization-denied", "account", targetUserId, AdminScopes.Account, targetUserId,
+            null, "denied", CorrelationId(context)));
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.Forbid();
+    }
+
+    await database.MfaRecoveryRequests
+        .Where(x => x.TargetUserId == targetUserId && x.ConsumedAt == null && x.ExpiresAt <= now)
+        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.ConsumedAt, now), cancellationToken);
+
+    var target = await users.FindByIdAsync(targetUserId);
+    if (target is null)
+    {
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-challenge-rejected", "account", targetUserId, AdminScopes.Account, targetUserId,
+            requestInput.Reason, "not-found", CorrelationId(context)));
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.NotFound();
+    }
+    var targetRoles = await users.GetRolesAsync(target);
+    if (!target.EmailConfirmed || string.IsNullOrWhiteSpace(target.Email) ||
+        (!targetRoles.Contains(IdentityRoles.Admin) && !targetRoles.Contains(IdentityRoles.Seller)) ||
+        !await database.MfaFactors.AsNoTracking().AnyAsync(x => x.UserId == targetUserId, cancellationToken))
+    {
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-challenge-rejected", "account", targetUserId, AdminScopes.Account, targetUserId,
+            requestInput.Reason, "conflict", CorrelationId(context)));
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.Conflict();
+    }
+
+    if (await database.MfaRecoveryRequests.AnyAsync(x => x.TargetUserId == targetUserId && x.ConsumedAt == null, cancellationToken))
+    {
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-challenge-conflict", "account", targetUserId, AdminScopes.Account, targetUserId,
+            requestInput.Reason, "conflict", CorrelationId(context)));
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.Conflict();
+    }
+
+    database.MfaRecoveryRequests.Add(recoveryRequest);
+    try
+    {
+        await database.SaveChangesAsync(cancellationToken);
+        await email.SendMfaRecoveryChallengeAsync(target.Email!, target.DisplayName,
+            requestInput.CaseReference, challengeCode, cancellationToken);
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-challenge-sent", "account", targetUserId, AdminScopes.Account, targetUserId,
+            MfaRecoveryAuditReason(recoveryRequest), "succeeded", CorrelationId(context), now));
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+    catch (DbUpdateException exception) when (IsUniqueViolation(exception))
+    {
+        await transaction.RollbackAsync(CancellationToken.None);
+        database.ChangeTracker.Clear();
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-challenge-conflict", "account", targetUserId,
+            AdminScopes.Account, targetUserId, requestInput.Reason, "conflict", CorrelationId(context)));
+        await database.SaveChangesAsync(CancellationToken.None);
+        return Results.Conflict();
+    }
+    catch (Exception exception) when (exception is not OperationCanceledException)
+    {
+        await transaction.RollbackAsync(CancellationToken.None);
+        database.ChangeTracker.Clear();
+        logger.LogWarning("MFA recovery email delivery failed ({ExceptionType}).", exception.GetType().Name);
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-challenge-delivery-failed", "account", targetUserId,
+            AdminScopes.Account, targetUserId, MfaRecoveryAuditReason(recoveryRequest),
+            "failed", CorrelationId(context)));
+        await database.SaveChangesAsync(CancellationToken.None);
+        return Results.Problem("The recovery challenge could not be delivered.", statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    return Results.Accepted(value: new { recoveryRequestId = recoveryRequest.Id, expiresAt = recoveryRequest.ExpiresAt });
+}).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin)).RequireRateLimiting("auth");
+
+app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery/{recoveryRequestId:guid}/complete", async (
+    string targetUserId,
+    Guid recoveryRequestId,
+    MfaRecoveryCompletionInput input,
+    ClaimsPrincipal principal,
+    HttpContext context,
+    ModaIdentityDbContext database,
+    UserManager<ModaUser> users,
+    IAccountEmailDelivery email,
+    ILogger<Program> logger,
+    CancellationToken cancellationToken) =>
+{
+    var actorId = principal.FindFirstValue(ClaimTypes.NameIdentifier)!;
+    var correlationId = CorrelationId(context);
+    if (actorId == targetUserId)
+    {
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-self-reset-denied", "account", targetUserId, AdminScopes.Account, targetUserId,
+            null, "denied", correlationId));
+        await database.SaveChangesAsync(cancellationToken);
+        return Results.Forbid();
+    }
+    if (string.IsNullOrWhiteSpace(targetUserId) || targetUserId.Length > 450 ||
+        input.Code is null || input.Code.Length is < 40 or > 64 ||
+        !Regex.IsMatch(input.Code, @"\A[A-Za-z0-9_-]+\z", RegexOptions.CultureInvariant) ||
+        !IsMfaRecoveryReference(input.CaseReference, 64))
+        return Results.BadRequest();
+
+    await using var transaction = await database.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+    if (!await LockAccountScopedMfaRecoveryGrantAsync(database, actorId, targetUserId, cancellationToken))
+    {
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "authorization-denied", "account", targetUserId, AdminScopes.Account, targetUserId,
+            null, "denied", correlationId));
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.Forbid();
+    }
+
+    var target = await users.FindByIdAsync(targetUserId);
+    if (target is null)
+    {
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-completion-denied", "account", targetUserId,
+            AdminScopes.Account, targetUserId, null, "not-found", correlationId));
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.NotFound();
+    }
+    var targetRoles = await users.GetRolesAsync(target);
+    if (!target.EmailConfirmed || string.IsNullOrWhiteSpace(target.Email) ||
+        (!targetRoles.Contains(IdentityRoles.Admin) && !targetRoles.Contains(IdentityRoles.Seller)))
+    {
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-completion-denied", "account", targetUserId,
+            AdminScopes.Account, targetUserId, null, "conflict", correlationId));
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.Conflict();
+    }
+
+    var recoveryRequest = await database.MfaRecoveryRequests.FromSqlInterpolated($"""
+        SELECT * FROM mfa_recovery_requests
+        WHERE "Id" = {recoveryRequestId} AND "TargetUserId" = {targetUserId}
+        FOR UPDATE
+        """).SingleOrDefaultAsync(cancellationToken);
+    if (recoveryRequest is null || recoveryRequest.ConsumedAt is not null ||
+        recoveryRequest.ExpiresAt <= DateTimeOffset.UtcNow || recoveryRequest.Attempts >= MfaRecoveryPolicy.MaxAttempts ||
+        recoveryRequest.RequestedByAdminUserId != actorId || recoveryRequest.CaseReference != input.CaseReference)
+    {
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-completion-denied", "account", targetUserId, AdminScopes.Account, targetUserId,
+            input.CaseReference, recoveryRequest is null ? "not-found" : "denied", correlationId));
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.Unauthorized();
+    }
+
+    var expectedHash = Convert.FromHexString(recoveryRequest.EmailChallengeHash);
+    var suppliedHash = Convert.FromHexString(HashMfaChallengeToken(input.Code));
+    if (!CryptographicOperations.FixedTimeEquals(expectedHash, suppliedHash))
+    {
+        recoveryRequest.Attempts++;
+        if (recoveryRequest.Attempts >= MfaRecoveryPolicy.MaxAttempts)
+            recoveryRequest.ConsumedAt = DateTimeOffset.UtcNow;
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-completion-denied", "account", targetUserId, AdminScopes.Account, targetUserId,
+            MfaRecoveryAuditReason(recoveryRequest), "denied", correlationId));
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.Unauthorized();
+    }
+
+    var factorRemoved = await database.MfaFactors.Where(x => x.UserId == targetUserId).ExecuteDeleteAsync(cancellationToken);
+    if (factorRemoved != 1)
+    {
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-completion-conflict", "account", targetUserId, AdminScopes.Account, targetUserId,
+            MfaRecoveryAuditReason(recoveryRequest), "conflict", correlationId));
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return Results.Conflict();
+    }
+
+    var now = DateTimeOffset.UtcNow;
+    recoveryRequest.ConsumedAt = now;
+    await database.MfaRecoveryCodes.Where(x => x.UserId == targetUserId).ExecuteDeleteAsync(cancellationToken);
+    await InvalidateUserMfaChallengesAsync(database, targetUserId, now, cancellationToken);
+    await RevokeUserSessionsAsync(database, targetUserId, "support-mfa-recovery", cancellationToken);
+    var securityStampUpdated = await users.UpdateSecurityStampAsync(target);
+    if (!securityStampUpdated.Succeeded)
+    {
+        await transaction.RollbackAsync(cancellationToken);
+        database.ChangeTracker.Clear();
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-completion-failed", "account", targetUserId, AdminScopes.Account, targetUserId,
+            MfaRecoveryAuditReason(recoveryRequest), "failed", correlationId));
+        await database.SaveChangesAsync(cancellationToken);
+        return Results.Problem("The account recovery could not be completed.", statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+    database.MfaAuditEvents.Add(new MfaAuditEvent
+    {
+        Id = Guid.NewGuid(),
+        ActorUserId = actorId,
+        TargetUserId = targetUserId,
+        Action = "support-recovery-reset",
+        Reason = MfaRecoveryAuditReason(recoveryRequest),
+        CreatedAt = now
+    });
+    database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+        "mfa-recovery-completed", "account", targetUserId, AdminScopes.Account, targetUserId,
+        MfaRecoveryAuditReason(recoveryRequest), "succeeded", correlationId, now));
+    await database.SaveChangesAsync(cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
+
+    try
+    {
+        await email.SendMfaRecoveryNoticeAsync(target.Email!, target.DisplayName,
+            recoveryRequest.CaseReference, CancellationToken.None);
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-owner-notified", "account", targetUserId, AdminScopes.Account, targetUserId,
+            recoveryRequest.CaseReference, "succeeded", correlationId));
+        await database.SaveChangesAsync(CancellationToken.None);
+        return Results.NoContent();
+    }
+    catch (Exception exception) when (exception is not OperationCanceledException)
+    {
+        logger.LogWarning("MFA recovery owner notification failed ({ExceptionType}).", exception.GetType().Name);
+        database.AdminAuditEvents.Add(NewAdminAudit(actorId, AdminCapabilities.IdentityMfaRecover,
+            "mfa-recovery-owner-notification-failed", "account", targetUserId,
+            AdminScopes.Account, targetUserId, recoveryRequest.CaseReference, "failed", correlationId));
+        await database.SaveChangesAsync(CancellationToken.None);
+        return Results.Accepted(value: new { resetCompleted = true, ownerNotified = false });
+    }
+}).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin)).RequireRateLimiting("auth");
+
 app.MapGet("/api/v1/admin/audit-events", async (
     string? actorUserId,
     string? action,
@@ -1309,6 +1593,7 @@ app.MapPost("/internal/sellers/active", async (SellerIdsInput input, ModaIdentit
     return Results.Ok(new { ids = activeIds });
 });
 
+app.MapCustomerAddressEndpoints();
 app.Run();
 
 static async Task<string> CreateMfaChallengeAsync(
@@ -1455,6 +1740,36 @@ static async Task<bool> ConsumeRecoveryCodeAsync(
 
 static string HashMfaChallengeToken(string token) =>
     Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+
+static string CreateMfaRecoveryCode() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+    .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+static bool IsMfaRecoveryReference(string? value, int maximumLength) =>
+    value is not null && value.Length > 0 && value.Length <= maximumLength &&
+    Regex.IsMatch(value, @"\A[A-Za-z0-9][A-Za-z0-9._:/-]*\z", RegexOptions.CultureInvariant);
+
+static bool TryNormalizeMfaRecoveryInput(MfaRecoveryRequestInput input, out NormalizedMfaRecoveryInput normalized)
+{
+    var caseReference = input.CaseReference?.Trim();
+    var reason = input.Reason?.Trim();
+    var verificationMethod = input.VerificationMethod?.Trim();
+    var verificationReference = input.VerificationReference?.Trim();
+    if (!IsMfaRecoveryReference(caseReference, 64) ||
+        reason is null || reason.Length is < 8 or > 200 || reason.Contains('\r') || reason.Contains('\n') ||
+        verificationMethod is null || !MfaRecoveryPolicy.VerificationMethods.Contains(verificationMethod) ||
+        !IsMfaRecoveryReference(verificationReference, 96))
+    {
+        normalized = default!;
+        return false;
+    }
+
+    normalized = new NormalizedMfaRecoveryInput(caseReference!, reason, verificationMethod!, verificationReference!);
+    return true;
+}
+
+static string MfaRecoveryAuditReason(MfaRecoveryRequest recoveryRequest) =>
+    $"case={recoveryRequest.CaseReference}; method={recoveryRequest.VerificationMethod}; " +
+    $"verification={recoveryRequest.VerificationReference}; reason={recoveryRequest.Reason}";
 
 static int MfaChallengeLifetime(IConfiguration configuration) =>
     int.TryParse(configuration["Mfa:ChallengeLifetimeMinutes"], out var configured)
@@ -1950,6 +2265,25 @@ static async Task<bool> LockAdminGrantAsync(
     return grants.Any(grant => AdminAuthorization.Matches(grant, capability, scopeType, scopeId, now));
 }
 
+static async Task<bool> LockAccountScopedMfaRecoveryGrantAsync(
+    ModaIdentityDbContext database,
+    string userId,
+    string targetUserId,
+    CancellationToken cancellationToken)
+{
+    var now = DateTimeOffset.UtcNow;
+    var grants = await database.AdminGrants.FromSqlInterpolated($"""
+        SELECT * FROM admin_grants
+        WHERE "UserId" = {userId} AND "Capability" = {AdminCapabilities.IdentityMfaRecover}
+            AND "ScopeType" = {AdminScopes.Account} AND "ScopeId" = {targetUserId}
+            AND "RevokedAt" IS NULL AND "GrantedAt" <= {now}
+        FOR UPDATE
+        """).ToListAsync(cancellationToken);
+    return grants.Any(grant => grant.Capability == AdminCapabilities.IdentityMfaRecover &&
+        grant.ScopeType == AdminScopes.Account && grant.ScopeId == targetUserId &&
+        grant.RevokedAt is null && grant.GrantedAt <= now);
+}
+
 static AdminAuditEvent NewAdminAudit(
     string? actorUserId,
     string permission,
@@ -2100,6 +2434,9 @@ record MfaChallengeResponse(string? Code, string? RecoveryCode);
 record VerifyEmail(string? UserId, string? Token);
 record EmailInput(string? Email);
 record ResetPassword(string? UserId, string? Token, string? NewPassword);
+record MfaRecoveryRequestInput(string? CaseReference, string? Reason, string? VerificationMethod, string? VerificationReference);
+record MfaRecoveryCompletionInput(string? CaseReference, string? Code);
+record NormalizedMfaRecoveryInput(string CaseReference, string Reason, string VerificationMethod, string VerificationReference);
 record SellerDecision(string? Decision, string? Reason);
 record SellerReason(string? Reason);
 record AdminGrantChange(string? Capability, string? ScopeType, string? ScopeId, bool Granted, string? Reason);

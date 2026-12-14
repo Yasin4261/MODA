@@ -26,6 +26,11 @@ services:
       - MODA_KIYI_PASSWORD
       - MODA_TEST_MFA_SECRET
       - INVENTORY_KEY=${INVENTORY_KEY:-local-inventory-key}
+      - PAYMENTS_KEY=${PAYMENTS_KEY:-local-payments-key}
+      - PAYMENT_WEBHOOK_SECRET=${PAYMENT_WEBHOOK_SECRET:-local-payments-webhook-secret-please-rotate-0001}
+      - FULFILLMENT_TEST_DB_PASSWORD=${FULFILLMENT_PASSWORD:-fulfillment-local}
+    volumes:
+      - payments-test-state:/teststate
 
   storefront:
     build:
@@ -52,6 +57,10 @@ services:
       IdentityKey: ${IDENTITY_KEY:-local-identity-key}
       CheckoutUrl: http://checkout:8080/
       CheckoutKey: ${CHECKOUT_KEY:-local-checkout-key}
+      FulfillmentUrl: http://fulfillment:8080/
+      FulfillmentKey: ${FULFILLMENT_KEY:-local-fulfillment-key}
+      PaymentsUrl: http://payments:8080/
+      PaymentsKey: ${PAYMENTS_KEY:-local-payments-key}
     depends_on:
       db:
         condition: service_healthy
@@ -61,6 +70,10 @@ services:
         condition: service_healthy
       checkout:
         condition: service_healthy
+      fulfillment:
+        condition: service_healthy
+      payments:
+        condition: service_healthy
     healthcheck: *http-healthcheck
 
   checkout:
@@ -68,6 +81,7 @@ services:
       context: .
       dockerfile: backend/Moda.Checkout/Dockerfile
     environment:
+      ASPNETCORE_ENVIRONMENT: ${MODA_ASPNETCORE_ENVIRONMENT:-Development}
       ConnectionStrings__Store: Host=checkout-db;Database=checkout;Username=checkout;Password=${CHECKOUT_PASSWORD:-checkout-local}
       ServiceKey: ${CHECKOUT_KEY:-local-checkout-key}
       InventoryUrl: http://inventory:8080/
@@ -75,11 +89,18 @@ services:
       CatalogUrl: http://api:8080/
       IdentityUrl: http://identity:8080/
       IdentityKey: ${IDENTITY_KEY:-local-identity-key}
+      PaymentsUrl: http://payments:8080/
+      PaymentsKey: ${PAYMENTS_KEY:-local-payments-key}
+      PaymentSimulatorEnabled: ${MODA_PAYMENT_SIMULATOR_ENABLED:-false}
+      SyntheticShippingEnabled: ${MODA_SYNTHETIC_SHIPPING_ENABLED:-false}
+      SyntheticShippingFeeMinor: ${MODA_SYNTHETIC_SHIPPING_FEE_MINOR:-6000}
       QuoteTtlSeconds: ${MODA_QUOTE_TTL_SECONDS:-300}
     depends_on:
       checkout-db:
         condition: service_healthy
       identity:
+        condition: service_healthy
+      payments:
         condition: service_healthy
       inventory:
         condition: service_healthy
@@ -95,6 +116,69 @@ services:
       - checkout-data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "checkout", "-d", "checkout"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  fulfillment:
+    build:
+      context: .
+      dockerfile: backend/Moda.Fulfillment/Dockerfile
+    environment:
+      ConnectionStrings__Store: Host=fulfillment-db;Database=fulfillment;Username=fulfillment;Password=${FULFILLMENT_PASSWORD:-fulfillment-local}
+      ServiceKey: ${FULFILLMENT_KEY:-local-fulfillment-key}
+      CheckoutUrl: http://checkout:8080/
+      CheckoutKey: ${CHECKOUT_KEY:-local-checkout-key}
+    depends_on:
+      fulfillment-db:
+        condition: service_healthy
+      checkout:
+        condition: service_healthy
+    healthcheck: *http-healthcheck
+
+  fulfillment-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: fulfillment
+      POSTGRES_USER: fulfillment
+      POSTGRES_PASSWORD: ${FULFILLMENT_PASSWORD:-fulfillment-local}
+    volumes:
+      - fulfillment-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "fulfillment", "-d", "fulfillment"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  payments:
+    build:
+      context: .
+      dockerfile: backend/Moda.Payments/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${MODA_ASPNETCORE_ENVIRONMENT:-Development}
+      ConnectionStrings__Store: Host=payments-db;Database=payments;Username=payments;Password=${PAYMENTS_PASSWORD:-payments-local}
+      ServiceKey: ${PAYMENTS_KEY:-local-payments-key}
+      PaymentWebhookSecret: ${PAYMENT_WEBHOOK_SECRET:-local-payments-webhook-secret-please-rotate-0001}
+      PaymentSimulatorEnabled: ${MODA_PAYMENT_SIMULATOR_ENABLED:-false}
+      CheckoutUrl: http://checkout:8080/
+      CheckoutKey: ${CHECKOUT_KEY:-local-checkout-key}
+      FulfillmentUrl: http://fulfillment:8080/
+      FulfillmentKey: ${FULFILLMENT_KEY:-local-fulfillment-key}
+    depends_on:
+      payments-db:
+        condition: service_healthy
+    healthcheck: *http-healthcheck
+
+  payments-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: payments
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: ${PAYMENTS_PASSWORD:-payments-local}
+    volumes:
+      - payments-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "payments", "-d", "payments"]
       interval: 3s
       timeout: 3s
       retries: 15
@@ -198,6 +282,9 @@ services:
 
 volumes:
   checkout-data:
+  fulfillment-data:
+  payments-data:
+  payments-test-state:
   identity-data:
   identity-keys:
   inventory-data:

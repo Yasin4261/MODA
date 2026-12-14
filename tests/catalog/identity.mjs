@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { invalidTotp, signInPage, totp } from './mfa.mjs'
+import { invalidTotp, signInApi, signInPage, totp } from './mfa.mjs'
 import { chromium, request as playwrightRequest } from 'playwright'
 
 const baseURL = 'http://storefront'
@@ -12,6 +12,7 @@ const password = 'Local-fixture-password-1!'
 const newPassword = 'Local-fixture-password-2!'
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 const publicApi = await playwrightRequest.newContext({ baseURL })
+const auxiliaryContexts = []
 let customerSessionCheck
 
 async function post(request, path, data, expected) {
@@ -54,6 +55,19 @@ async function verifyEmail(page, email) {
   await checkEmail(page, email, '/verify-email')
   await page.getByRole('button', { name: 'Verify email', exact: true }).click()
   await page.getByText('Email verified. You can now sign in.').waitFor()
+}
+
+async function waitForEmail(email, subject) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const response = await fetch('http://mailpit:8025/api/v1/message/latest')
+    if (response.ok) {
+      const message = await response.json()
+      if (message.Subject?.includes(subject) && message.To?.some(recipient => recipient.Address === email))
+        return message
+    }
+    await new Promise(resolve => setTimeout(resolve, 500))
+  }
+  assert.fail('No email delivered to ' + email + ' with subject ' + subject)
 }
 
 try {
@@ -130,6 +144,13 @@ try {
   assert.equal(adminSession.role, 'Admin')
   await admin.getByRole('heading', { name: 'Admin grants', exact: true }).waitFor()
   await admin.getByRole('heading', { name: 'Audit history', exact: true }).waitFor()
+  const selfMfaRecovery = await admin.request.post('/api/v1/admin/accounts/' + adminSession.id + '/mfa-recovery', {
+    headers, data: { caseReference: 'CASE-SELF-' + slug, reason: 'Self-reset denial integration check',
+      verificationMethod: 'in_person_id_review', verificationReference: 'review-' + slug },
+  })
+  assert.equal(selfMfaRecovery.status(), 403, 'an Admin cannot reset their own MFA factor')
+  const selfMfaRecoveryCorrelation = selfMfaRecovery.headers()['x-correlation-id']
+  assert.ok(selfMfaRecoveryCorrelation)
   const auditActorFilter = 'no-events-' + accountRun
   const delayAuditResponse = async route => {
     await new Promise(resolve => setTimeout(resolve, 500))
@@ -190,6 +211,14 @@ try {
     operatorSession = await (await operator.request.get('/api/v1/auth/session')).json()
   }
   assert.deepEqual(operatorSession.adminGrants, [], 'the limited Admin fixture starts without grants')
+  const unauthorizedMfaRecovery = await operator.request.post('/api/v1/admin/accounts/deniz/mfa-recovery', { headers, data: {
+    caseReference: 'CASE-DENIED-' + slug, reason: 'Denied support scope integration check',
+    verificationMethod: 'on_file_phone_callback', verificationReference: 'call-denied-' + slug,
+  } })
+  assert.equal(unauthorizedMfaRecovery.status(), 403,
+    'an Admin without the exact account-scoped MFA recovery grant cannot request recovery')
+  const unauthorizedMfaRecoveryCorrelation = unauthorizedMfaRecovery.headers()['x-correlation-id']
+  assert.ok(unauthorizedMfaRecoveryCorrelation)
   const grantRoute = '**/api/v1/admin/accounts/' + operatorSession.id + '/grants'
   await admin.getByLabel('Target Admin user ID', { exact: true }).fill(operatorSession.id)
   await admin.route(grantRoute, async route => {
@@ -369,9 +398,128 @@ try {
   assert.equal((await (await seller.request.get('/api/v1/auth/session')).json()).role, null,
     'reactivation keeps previously revoked sessions signed out')
 
+  const supportTarget = await playwrightRequest.newContext({ baseURL })
+  auxiliaryContexts.push(supportTarget)
+  await signInApi(supportTarget, sellerEmail, password)
+  const supportTargetSession = await (await supportTarget.get('/api/v1/auth/session')).json()
+  assert.equal(supportTargetSession.role, 'Seller')
+  const recoveryTargetUserId = supportTargetSession.subjectId
+  const accountRecoveryGrant = await admin.request.put('/api/v1/admin/accounts/' + operatorSession.id + '/grants', {
+    headers, data: { changes: [{ capability: 'identity.mfa.recover', scopeType: 'account', scopeId: recoveryTargetUserId,
+      granted: true, reason: 'Authorize one scoped MFA recovery test' }] },
+  })
+  assert.equal(accountRecoveryGrant.status(), 204)
+
+  const recoveryCase = 'CASE-MFA-' + slug
+  const incompleteRecoveryEvidence = await operator.request.post(
+    '/api/v1/admin/accounts/' + recoveryTargetUserId + '/mfa-recovery', { headers, data: {
+      caseReference: recoveryCase, reason: 'Verify missing independent evidence is rejected',
+      verificationMethod: 'on_file_phone_callback',
+    } })
+  assert.equal(incompleteRecoveryEvidence.status(), 400,
+    'case and password recovery alone do not satisfy the independent support verification step')
+
+  const pendingChangeChallenge = await post(supportTarget, 'auth/mfa/change', {
+    code: totp(replacementSecret, Date.now() + 30_000),
+  }, 200)
+  assert.equal((await pendingChangeChallenge.json()).enrollmentRequired, true)
+  await post(supportTarget, 'auth/mfa/enrollment', {}, 200)
+  assert.equal((await (await supportTarget.get('/api/v1/auth/session')).json()).role, 'Seller',
+    'the target has an active factor-change challenge before recovery')
+  const pendingLoginChallenge = await playwrightRequest.newContext({ baseURL })
+  auxiliaryContexts.push(pendingLoginChallenge)
+  await post(pendingLoginChallenge, 'auth/login', { email: sellerEmail, password }, 202)
+
+  const recoveryStart = await operator.request.post(
+    '/api/v1/admin/accounts/' + recoveryTargetUserId + '/mfa-recovery', { headers, data: {
+      caseReference: recoveryCase, reason: 'Verified account owner through existing records',
+      verificationMethod: 'existing_account_records', verificationReference: 'record-check-' + slug,
+    } })
+  assert.equal(recoveryStart.status(), 202)
+  const recoveryStartData = await recoveryStart.json()
+  assert.deepEqual(Object.keys(recoveryStartData).sort(), ['expiresAt', 'recoveryRequestId'],
+    'the server does not return the owner email code')
+  const emailChallenge = await waitForEmail(sellerEmail, 'Confirm MODA account recovery')
+  const emailChallengeCode = emailChallenge.Text?.match(/One-time code: ([A-Za-z0-9_-]+)/)?.[1]
+  assert.ok(emailChallengeCode, 'the account owner receives a one-time code at their confirmed email')
+
+  const incorrectEmailProof = await operator.request.post(
+    '/api/v1/admin/accounts/' + recoveryTargetUserId + '/mfa-recovery/' + recoveryStartData.recoveryRequestId + '/complete', {
+      headers, data: { caseReference: recoveryCase, code: 'A'.repeat(emailChallengeCode.length) },
+    })
+  assert.equal(incorrectEmailProof.status(), 401,
+    'an Admin case and manual verification attestation without the owner email code cannot reset MFA')
+  assert.equal((await (await supportTarget.get('/api/v1/auth/session')).json()).role, 'Seller',
+    'failed email proof leaves the current session and MFA factor intact')
+
+  const recoveryComplete = await operator.request.post(
+    '/api/v1/admin/accounts/' + recoveryTargetUserId + '/mfa-recovery/' + recoveryStartData.recoveryRequestId + '/complete', {
+      headers, data: { caseReference: recoveryCase, code: emailChallengeCode },
+    })
+  assert.equal(recoveryComplete.status(), 204)
+  const recoveryCorrelationId = recoveryComplete.headers()['x-correlation-id']
+  assert.ok(recoveryCorrelationId, 'the support reset returns a correlation ID')
+
+  const recoveryNotice = await waitForEmail(sellerEmail, 'MODA account security update')
+  assert.match(recoveryNotice.Text, /fresh authenticator enrollment/i,
+    'the owner notice explains that fresh MFA enrollment is required')
+  assert.equal((await (await supportTarget.get('/api/v1/auth/session')).json()).role, null,
+    'support recovery revokes the active Seller session')
+  await post(supportTarget, 'auth/mfa/enrollment', {}, 401)
+  await post(pendingLoginChallenge, 'auth/mfa/challenge', { code: totp(replacementSecret) }, 401)
+
+  const freshEnrollment = await playwrightRequest.newContext({ baseURL })
+  auxiliaryContexts.push(freshEnrollment)
+  const freshEnrollmentLogin = await post(freshEnrollment, 'auth/login', { email: sellerEmail, password }, 428)
+  assert.equal((await freshEnrollmentLogin.json()).enrollmentRequired, true,
+    'the next privileged login requires fresh MFA enrollment')
+  const freshEnrollmentStart = await freshEnrollment.post('/api/v1/auth/mfa/enrollment', { headers })
+  assert.equal(freshEnrollmentStart.status(), 200)
+  const freshFactor = await freshEnrollmentStart.json()
+  const freshFactorConfirmed = await freshEnrollment.put('/api/v1/auth/mfa/enrollment', {
+    headers, data: { code: totp(freshFactor.secret) },
+  })
+  assert.equal(freshFactorConfirmed.status(), 200)
+  assert.equal((await freshFactorConfirmed.json()).recoveryCodes.length, 10,
+    'fresh enrollment issues a new recovery-code set')
+
+  const recoveryAuditResponse = await admin.request.get('/api/v1/admin/audit-events', { params: {
+    actorUserId: operatorSession.id, action: 'mfa-recovery-completed', targetType: 'account',
+    targetId: recoveryTargetUserId, correlationId: recoveryCorrelationId,
+  } })
+  assert.equal(recoveryAuditResponse.status(), 200)
+  const recoveryAudit = (await recoveryAuditResponse.json()).items
+  assert.equal(recoveryAudit.length, 1)
+  assert.equal(recoveryAudit[0].permission, 'identity.mfa.recover')
+  assert.equal(recoveryAudit[0].actorUserId, operatorSession.id)
+  assert.equal(recoveryAudit[0].targetId, recoveryTargetUserId)
+  assert.equal(recoveryAudit[0].outcome, 'succeeded')
+  assert.equal(recoveryAudit[0].correlationId, recoveryCorrelationId)
+  assert.match(recoveryAudit[0].reason, new RegExp('case=' + recoveryCase))
+  assert.match(recoveryAudit[0].reason, /method=existing_account_records/)
+  assert.match(recoveryAudit[0].reason, new RegExp('verification=record-check-' + slug))
+  const ownerNoticeAudit = await admin.request.get('/api/v1/admin/audit-events', { params: {
+    actorUserId: operatorSession.id, action: 'mfa-recovery-owner-notified', targetType: 'account',
+    targetId: recoveryTargetUserId, correlationId: recoveryCorrelationId,
+  } })
+  assert.equal((await ownerNoticeAudit.json()).items[0]?.outcome, 'succeeded')
+  const deniedRecoveryAudit = await admin.request.get('/api/v1/admin/audit-events', { params: {
+    actorUserId: operatorSession.id, action: 'authorization-denied', targetType: 'account',
+    targetId: recoveryTargetUserId, correlationId: unauthorizedMfaRecoveryCorrelation,
+  } })
+  assert.equal((await deniedRecoveryAudit.json()).items[0]?.outcome, 'denied',
+    'an unscoped recovery attempt is audited as denied')
+  const selfDeniedAudit = await admin.request.get('/api/v1/admin/audit-events', { params: {
+    actorUserId: adminSession.id, action: 'mfa-recovery-self-reset-denied', targetType: 'account',
+    targetId: adminSession.id, correlationId: selfMfaRecoveryCorrelation,
+  } })
+  assert.equal((await selfDeniedAudit.json()).items[0]?.outcome, 'denied',
+    'self-reset denial records actor, target, outcome, and correlation')
+
   console.log('Verified account registration, email, recovery, boutique approval and suspension:', slug)
 } finally {
   await browser.close()
   await publicApi.dispose()
   await customerSessionCheck?.dispose()
+  for (const context of auxiliaryContexts) await context.dispose()
 }

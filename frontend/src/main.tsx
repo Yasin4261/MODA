@@ -4,8 +4,14 @@ import { createRoot } from 'react-dom/client'
 import { Account, OfferEditor, Publish } from './Management'
 import { AccountLinks, AccountPage, BoutiqueApplications, accountPages, type AccountPath } from './ManagedAccounts'
 import { AdminAccess } from './AdminAccess'
-import { AddToCart, CartPage, OrderPage } from './Checkout'
+import { AddToCart, CartPage, OrderPage, SellerOrders } from './Checkout'
 import { ProductGallery } from './ProductGallery'
+import { CatalogFilters } from './CatalogFilterPanel'
+import { catalogSizeOptions, filterCatalogProducts, readCatalogFilters, writeCatalogFilters, type CatalogFilterState } from './catalogFilters'
+import { SellerCatalogRequests } from './SellerCatalogRequests'
+import { AdminCatalogRequests } from './AdminCatalogRequests'
+import { AdminCustomers } from './AdminCustomers'
+import { AdminSettlementSimulation } from './AdminSettlementSimulation'
 import { hasAdminCapability, hasGlobalAdminGrant, money, visitor, type Product, type ProductImage, type Session } from './catalog'
 import './styles.css'
 import './product-detail.css'
@@ -50,12 +56,31 @@ function Storefront({ language, select }: { language: Language; select: (value: 
   const canBrowse = !admin && !signIn && !accountPath && !cart && !orderId && (!seller || session.role === 'Seller')
   const [query, setQuery] = useState('')
   const [size, setSize] = useState('')
+  const [catalogFilters, setCatalogFilters] = useState<CatalogFilterState>(() => readCatalogFilters(window.location.search))
   const [mine, setMine] = useState(true)
+  const [requestProductsView, setRequestProductsView] = useState(false)
+  const [sellerOrdersView, setSellerOrdersView] = useState(false)
   const [revision, setRevision] = useState(0)
   const [products, setProducts] = useState<Product[]>([])
   const visibleProducts = seller && mine ? products.filter(p => p.variants.some(v => v.offers.some(o => o.sellerId === session.id))) : products
+  const displayedProducts = !seller && canBrowse && !productSlug
+    ? filterCatalogProducts(visibleProducts, catalogFilters)
+    : visibleProducts
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const refresh = () => setRevision(value => value + 1)
+
+  function applyCatalogFilters(filters: CatalogFilterState) {
+    setCatalogFilters(filters)
+    const url = new URL(window.location.href)
+    url.search = writeCatalogFilters(url.search, filters)
+    window.history.pushState({}, '', url)
+  }
+
+  useEffect(() => {
+    const syncFiltersFromUrl = () => setCatalogFilters(readCatalogFilters(window.location.search))
+    window.addEventListener('popstate', syncFiltersFromUrl)
+    return () => window.removeEventListener('popstate', syncFiltersFromUrl)
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -64,7 +89,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
     return () => controller.abort()
   }, [])
   useEffect(() => {
-    if (!canBrowse) return
+    if (!canBrowse || (seller && requestProductsView)) return
     const controller = new AbortController()
     setStatus('loading')
     async function load() {
@@ -86,7 +111,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
     }
     void load()
     return () => controller.abort()
-  }, [query, revision, productSlug, language, seller, canBrowse])
+  }, [query, revision, productSlug, language, seller, canBrowse, requestProductsView])
 
   const pageTitle = accountPath ? accountPages[accountPath].title : signIn ? 'Sign in' : admin ? 'Admin'
     : seller ? 'Seller offers' : cart ? 'Cart' : orderId ? 'Order' : productSlug ? 'Product' : 'Product catalog'
@@ -124,15 +149,36 @@ function Storefront({ language, select }: { language: Language; select: (value: 
         session.role === 'Admin' ? <>
           {(hasAdminCapability(session, 'catalog.products.read') || hasGlobalAdminGrant(session, 'catalog.products.create')) &&
             <Publish refresh={refresh} language={language} session={session} />}
+          {hasGlobalAdminGrant(session, 'catalog.products.read') && <AdminCatalogRequests language={language} />}
           {hasAdminCapability(session, 'identity.sellers.read') && <BoutiqueApplications session={session} />}
+          {(hasAdminCapability(session, 'identity.customers.read') || hasAdminCapability(session, 'identity.customers.status')) &&
+            <AdminCustomers session={session} language={language} />}
+          {hasGlobalAdminGrant(session, 'payments.settlements.simulate') && <AdminSettlementSimulation />}
           <AdminAccess session={session} />
         </> : <a href="/sign-in">{t('Sign in as an admin')}</a>
       ) : seller && session.role !== 'Seller' ? <a href="/sign-in">{t('Sign in as a seller')}</a> : <>
-      {seller && <div className="choices">{['My offers', 'Find products'].map((label, i) => <button key={label} aria-pressed={mine === (i === 0)} onClick={() => setMine(i === 0)}>{t(label)}</button>)}</div>}
+      {seller && <div className="choices">{['My offers', 'Find products', 'Request catalog products', 'Orders and shipping'].map((label, i) => <button key={label}
+        aria-pressed={i === 2 ? requestProductsView : i === 3 ? sellerOrdersView : !requestProductsView && !sellerOrdersView && mine === (i === 0)}
+        onClick={() => {
+          setRequestProductsView(i === 2)
+          setSellerOrdersView(i === 3)
+          if (i < 2) setMine(i === 0)
+        }}>
+        {t(label)}</button>)}</div>}
+      {seller && requestProductsView && <SellerCatalogRequests language={language} />}
+      {seller && sellerOrdersView && <SellerOrders />}
+      {!requestProductsView && !sellerOrdersView && <>
+      {canBrowse && !productSlug && !seller && status === 'ready' && <CatalogFilters
+        language={language}
+        sizeOptions={catalogSizeOptions(visibleProducts, language)}
+        filters={catalogFilters}
+        resultCount={displayedProducts.length}
+        onApply={applyCatalogFilters}
+      />}
       {status === 'loading' && <p role="status">{t('Loading products…')}</p>}
       {status === 'error' && <div role="alert">{t('Catalog unavailable.')} <button onClick={refresh}>{t('Try again')}</button></div>}
-      {status === 'ready' && (visibleProducts.length === 0 ? <p>{t(productSlug ? 'Product not found.' : 'No matching products.')}</p> : <div className={seller ? "inventory" : "catalog"}>
-        {visibleProducts.map(product => {
+      {status === 'ready' && (displayedProducts.length === 0 ? <p>{t(productSlug ? 'Product not found.' : 'No matching products.')}</p> : <div className={seller ? "inventory" : "catalog"}>
+        {displayedProducts.map(product => {
           const selectedVariant = productSlug
             ? product.variants.find(variant => variant.id === size) ?? product.variants[0]
             : undefined
@@ -212,6 +258,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
           </div></>}
         </article>})}
       </div>)}
+      </>}
       </>}
     </main>
   </>

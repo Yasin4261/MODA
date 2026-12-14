@@ -110,8 +110,13 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         DateTimeOffset issuedAt;
         DateTimeOffset expiresAt;
         await using (var insert = new NpgsqlCommand("""
-            INSERT INTO checkout_quotes(id,customer_id,cart_id,cart_version,currency,merchandise_subtotal_minor,issued_at,expires_at)
-            VALUES($1,$2,$3,$4,'TRY',$5,clock_timestamp(),clock_timestamp()+make_interval(secs=>$6))
+            INSERT INTO checkout_quotes
+                (id,customer_id,cart_id,cart_version,currency,merchandise_subtotal_minor,delivery_subtotal_minor,
+                 payable_total_minor,test_delivery_fee_minor,synthetic_pricing,delivery_address_id,delivery_address_version,delivery_recipient,
+                 delivery_phone,delivery_country_code,delivery_city,delivery_district,delivery_neighborhood,
+                 delivery_postal_code,delivery_address_line1,delivery_address_line2,delivery_instructions,issued_at,expires_at)
+            VALUES($1,$2,$3,$4,'TRY',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
+                clock_timestamp(),clock_timestamp()+make_interval(secs=>$22))
             RETURNING issued_at,expires_at
             """, connection, transaction))
         {
@@ -120,6 +125,25 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             insert.Parameters.AddWithValue(input.CartId);
             insert.Parameters.AddWithValue(input.CartVersion);
             insert.Parameters.AddWithValue(input.MerchandiseSubtotalMinor);
+            insert.Parameters.AddWithValue(input.DeliverySubtotalMinor);
+            insert.Parameters.AddWithValue(input.PayableTotalMinor);
+            insert.Parameters.AddWithValue(input.TestDeliveryFeeMinor);
+            insert.Parameters.AddWithValue(input.SyntheticPricing);
+            insert.Parameters.AddWithValue(input.DeliveryAddress.AddressId);
+            insert.Parameters.AddWithValue(input.DeliveryAddress.AddressVersion);
+            insert.Parameters.AddWithValue(input.DeliveryAddress.Recipient);
+            insert.Parameters.AddWithValue(input.DeliveryAddress.Phone);
+            insert.Parameters.AddWithValue(input.DeliveryAddress.CountryCode);
+            insert.Parameters.AddWithValue(input.DeliveryAddress.City);
+            insert.Parameters.AddWithValue(input.DeliveryAddress.District);
+            insert.Parameters.AddWithValue(input.DeliveryAddress.Neighborhood);
+            insert.Parameters.AddWithValue(input.DeliveryAddress.PostalCode is { Length: > 0 }
+                ? input.DeliveryAddress.PostalCode : DBNull.Value);
+            insert.Parameters.AddWithValue(input.DeliveryAddress.AddressLine1);
+            insert.Parameters.AddWithValue(input.DeliveryAddress.AddressLine2 is { Length: > 0 }
+                ? input.DeliveryAddress.AddressLine2 : DBNull.Value);
+            insert.Parameters.AddWithValue(input.DeliveryAddress.DeliveryInstructions is { Length: > 0 }
+                ? input.DeliveryAddress.DeliveryInstructions : DBNull.Value);
             insert.Parameters.AddWithValue(input.TtlSeconds);
             await using var reader = await insert.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) throw new InvalidOperationException("Quote insert returned no timestamp.");
@@ -149,7 +173,38 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             await insertLine.ExecuteNonQueryAsync(cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
-        return new QuoteCreated(input.Id, input.CartVersion, issuedAt, expiresAt, input.MerchandiseSubtotalMinor, input.Lines);
+        return new QuoteCreated(input.Id, input.CartVersion, issuedAt, expiresAt, input.MerchandiseSubtotalMinor,
+            input.DeliverySubtotalMinor, input.PayableTotalMinor, input.DeliveryAddress,
+            input.TestDeliveryFeeMinor, input.SyntheticPricing, input.Lines);
+    }
+
+    public async Task<OrderIdempotencyResult?> GetOrderForIdempotencyKeyAsync(string customerId,
+        string idempotencyKey, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(
+            "SELECT id,request_fingerprint FROM checkout_orders WHERE customer_id=$1 AND idempotency_key=$2", connection);
+        command.Parameters.AddWithValue(customerId);
+        command.Parameters.AddWithValue(idempotencyKey);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new OrderIdempotencyResult(reader.GetGuid(0), reader.GetString(1)) : null;
+    }
+
+    public async Task<QuoteShippingSnapshot?> GetQuoteShippingSnapshotAsync(string customerId,
+        Guid quoteId, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand("""
+            SELECT delivery_address_id,delivery_address_version,test_delivery_fee_minor
+            FROM checkout_quotes WHERE id=$1 AND customer_id=$2
+            """, connection);
+        command.Parameters.AddWithValue(quoteId);
+        command.Parameters.AddWithValue(customerId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0) && !reader.IsDBNull(1)
+            ? new QuoteShippingSnapshot(reader.GetGuid(0), reader.GetInt64(1), reader.GetInt64(2))
+            : null;
     }
 
     public async Task<OrderAccepted> CreateOrderAsync(
@@ -201,11 +256,21 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
 
         var lines = await ReadQuoteLinesAsync(connection, transaction, quoteId, cancellationToken);
         if (lines.Count == 0) throw new CheckoutFailure(409, "quote_empty", "The quote contains no order lines.");
+        var expectedDeliverySubtotal = checked(quote.Value.TestDeliveryFeeMinor * lines.Select(line => line.SellerId)
+            .Distinct(StringComparer.Ordinal).Count());
+        if (expectedDeliverySubtotal != quote.Value.DeliverySubtotalMinor ||
+            checked(quote.Value.SubtotalMinor + expectedDeliverySubtotal) != quote.Value.PayableTotalMinor ||
+            quote.Value.AddressId == Guid.Empty || quote.Value.AddressVersion <= 0)
+            throw new CheckoutFailure(409, "quote_changed", "The quote contains an incomplete delivery snapshot.");
         var orderId = Guid.NewGuid();
         await using (var insert = new NpgsqlCommand("""
             INSERT INTO checkout_orders
-                (id,customer_id,idempotency_key,request_fingerprint,quote_id,cart_id,cart_version,status,currency,merchandise_subtotal_minor)
-            VALUES($1,$2,$3,$4,$5,$6,$7,'reservation_pending','TRY',$8)
+                (id,customer_id,idempotency_key,request_fingerprint,quote_id,cart_id,cart_version,status,currency,
+                 merchandise_subtotal_minor,delivery_subtotal_minor,payable_total_minor,synthetic_pricing,delivery_address_id,
+                 delivery_address_version,delivery_recipient,delivery_phone,delivery_country_code,delivery_city,
+                 delivery_district,delivery_neighborhood,delivery_postal_code,delivery_address_line1,delivery_address_line2,
+                 delivery_instructions)
+            VALUES($1,$2,$3,$4,$5,$6,$7,'reservation_pending','TRY',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
             """, connection, transaction))
         {
             insert.Parameters.AddWithValue(orderId);
@@ -216,6 +281,21 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             insert.Parameters.AddWithValue(cart.Id);
             insert.Parameters.AddWithValue(quote.Value.CartVersion);
             insert.Parameters.AddWithValue(quote.Value.SubtotalMinor);
+            insert.Parameters.AddWithValue(quote.Value.DeliverySubtotalMinor);
+            insert.Parameters.AddWithValue(quote.Value.PayableTotalMinor);
+            insert.Parameters.AddWithValue(quote.Value.SyntheticPricing);
+            insert.Parameters.AddWithValue(quote.Value.AddressId);
+            insert.Parameters.AddWithValue(quote.Value.AddressVersion);
+            insert.Parameters.AddWithValue(quote.Value.Recipient!);
+            insert.Parameters.AddWithValue(quote.Value.Phone!);
+            insert.Parameters.AddWithValue(quote.Value.CountryCode!);
+            insert.Parameters.AddWithValue(quote.Value.City!);
+            insert.Parameters.AddWithValue(quote.Value.District!);
+            insert.Parameters.AddWithValue(quote.Value.Neighborhood!);
+            insert.Parameters.AddWithValue(quote.Value.PostalCode is { Length: > 0 } ? quote.Value.PostalCode : DBNull.Value);
+            insert.Parameters.AddWithValue(quote.Value.AddressLine1!);
+            insert.Parameters.AddWithValue(quote.Value.AddressLine2 is { Length: > 0 } ? quote.Value.AddressLine2 : DBNull.Value);
+            insert.Parameters.AddWithValue(quote.Value.DeliveryInstructions is { Length: > 0 } ? quote.Value.DeliveryInstructions : DBNull.Value);
             await insert.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -226,10 +306,11 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             if (sellerGroup.Any(line => !string.Equals(line.SellerName, sellerName, StringComparison.Ordinal)))
                 throw new InvalidOperationException("A seller snapshot changed between quote lines.");
             var sellerSubtotal = sellerGroup.Aggregate(0L, (total, line) => checked(total + line.LineSubtotalMinor));
+            var sellerDeliveryFee = quote.Value.TestDeliveryFeeMinor;
             var sellerOrderId = Guid.NewGuid();
             await using (var insertSellerOrder = new NpgsqlCommand("""
-                INSERT INTO seller_orders(id,order_id,seller_id,seller_name,status,merchandise_subtotal_minor)
-                VALUES($1,$2,$3,$4,'reservation_pending',$5)
+                INSERT INTO seller_orders(id,order_id,seller_id,seller_name,status,merchandise_subtotal_minor,delivery_fee_minor)
+                VALUES($1,$2,$3,$4,'reservation_pending',$5,$6)
                 """, connection, transaction))
             {
                 insertSellerOrder.Parameters.AddWithValue(sellerOrderId);
@@ -237,6 +318,7 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
                 insertSellerOrder.Parameters.AddWithValue(sellerGroup.Key);
                 insertSellerOrder.Parameters.AddWithValue(sellerName);
                 insertSellerOrder.Parameters.AddWithValue(sellerSubtotal);
+                insertSellerOrder.Parameters.AddWithValue(sellerDeliveryFee);
                 await insertSellerOrder.ExecuteNonQueryAsync(cancellationToken);
             }
 
@@ -304,10 +386,17 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         string status;
         string currency;
         long subtotal;
+        long deliverySubtotal;
+        long payableTotal;
+        bool syntheticPricing;
+        DeliveryAddressSnapshot? deliveryAddress;
         DateTimeOffset? reservationExpiresAt;
         string? failureCode;
         await using (var command = new NpgsqlCommand("""
-            SELECT id,status,currency,merchandise_subtotal_minor,reservation_expires_at,failure_code
+            SELECT id,status,currency,merchandise_subtotal_minor,delivery_subtotal_minor,payable_total_minor,synthetic_pricing,
+                   delivery_address_id,delivery_address_version,delivery_recipient,delivery_phone,delivery_country_code,
+                   delivery_city,delivery_district,delivery_neighborhood,delivery_postal_code,delivery_address_line1,
+                   delivery_address_line2,delivery_instructions,reservation_expires_at,failure_code
             FROM checkout_orders WHERE id=$1 AND customer_id=$2
             """, connection, transaction))
         {
@@ -324,13 +413,22 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             status = reader.GetString(1);
             currency = reader.GetString(2);
             subtotal = reader.GetInt64(3);
-            reservationExpiresAt = reader.IsDBNull(4) ? null : ReadInstant(reader, 4);
-            failureCode = reader.IsDBNull(5) ? null : reader.GetString(5);
+            deliverySubtotal = reader.GetInt64(4);
+            payableTotal = reader.GetInt64(5);
+            syntheticPricing = reader.GetBoolean(6);
+            deliveryAddress = reader.IsDBNull(7) || reader.IsDBNull(8) ? null : new DeliveryAddressSnapshot(
+                reader.GetGuid(7), reader.GetInt64(8), reader.GetString(9), reader.GetString(10), reader.GetString(11),
+                reader.GetString(12), reader.GetString(13), reader.GetString(14),
+                reader.IsDBNull(15) ? null : reader.GetString(15), reader.GetString(16),
+                reader.IsDBNull(17) ? null : reader.GetString(17),
+                reader.IsDBNull(18) ? null : reader.GetString(18));
+            reservationExpiresAt = reader.IsDBNull(19) ? null : ReadInstant(reader, 19);
+            failureCode = reader.IsDBNull(20) ? null : reader.GetString(20);
         }
 
         var sellerOrders = new List<SellerOrderBuilder>();
         await using (var command = new NpgsqlCommand("""
-            SELECT so.id,so.seller_id,so.seller_name,so.status,so.merchandise_subtotal_minor,
+            SELECT so.id,so.seller_id,so.seller_name,so.status,so.merchandise_subtotal_minor,so.delivery_fee_minor,
                    i.id,i.offer_id,i.variant_id,i.product_name,i.variant_label,i.quantity,i.unit_price_minor,i.currency,i.line_subtotal_minor
             FROM seller_orders so
             LEFT JOIN checkout_order_items i ON i.seller_order_id=so.id
@@ -347,20 +445,200 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
                 if (!byId.TryGetValue(sellerOrderId, out var sellerOrder))
                 {
                     sellerOrder = new SellerOrderBuilder(sellerOrderId, reader.GetString(1), reader.GetString(2),
-                        reader.GetString(3), reader.GetInt64(4));
+                        reader.GetString(3), reader.GetInt64(4), reader.GetInt64(5));
                     byId.Add(sellerOrderId, sellerOrder);
                     sellerOrders.Add(sellerOrder);
                 }
-                if (!reader.IsDBNull(5))
-                    sellerOrder.Lines.Add(new OrderLineView(reader.GetGuid(5), reader.GetGuid(6), reader.GetGuid(7),
-                        reader.GetString(8), reader.GetString(9), reader.GetInt32(10), reader.GetInt64(11),
-                        reader.GetString(12), reader.GetInt64(13)));
+                if (!reader.IsDBNull(6))
+                    sellerOrder.Lines.Add(new OrderLineView(reader.GetGuid(6), reader.GetGuid(7), reader.GetGuid(8),
+                        reader.GetString(9), reader.GetString(10), reader.GetInt32(11), reader.GetInt64(12),
+                        reader.GetString(13), reader.GetInt64(14)));
             }
         }
 
         await transaction.CommitAsync(cancellationToken);
-        return new OrderView(id, status, currency, subtotal, reservationExpiresAt, failureCode,
-            sellerOrders.Select(x => new SellerOrderView(x.Id, x.SellerId, x.SellerName, x.Status, x.Subtotal, x.Lines)).ToArray());
+        return new OrderView(id, status, currency, subtotal, deliverySubtotal, payableTotal, syntheticPricing, deliveryAddress,
+            reservationExpiresAt, failureCode, sellerOrders.Select(x => new SellerOrderView(x.Id, x.SellerId,
+                x.SellerName, x.Status, x.Subtotal, x.DeliveryFee, checked(x.Subtotal + x.DeliveryFee), x.Lines)).ToArray());
+    }
+
+    public async Task<CheckoutFulfillmentOrder?> GetFulfillmentOrderAsync(Guid orderId, string? sellerId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        string customerId;
+        string status;
+        DeliveryDestinationSnapshot? orderAddress;
+        await using (var command = new NpgsqlCommand(
+            """
+            SELECT customer_id,status,delivery_recipient,delivery_phone,delivery_country_code,delivery_city,
+                   delivery_district,delivery_neighborhood,delivery_postal_code,delivery_address_line1,
+                   delivery_address_line2,delivery_instructions
+            FROM checkout_orders WHERE id=$1
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue(orderId);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                await transaction.CommitAsync(cancellationToken);
+                return null;
+            }
+            customerId = reader.GetString(0);
+            status = reader.GetString(1);
+            orderAddress = ReadDestination(reader, 2);
+        }
+
+        var sellerOrders = new List<CheckoutFulfillmentSellerOrderBuilder>();
+        await using (var command = new NpgsqlCommand("""
+            SELECT so.id,so.seller_id,so.seller_name,so.status,i.id,i.quantity
+            FROM seller_orders so
+            LEFT JOIN checkout_order_items i ON i.seller_order_id=so.id
+            WHERE so.order_id=$1 AND ($2::varchar IS NULL OR so.seller_id=$2)
+            ORDER BY so.seller_id,i.id
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue(orderId);
+            command.Parameters.Add(new NpgsqlParameter("seller_id", NpgsqlDbType.Varchar)
+            {
+                Value = sellerId is null ? DBNull.Value : sellerId
+            });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            var byId = new Dictionary<Guid, CheckoutFulfillmentSellerOrderBuilder>();
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var sellerOrderId = reader.GetGuid(0);
+                if (!byId.TryGetValue(sellerOrderId, out var sellerOrder))
+                {
+                    sellerOrder = new CheckoutFulfillmentSellerOrderBuilder(sellerOrderId,
+                        reader.GetString(1), reader.GetString(2), reader.GetString(3), orderAddress);
+                    byId.Add(sellerOrderId, sellerOrder);
+                    sellerOrders.Add(sellerOrder);
+                }
+                if (!reader.IsDBNull(4))
+                    sellerOrder.Items.Add(new CheckoutFulfillmentOrderItem(reader.GetGuid(4), reader.GetInt32(5)));
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return new CheckoutFulfillmentOrder(orderId, customerId, status,
+            sellerOrders.Select(order => new CheckoutFulfillmentSellerOrder(order.Id, order.SellerId,
+                order.SellerName, order.Status, order.DeliveryAddress, order.Items)).ToArray());
+    }
+
+    public async Task<IReadOnlyList<SellerOrderHistoryView>> GetSellerOrdersAsync(string sellerId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        await using var command = new NpgsqlCommand("""
+            SELECT co.id,so.id,so.seller_id,so.seller_name,so.status,so.merchandise_subtotal_minor,
+                   i.id,i.offer_id,i.variant_id,i.product_name,i.variant_label,i.quantity,i.unit_price_minor,i.currency,i.line_subtotal_minor,
+                   co.delivery_recipient,co.delivery_phone,co.delivery_country_code,co.delivery_city,co.delivery_district,
+                   co.delivery_neighborhood,co.delivery_postal_code,co.delivery_address_line1,co.delivery_address_line2,
+                   co.delivery_instructions
+            FROM seller_orders so
+            JOIN checkout_orders co ON co.id=so.order_id
+            LEFT JOIN checkout_order_items i ON i.seller_order_id=so.id
+            WHERE so.seller_id=$1 AND co.status='confirmed' AND so.status='confirmed'
+            ORDER BY co.created_at DESC,co.id,i.id
+            """, connection, transaction);
+        command.Parameters.AddWithValue(sellerId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var orders = new List<SellerOrderHistoryBuilder>();
+        var bySellerOrderId = new Dictionary<Guid, SellerOrderHistoryBuilder>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var sellerOrderId = reader.GetGuid(1);
+            if (!bySellerOrderId.TryGetValue(sellerOrderId, out var sellerOrder))
+            {
+                sellerOrder = new SellerOrderHistoryBuilder(reader.GetGuid(0), sellerOrderId,
+                    reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetInt64(5),
+                    ReadDestination(reader, 15));
+                bySellerOrderId.Add(sellerOrderId, sellerOrder);
+                orders.Add(sellerOrder);
+            }
+            if (!reader.IsDBNull(6))
+                sellerOrder.Lines.Add(new OrderLineView(reader.GetGuid(6), reader.GetGuid(7), reader.GetGuid(8),
+                    reader.GetString(9), reader.GetString(10), reader.GetInt32(11), reader.GetInt64(12),
+                    reader.GetString(13), reader.GetInt64(14)));
+        }
+        await reader.CloseAsync();
+        await transaction.CommitAsync(cancellationToken);
+        return orders.Select(order => new SellerOrderHistoryView(order.OrderId, order.SellerOrderId,
+            order.SellerId, order.SellerName, order.Status, order.Subtotal, order.DeliveryAddress, order.Lines)).ToArray();
+    }
+
+    public async Task<OrderView?> GetOrderByIdForPaymentAsync(Guid orderId, CancellationToken cancellationToken)
+    {
+        string? customerId;
+        await using (var connection = await database.OpenConnectionAsync(cancellationToken))
+        await using (var command = new NpgsqlCommand("SELECT customer_id FROM checkout_orders WHERE id=$1", connection))
+        {
+            command.Parameters.AddWithValue(orderId);
+            customerId = await command.ExecuteScalarAsync(cancellationToken) as string;
+        }
+        return customerId is null ? null : await GetOrderAsync(customerId, orderId, cancellationToken);
+    }
+
+    public async Task ConfirmPaymentAsync(Guid orderId, string eventId, long amountMinor, string currency,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(eventId) || eventId.Length > 160 || eventId.Any(char.IsControl))
+            throw new CheckoutFailure(400, "invalid_payment_event", "A valid payment event ID is required.");
+
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        string status;
+        string orderCurrency;
+        long orderAmount;
+        Guid? reservationId;
+        string? existingEvent;
+        await using (var read = new NpgsqlCommand("""
+            SELECT status,currency,payable_total_minor,reservation_id,payment_event_id
+            FROM checkout_orders WHERE id=$1 FOR UPDATE
+            """, connection, transaction))
+        {
+            read.Parameters.AddWithValue(orderId);
+            await using var row = await read.ExecuteReaderAsync(cancellationToken);
+            if (!await row.ReadAsync(cancellationToken))
+                throw new CheckoutFailure(404, "order_not_found", "The order was not found.");
+            status = row.GetString(0);
+            orderCurrency = row.GetString(1);
+            orderAmount = row.GetInt64(2);
+            reservationId = row.IsDBNull(3) ? null : row.GetGuid(3);
+            existingEvent = row.IsDBNull(4) ? null : row.GetString(4);
+        }
+
+        if (orderAmount != amountMinor || !string.Equals(orderCurrency, currency, StringComparison.Ordinal))
+            throw new CheckoutFailure(409, "payment_amount_mismatch", "The captured amount does not match the stored order total.");
+        if (status == "confirmed" && string.Equals(existingEvent, eventId, StringComparison.Ordinal))
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+        if (status != "awaiting_payment" || reservationId is null)
+            throw new CheckoutFailure(409, "order_not_payable", "The order is no longer awaiting payment.");
+
+        await using (var update = new NpgsqlCommand("""
+            UPDATE checkout_orders
+            SET status='confirmed',payment_event_id=$1,paid_at=clock_timestamp(),updated_at=clock_timestamp()
+            WHERE id=$2 AND status='awaiting_payment' AND reservation_id=$3
+            """, connection, transaction))
+        {
+            update.Parameters.AddWithValue(eventId);
+            update.Parameters.AddWithValue(orderId);
+            update.Parameters.AddWithValue(reservationId.Value);
+            if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
+                throw new CheckoutFailure(409, "order_not_payable", "The order reservation has expired or changed.");
+        }
+        await using (var updateSellers = new NpgsqlCommand("UPDATE seller_orders SET status='confirmed' WHERE order_id=$1", connection, transaction))
+        {
+            updateSellers.Parameters.AddWithValue(orderId);
+            await updateSellers.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await transaction.CommitAsync(cancellationToken);
     }
 
     public async Task<PendingReservationWork?> ClaimReservationAsync(int leaseSeconds, CancellationToken cancellationToken)
@@ -663,29 +941,39 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
-    private static async Task<OrderKey?> FindOrderByKeyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+    private static async Task<OrderIdempotencyResult?> FindOrderByKeyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         string customerId, string idempotencyKey, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("SELECT id,request_fingerprint FROM checkout_orders WHERE customer_id=$1 AND idempotency_key=$2", connection, transaction);
         command.Parameters.AddWithValue(customerId);
         command.Parameters.AddWithValue(idempotencyKey);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken) ? new OrderKey(reader.GetGuid(0), reader.GetString(1)) : null;
+        return await reader.ReadAsync(cancellationToken) ? new OrderIdempotencyResult(reader.GetGuid(0), reader.GetString(1)) : null;
     }
 
     private static async Task<QuoteHeader?> ReadQuoteForOrderAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         string customerId, Guid quoteId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("""
-            SELECT id,cart_id,cart_version,merchandise_subtotal_minor,expires_at<=clock_timestamp()
+            SELECT id,cart_id,cart_version,merchandise_subtotal_minor,delivery_subtotal_minor,payable_total_minor,
+                   test_delivery_fee_minor,synthetic_pricing,delivery_address_id,delivery_address_version,delivery_recipient,delivery_phone,
+                   delivery_country_code,delivery_city,delivery_district,delivery_neighborhood,delivery_postal_code,
+                   delivery_address_line1,delivery_address_line2,delivery_instructions,expires_at<=clock_timestamp()
             FROM checkout_quotes WHERE id=$1 AND customer_id=$2 FOR UPDATE
             """, connection, transaction);
         command.Parameters.AddWithValue(quoteId);
         command.Parameters.AddWithValue(customerId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken)
-            ? new QuoteHeader(reader.GetGuid(0), reader.GetGuid(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetBoolean(4))
-            : null;
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+        var deliveryAddress = reader.IsDBNull(8) || reader.IsDBNull(9) ? null : new DeliveryAddressSnapshot(
+            reader.GetGuid(8), reader.GetInt64(9), reader.GetString(10), reader.GetString(11), reader.GetString(12),
+            reader.GetString(13), reader.GetString(14), reader.GetString(15),
+            reader.IsDBNull(16) ? null : reader.GetString(16), reader.GetString(17),
+            reader.IsDBNull(18) ? null : reader.GetString(18),
+            reader.IsDBNull(19) ? null : reader.GetString(19));
+        return new QuoteHeader(reader.GetGuid(0), reader.GetGuid(1), reader.GetInt64(2), reader.GetInt64(3),
+            reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6), reader.GetBoolean(7), deliveryAddress,
+            reader.GetBoolean(20));
     }
 
     private static async Task<Guid?> FindOrderByQuoteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
@@ -738,22 +1026,72 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         return new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc));
     }
 
+    private static DeliveryDestinationSnapshot? ReadDestination(NpgsqlDataReader reader, int ordinal)
+    {
+        if (reader.IsDBNull(ordinal)) return null;
+        return new DeliveryDestinationSnapshot(reader.GetString(ordinal), reader.GetString(ordinal + 1),
+            reader.GetString(ordinal + 2), reader.GetString(ordinal + 3), reader.GetString(ordinal + 4),
+            reader.GetString(ordinal + 5), reader.IsDBNull(ordinal + 6) ? null : reader.GetString(ordinal + 6),
+            reader.GetString(ordinal + 7), reader.IsDBNull(ordinal + 8) ? null : reader.GetString(ordinal + 8),
+            reader.IsDBNull(ordinal + 9) ? null : reader.GetString(ordinal + 9));
+    }
+
     private static string StableFailureCode(string? value) => value is "quote_changed" or "offer_inactive" or "insufficient_stock"
         ? value
         : "reservation_rejected";
 
     private sealed record LockedCart(Guid Id, string CustomerId, long Version, Guid? LockedOrderId, bool IsActive);
-    private readonly record struct OrderKey(Guid OrderId, string Fingerprint);
-    private readonly record struct QuoteHeader(Guid Id, Guid CartId, long CartVersion, long SubtotalMinor, bool Expired);
+    private readonly record struct QuoteHeader(Guid Id, Guid CartId, long CartVersion, long SubtotalMinor,
+        long DeliverySubtotalMinor, long PayableTotalMinor, long TestDeliveryFeeMinor, bool SyntheticPricing,
+        DeliveryAddressSnapshot? DeliveryAddress, bool Expired)
+    {
+        public Guid AddressId => DeliveryAddress?.AddressId ?? Guid.Empty;
+        public long AddressVersion => DeliveryAddress?.AddressVersion ?? 0;
+        public string? Recipient => DeliveryAddress?.Recipient;
+        public string? Phone => DeliveryAddress?.Phone;
+        public string? CountryCode => DeliveryAddress?.CountryCode;
+        public string? City => DeliveryAddress?.City;
+        public string? District => DeliveryAddress?.District;
+        public string? Neighborhood => DeliveryAddress?.Neighborhood;
+        public string? PostalCode => DeliveryAddress?.PostalCode;
+        public string? AddressLine1 => DeliveryAddress?.AddressLine1;
+        public string? AddressLine2 => DeliveryAddress?.AddressLine2;
+        public string? DeliveryInstructions => DeliveryAddress?.DeliveryInstructions;
+    }
     private readonly record struct LockedOrder(Guid Id, string Status, Guid CartId);
 
-    private sealed class SellerOrderBuilder(Guid id, string sellerId, string sellerName, string status, long subtotal)
+    private sealed class SellerOrderBuilder(Guid id, string sellerId, string sellerName, string status, long subtotal, long deliveryFee)
     {
         public Guid Id { get; } = id;
         public string SellerId { get; } = sellerId;
         public string SellerName { get; } = sellerName;
         public string Status { get; } = status;
         public long Subtotal { get; } = subtotal;
+        public long DeliveryFee { get; } = deliveryFee;
+        public List<OrderLineView> Lines { get; } = [];
+    }
+
+    private sealed class CheckoutFulfillmentSellerOrderBuilder(Guid id, string sellerId, string sellerName,
+        string status, DeliveryDestinationSnapshot? deliveryAddress)
+    {
+        public Guid Id { get; } = id;
+        public string SellerId { get; } = sellerId;
+        public string SellerName { get; } = sellerName;
+        public string Status { get; } = status;
+        public DeliveryDestinationSnapshot? DeliveryAddress { get; } = deliveryAddress;
+        public List<CheckoutFulfillmentOrderItem> Items { get; } = [];
+    }
+
+    private sealed class SellerOrderHistoryBuilder(Guid orderId, Guid sellerOrderId, string sellerId,
+        string sellerName, string status, long subtotal, DeliveryDestinationSnapshot? deliveryAddress)
+    {
+        public Guid OrderId { get; } = orderId;
+        public Guid SellerOrderId { get; } = sellerOrderId;
+        public string SellerId { get; } = sellerId;
+        public string SellerName { get; } = sellerName;
+        public string Status { get; } = status;
+        public long Subtotal { get; } = subtotal;
+        public DeliveryDestinationSnapshot? DeliveryAddress { get; } = deliveryAddress;
         public List<OrderLineView> Lines { get; } = [];
     }
 }
