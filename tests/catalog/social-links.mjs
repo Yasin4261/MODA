@@ -42,11 +42,40 @@ async function waitForViewResponse(page) {
   return response.json()
 }
 
+async function waitForCreateEnabled(page, stage) {
+  try {
+    await page.waitForFunction(() => {
+      const form = document.querySelector('.social-link-create')
+      const button = [...(form?.querySelectorAll('button') ?? [])].find(element => element.textContent?.trim() === 'Create share link')
+      return button && !button.disabled
+    }, null, { timeout: 15000 })
+  } catch (error) {
+    const state = await page.evaluate(() => {
+      const form = document.querySelector('.social-link-create')
+      return {
+        path: location.pathname,
+        language: localStorage.getItem('moda.language'),
+        form: form ? {
+          selects: [...form.querySelectorAll('select')].map(select => ({
+            label: select.labels?.[0]?.textContent?.trim(),
+            disabled: select.disabled,
+            value: select.value,
+            optionCount: select.options.length,
+            options: [...select.options].slice(0, 20).map(option => option.textContent?.trim()),
+          })),
+          buttons: [...form.querySelectorAll('button')].map(button => ({
+            label: button.textContent?.trim(),
+            disabled: button.disabled,
+          })),
+        } : null,
+      }
+    }).catch(stateError => ({ readError: String(stateError) }))
+    throw new Error(`Social create form did not become ready during ${stage}: ${JSON.stringify(state)}`, { cause: error })
+  }
+}
+
 async function createLink(page, offerId, channel) {
-  await page.waitForFunction(() => {
-    const button = [...document.querySelectorAll('button')].find(element => element.textContent?.trim() === 'Create share link')
-    return button && !button.disabled
-  })
+  await waitForCreateEnabled(page, 'link creation')
   const createForm = page.locator('.social-link-create')
   const offerSelect = createForm.locator('select').nth(0)
   const channelSelect = createForm.locator('select').nth(1)
@@ -125,10 +154,7 @@ try {
     await seller.getByRole('button', { name: 'Türkçe', exact: true }).click()
     await seller.getByRole('heading', { name: 'Sosyal bağlantılar', exact: true }).waitFor()
     await seller.getByRole('button', { name: 'English', exact: true }).click()
-    await seller.waitForFunction(() => {
-      const button = [...document.querySelectorAll('button')].find(element => element.textContent?.trim() === 'Create share link')
-      return button && !button.disabled
-    })
+    await waitForCreateEnabled(seller, 'after switching back to English')
 
     const instagram = await createLink(seller, denizOffer.id, 'instagram')
     const tiktok = await createLink(seller, denizOffer.id, 'tiktok')

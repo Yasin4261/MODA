@@ -95,6 +95,7 @@ jobs:
         run: docker compose run --rm --entrypoint node catalog-test checkout.mjs
       - name: Verify synthetic social share links and restart persistence
         id: social_links
+        timeout-minutes: 15
         run: |
           log_file="$RUNNER_TEMP/social-links.log"
           : > "$log_file"
