@@ -47,6 +47,8 @@ builder.Services.AddSingleton<PaymentsStore>();
 builder.Services.AddSingleton<AdminPaymentOrderTimelineApplication>();
 builder.Services.AddSingleton<PaymentExceptionStore>();
 builder.Services.AddSingleton<AdminPaymentExceptionsApplication>();
+builder.Services.AddSingleton<IAdminAuditSearchPort>(serviceProvider => new AdminAuditSearchApplication(
+    serviceProvider.GetRequiredService<NpgsqlDataSource>(), paymentsAdminKey));
 builder.Services.AddSettlementSimulation(builder.Configuration);
 builder.Services.AddHttpClient<ICheckoutPaymentsClient, CheckoutPaymentsClient>(client =>
 {
@@ -125,6 +127,7 @@ app.MapHealthChecks("/health");
 app.MapSettlementSimulationEndpoints();
 app.MapPaymentExceptionEndpoints();
 app.MapAdminOrderTimelineEndpoints();
+app.MapAdminAuditSearchEndpoints();
 app.MapPost("/internal/v1/attempts", async (CreatePaymentAttemptRequest input, HttpContext context,
     PaymentsApplication payments, CancellationToken cancellationToken) =>
 {

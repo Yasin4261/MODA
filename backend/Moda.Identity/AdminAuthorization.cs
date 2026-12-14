@@ -17,7 +17,9 @@ public static class AdminCapabilities
     public const string IdentityCustomersStatus = "identity.customers.status";
     public const string PaymentsSettlementsSimulate = "payments.settlements.simulate";
     public const string PaymentsReconciliationRead = "payments.reconciliation.read";
+    public const string PaymentsAuditRead = "payments.audit.read";
     public const string FulfillmentReturnsRead = "fulfillment.returns.read";
+    public const string FulfillmentAuditRead = "fulfillment.audit.read";
     public const string OrdersTimelineRead = "orders.timeline.read";
 
     private static readonly IReadOnlyDictionary<string, AdminCapabilityDefinition> Registry =
@@ -38,7 +40,9 @@ public static class AdminCapabilities
             [IdentityCustomersStatus] = new(IdentityCustomersStatus, [AdminScopes.Global, AdminScopes.Account], true),
             [PaymentsSettlementsSimulate] = new(PaymentsSettlementsSimulate, [AdminScopes.Global], true),
             [PaymentsReconciliationRead] = new(PaymentsReconciliationRead, [AdminScopes.Global], true),
+            [PaymentsAuditRead] = new(PaymentsAuditRead, [AdminScopes.Global], true),
             [FulfillmentReturnsRead] = new(FulfillmentReturnsRead, [AdminScopes.Global], true),
+            [FulfillmentAuditRead] = new(FulfillmentAuditRead, [AdminScopes.Global], true),
             [OrdersTimelineRead] = new(OrdersTimelineRead, [AdminScopes.Global], true),
         };
 

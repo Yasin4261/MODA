@@ -7,6 +7,9 @@ using Npgsql;
 using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
+var adminServiceAuditRateLimit = builder.Configuration.GetValue("AdminServiceAuditRateLimit", 10);
+if (adminServiceAuditRateLimit is < 1 or > 100)
+    throw new InvalidOperationException("AdminServiceAuditRateLimit must be between 1 and 100.");
 const string localPaymentsAdminKey = "local-payments-admin-gateway-key-please-rotate-0001";
 const string localCheckoutAdminKey = "local-checkout-admin-gateway-key-please-rotate-0001";
 var checkoutAdminKey = builder.Configuration["CheckoutAdminKey"];
@@ -128,6 +131,21 @@ builder.Services.AddHttpClient<PaymentExceptionsGateway>(client =>
     client.DefaultRequestHeaders.Add("X-Service-Key", paymentsServiceKey);
     client.DefaultRequestHeaders.Add("X-Moda-Payments-Admin-Key", paymentsAdminKey);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient("admin-audit-payments", client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["PaymentsUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.Add("X-Service-Key", paymentsServiceKey);
+    client.DefaultRequestHeaders.Add("X-Moda-Payments-Admin-Key", paymentsAdminKey);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient("admin-audit-fulfillment", client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["FulfillmentUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.Add("X-Service-Key", fulfillmentServiceKey);
+    client.DefaultRequestHeaders.Add("X-Moda-Fulfillment-Admin-Key", fulfillmentAdminKey);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddTransient<AdminServiceAuditGateway>();
 builder.Services.AddTransient<IActiveSellerDirectory>(services => services.GetRequiredService<IdentityGateway>());
 builder.Services.AddAuthentication("Identity")
     .AddScheme<AuthenticationSchemeOptions, IdentityAuthenticationHandler>("Identity", _ => { });
@@ -168,6 +186,17 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0,
                 AutoReplenishment = true,
             }));
+    options.AddPolicy("admin-service-audit-search", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.User.FindFirstValue(ClaimTypes.NameIdentifier) is { Length: > 0 } actorId
+                ? actorId : "unauthenticated",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = adminServiceAuditRateLimit,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            }));
 });
 var app = builder.Build();
 await Migrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
@@ -180,6 +209,13 @@ app.Use(async (context, next) =>
 app.Use(async (context, next) =>
 {
     if (context.Request.Path.StartsWithSegments("/api/v1/admin/return-requests", StringComparison.OrdinalIgnoreCase))
+        context.Response.OnStarting(() =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Task.CompletedTask;
+        });
+    if (context.Request.Path.StartsWithSegments("/api/v1/admin/payments/audit-events", StringComparison.OrdinalIgnoreCase) ||
+        context.Request.Path.StartsWithSegments("/api/v1/admin/fulfillment/audit-events", StringComparison.OrdinalIgnoreCase))
         context.Response.OnStarting(() =>
         {
             context.Response.Headers.CacheControl = "no-store";
@@ -356,6 +392,14 @@ app.MapGet("/api/v1/admin/payment-exceptions", async (HttpContext context, Claim
     }
     await gateway.RelayRead(context, user, reasonCode);
 }).RequireRateLimiting("payment-exceptions-admin").RequireAuthorization().AllowAnonymous();
+app.MapGet("/api/v1/admin/payments/audit-events", async (HttpContext context, ClaimsPrincipal user,
+    AdminServiceAuditGateway gateway, IAdminGrantAuthorization authorization) =>
+    await gateway.ReadAsync("payments", context, user, authorization))
+    .RequireRateLimiting("admin-service-audit-search").RequireAuthorization().AllowAnonymous();
+app.MapGet("/api/v1/admin/fulfillment/audit-events", async (HttpContext context, ClaimsPrincipal user,
+    AdminServiceAuditGateway gateway, IAdminGrantAuthorization authorization) =>
+    await gateway.ReadAsync("fulfillment", context, user, authorization))
+    .RequireRateLimiting("admin-service-audit-search").RequireAuthorization().AllowAnonymous();
 app.MapGet("/api/v1/admin/return-requests", async (HttpContext context, ClaimsPrincipal user,
     AdminReturnRequestsGateway gateway, IAdminGrantAuthorization authorization) =>
 {

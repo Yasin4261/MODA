@@ -37,6 +37,8 @@ builder.Services.Configure<JsonOptions>(json => json.SerializerOptions.PropertyN
 builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));
 builder.Services.AddSingleton<IFulfillmentStore, PostgresFulfillmentStore>();
 builder.Services.AddSingleton<AdminOrderTimelineApplication>();
+builder.Services.AddSingleton<IAdminAuditSearchPort>(serviceProvider => new AdminAuditSearchApplication(
+    serviceProvider.GetRequiredService<NpgsqlDataSource>(), fulfillmentAdminKey));
 builder.Services.AddHttpClient<ICheckoutOrderReader, HttpCheckoutOrderReader>(client =>
 {
     client.BaseAddress = new Uri(checkoutUrl);
@@ -129,6 +131,7 @@ app.Use(async (context, next) =>
 });
 
 app.MapHealthChecks("/health");
+app.MapAdminAuditSearchEndpoints();
 
 app.MapGet("/internal/v1/admin/return-requests", async (
     HttpContext context,

@@ -72,6 +72,7 @@ services:
       PaymentsUrl: http://payments:8080/
       PaymentsKey: ${PAYMENTS_KEY:-local-payments-key}
       PaymentsAdminKey: ${PAYMENTS_ADMIN_KEY:-local-payments-admin-gateway-key-please-rotate-0001}
+      AdminServiceAuditRateLimit: ${MODA_ADMIN_SERVICE_AUDIT_RATE_LIMIT:-10}
     depends_on:
       db:
         condition: service_healthy
