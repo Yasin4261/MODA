@@ -149,7 +149,15 @@ try {
   )
   if (shipmentResponse.status() !== 200) {
     const body = (await shipmentResponse.text()).slice(0, 1000)
-    throw new Error(`Synthetic shipment creation returned ${shipmentResponse.status()}: ${body}`)
+    const checkoutResponse = await fetch(
+      `http://checkout:8080/internal/v1/orders/${accepted.orderId}/fulfillment?sellerId=${encodeURIComponent(sellerOrder.sellerId)}`,
+      { headers: { 'X-Service-Key': process.env.CHECKOUT_KEY || 'local-checkout-key' } },
+    )
+    const checkoutBody = (await checkoutResponse.text()).slice(0, 1500)
+    throw new Error(
+      `Synthetic shipment creation returned ${shipmentResponse.status()}: ${body}; ` +
+      `direct Checkout lookup returned ${checkoutResponse.status()}: ${checkoutBody}`,
+    )
   }
   const shipment = await shipmentResponse.json()
   const delivered = await seller.post(
