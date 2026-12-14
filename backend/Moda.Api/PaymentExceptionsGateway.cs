@@ -9,9 +9,7 @@ sealed class PaymentExceptionsGateway(HttpClient client)
     public const string MissingRequestMarker = "missing_request_marker";
     public const string DeniedRoleOrGrant = "denied_role_or_grant";
 
-    public static bool IsValidCaseReference(string? value) =>
-        value is { Length: >= 3 and <= 64 } && IsAsciiAlphaNumeric(value[0]) && IsAsciiAlphaNumeric(value[^1]) &&
-        value.All(character => IsAsciiAlphaNumeric(character) || character is '-' or '_' or '.');
+    public static bool IsValidCaseReference(string? value) => AdminCaseReferenceRules.IsValid(value);
 
     public static bool IsSuccessfulReasonCode(string? value) => value == LateCaptureReview;
 
@@ -81,8 +79,5 @@ sealed class PaymentExceptionsGateway(HttpClient client)
         request.Headers.TryAddWithoutValidation("X-Moda-Admin-Capability", Capability);
         RequestCorrelation.AddHeader(request, context);
     }
-
-    private static bool IsAsciiAlphaNumeric(char value) =>
-        value is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9';
 
 }

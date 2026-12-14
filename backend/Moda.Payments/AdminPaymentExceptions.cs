@@ -96,9 +96,7 @@ public sealed class AdminPaymentExceptionsApplication(PaymentExceptionStore stor
             throw new PaymentsFailure(400, "invalid_payment_exception_audit", "The payment exception access audit context is invalid.");
     }
 
-    public static bool ValidCaseReference(string? value) =>
-        value is { Length: >= 3 and <= 64 } && IsAsciiAlphaNumeric(value[0]) && IsAsciiAlphaNumeric(value[^1]) &&
-        value.All(character => IsAsciiAlphaNumeric(character) || character is '-' or '_' or '.');
+    public static bool ValidCaseReference(string? value) => AdminCaseReferenceRules.IsValid(value);
 
     public static bool ValidReasonCode(string? value, string outcome) => outcome == "succeeded"
         ? value == LateCaptureReview
@@ -107,8 +105,6 @@ public sealed class AdminPaymentExceptionsApplication(PaymentExceptionStore stor
     public static bool ValidDeniedReasonCode(string? value) => value is
         InvalidCaseContext or InvalidReasonCode or InvalidPagination or MissingRequestMarker or DeniedRoleOrGrant;
 
-    private static bool IsAsciiAlphaNumeric(char value) =>
-        value is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9';
 }
 
 public sealed class PaymentExceptionStore(NpgsqlDataSource database)

@@ -52,18 +52,13 @@ public sealed class AdminPaymentOrderTimelineApplication(PaymentsStore store)
         return null;
     }
 
-    public static bool IsValidCaseReference(string? value) =>
-        value is { Length: >= 3 and <= 64 } && IsAsciiAlphaNumeric(value[0]) && IsAsciiAlphaNumeric(value[^1]) &&
-        value.All(character => IsAsciiAlphaNumeric(character) || character is '-' or '_' or '.');
+    public static bool IsValidCaseReference(string? value) => AdminCaseReferenceRules.IsValid(value);
 
     private static bool IsDeniedReasonCode(string? value) => value is InvalidCaseContext or InvalidReasonCode or
         MissingRequestMarker or DeniedRoleOrGrant;
 
     private static bool IsValidActor(string? value) =>
         value is { Length: > 0 and <= 450 } && !value.Any(char.IsControl);
-
-    private static bool IsAsciiAlphaNumeric(char value) =>
-        value is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9';
 
     private static AdminOrderTimelineAuditContext ToAudit(AdminOrderTimelineRequestContext context,
         Guid orderId, string? reasonCode = null)

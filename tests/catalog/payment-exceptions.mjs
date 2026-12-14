@@ -26,6 +26,30 @@ const paymentsDb = new pg.Client({
   password: process.env.PAYMENTS_TEST_DB_PASSWORD || 'payments-local',
   connectionTimeoutMillis: 5000,
 })
+const checkoutDb = new pg.Client({
+  host: process.env.CHECKOUT_TEST_DB_HOST || 'checkout-db',
+  port: Number(process.env.CHECKOUT_TEST_DB_PORT || 5432),
+  database: process.env.CHECKOUT_TEST_DB_NAME || 'checkout',
+  user: process.env.CHECKOUT_TEST_DB_USER || 'checkout',
+  password: process.env.CHECKOUT_TEST_DB_PASSWORD || 'checkout-local',
+  connectionTimeoutMillis: 5000,
+})
+const fulfillmentDb = new pg.Client({
+  host: process.env.FULFILLMENT_TEST_DB_HOST || 'fulfillment-db',
+  port: Number(process.env.FULFILLMENT_TEST_DB_PORT || 5432),
+  database: process.env.FULFILLMENT_TEST_DB_NAME || 'fulfillment',
+  user: process.env.FULFILLMENT_TEST_DB_USER || 'fulfillment',
+  password: process.env.FULFILLMENT_TEST_DB_PASSWORD || 'fulfillment-local',
+  connectionTimeoutMillis: 5000,
+})
+const identityDb = new pg.Client({
+  host: process.env.IDENTITY_TEST_DB_HOST || 'identity-db',
+  port: Number(process.env.IDENTITY_TEST_DB_PORT || 5432),
+  database: process.env.IDENTITY_TEST_DB_NAME || 'identity',
+  user: process.env.IDENTITY_TEST_DB_USER || 'identity',
+  password: process.env.IDENTITY_TEST_DB_PASSWORD || 'identity-local',
+  connectionTimeoutMillis: 5000,
+})
 
 const route = '/api/v1/admin/payment-exceptions'
 const capability = 'payments.reconciliation.read'
@@ -40,6 +64,9 @@ const caseHeaders = { ...headers, 'X-Moda-Case-Reference': caseReference, 'X-Mod
 let operatorId
 let capabilityGranted = false
 let paymentsDbConnected = false
+let checkoutDbConnected = false
+let fulfillmentDbConnected = false
+let identityDbConnected = false
 
 function signEvent(event) {
   const canonical = [event.eventId, event.attemptId, String(event.amountMinor), event.currency, event.outcome].join('\n')
@@ -121,7 +148,12 @@ async function readAuditCount(correlationId) {
 
 async function verifyLegacyAuditMigration() {
   const schema = `payment_exception_migration_${randomUUID().replaceAll('-', '')}`
-  const migration = await readFile(new URL('./007_payment_exception_reason_codes.sql', import.meta.url), 'utf8')
+  const migrations = await Promise.all([
+    readFile(new URL('./007_payment_exception_reason_codes.sql', import.meta.url), 'utf8'),
+    readFile(new URL('./008_admin_order_timeline.sql', import.meta.url), 'utf8'),
+    readFile(new URL('./009_admin_audit_search.sql', import.meta.url), 'utf8'),
+    readFile(new URL('./010_payment_case_reference_safety.sql', import.meta.url), 'utf8'),
+  ])
   await paymentsDb.query('BEGIN')
   try {
     await paymentsDb.query(`CREATE SCHEMA ${schema}`)
@@ -131,33 +163,282 @@ async function verifyLegacyAuditMigration() {
       reason varchar(400) NOT NULL,
       outcome varchar(16) NOT NULL
     )`)
+    await paymentsDb.query(`CREATE TABLE settlement_simulation_audit_events (
+      id uuid PRIMARY KEY, actor_id varchar(450) NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+    )`)
     const legacyReference = 'ORDER-4111111111111111'
     const legacyReason = 'customer@example.com card 4111-1111-1111-1111'
     await paymentsDb.query(
       'INSERT INTO payment_admin_audit_events (case_reference,reason,outcome) VALUES ($1,$2,$3)',
       [legacyReference, legacyReason, 'denied'])
-    await paymentsDb.query(migration)
+    await paymentsDb.query(migrations[0])
+    await paymentsDb.query(migrations[1])
+    await paymentsDb.query(migrations[2])
+
+    // These rows simulate opaque-format but unsafe references written by the
+    // old application after migration 007 and before the privacy fix deploys.
+    await paymentsDb.query(`INSERT INTO payment_admin_audit_events (case_reference,reason_code,outcome)
+      VALUES ('CASE-4111-1111-1111-1111','late_capture_review','succeeded')`)
+    await paymentsDb.query(`INSERT INTO payments_admin_order_timeline_audit_events
+      (id,actor_id,actor_type,permission,action,target_type,target_order_id,scope_type,scope_id,
+       case_reference,reason_code,outcome,correlation_id,result_count)
+      VALUES (gen_random_uuid(),'synthetic-admin','admin','orders.timeline.read','order-timeline-read',
+        'order',gen_random_uuid(),'global','*','ORDER_4111_1111_1111_1111',
+        'synthetic_order_timeline_review','succeeded','timeline-migration-fixture',1)`)
+    await paymentsDb.query(`INSERT INTO payments_admin_audit_search_events
+      (id,actor_id,actor_type,permission,action,target_type,scope_type,scope_id,case_reference,
+       reason_code,outcome,correlation_id,filter_hash,result_count,page_size)
+      VALUES (gen_random_uuid(),'synthetic-admin','admin','payments.audit.read','audit-search',
+        'audit-search','global','*','AUDIT.4111.1111.1111.1111','invalid_case_context',
+        'denied','search-migration-fixture',repeat('a',64),0,0)`)
+
+    await paymentsDb.query(migrations[3])
     const migrated = await paymentsDb.query(`
       SELECT case_reference,reason_code,to_jsonb(payment_admin_audit_events)::text AS serialized
       FROM payment_admin_audit_events
     `)
-    assert.equal(migrated.rowCount, 1)
-    assert.equal(migrated.rows[0].case_reference, 'legacy-case',
-      'migration 007 removes even valid-looking legacy case references')
-    assert.equal(migrated.rows[0].reason_code, 'invalid_reason_code',
+    assert.equal(migrated.rowCount, 2)
+    const migratedLegacy = migrated.rows.find(row => row.reason_code === 'invalid_reason_code')
+    const migratedPost007 = migrated.rows.find(row => row.reason_code === 'late_capture_review')
+    assert.equal(migratedLegacy?.case_reference, 'legacy-case',
+      'migration 007 removes legacy free-text case references')
+    assert.equal(migratedLegacy?.reason_code, 'invalid_reason_code',
       'legacy free-text reasons are replaced by a server-selected code')
-    assert.ok(!migrated.rows[0].serialized.includes('customer@example.com'))
-    assert.ok(!migrated.rows[0].serialized.includes('4111-1111-1111-1111'))
-    assert.ok(!migrated.rows[0].serialized.includes('ORDER-4111111111111111'))
+    assert.equal(migratedPost007?.case_reference, 'legacy-case',
+      'migration 010 scrubs payment references written after migration 007')
+    const paymentRows = JSON.stringify(migrated.rows)
+    assert.ok(!paymentRows.includes('customer@example.com'))
+    assert.ok(!paymentRows.includes('4111-1111-1111-1111'))
+    assert.ok(!paymentRows.includes('ORDER-4111111111111111'))
+
+    for (const [table, expectedReason] of [
+      ['payments_admin_order_timeline_audit_events', 'synthetic_order_timeline_review'],
+      ['payments_admin_audit_search_events', 'invalid_case_context'],
+    ]) {
+      const migratedAudit = await paymentsDb.query(
+        `SELECT case_reference,reason_code FROM ${table}`)
+      assert.equal(migratedAudit.rowCount, 1)
+      assert.equal(migratedAudit.rows[0].case_reference, 'legacy-case',
+        `migration 010 scrubs prior ${table} records before adding its constraint`)
+      assert.equal(migratedAudit.rows[0].reason_code, expectedReason)
+    }
+
+    for (const [index, reference] of [
+      'ORDER-4111-1111-1111-1111', 'ORDER_4111_1111_1111_1111', 'ORDER.4111.1111.1111.1111',
+    ].entries()) {
+      const savepoint = `unsafe_case_reference_${index}`
+      await paymentsDb.query(`SAVEPOINT ${savepoint}`)
+      try {
+        await assert.rejects(() => paymentsDb.query(`
+          INSERT INTO payment_admin_audit_events (case_reference,reason_code,outcome)
+          VALUES ($1,'late_capture_review','succeeded')
+        `, [reference]), error => error.code === '23514',
+        'the upgraded Payments schema rejects separated payment-number-like sequences')
+      } finally {
+        await paymentsDb.query(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+        await paymentsDb.query(`RELEASE SAVEPOINT ${savepoint}`)
+      }
+    }
+    for (const [savepoint, sql, message] of [
+      ['unsafe_timeline', `
+        INSERT INTO payments_admin_order_timeline_audit_events
+          (id,actor_id,actor_type,permission,action,target_type,target_order_id,scope_type,scope_id,
+           case_reference,reason_code,outcome,correlation_id,result_count)
+        VALUES (gen_random_uuid(),'synthetic-admin','admin','orders.timeline.read','order-timeline-read',
+          'order',gen_random_uuid(),'global','*','ORDER-4111-1111-1111-1111',
+          'synthetic_order_timeline_review','succeeded','unsafe-timeline-fixture',1)`,
+      'timeline audit rows reject payment-number-like references'],
+      ['unsafe_search', `
+        INSERT INTO payments_admin_audit_search_events
+          (id,actor_id,actor_type,permission,action,target_type,scope_type,scope_id,case_reference,
+           reason_code,outcome,correlation_id,filter_hash,result_count,page_size)
+        VALUES (gen_random_uuid(),'synthetic-admin','admin','payments.audit.read','audit-search',
+          'audit-search','global','*','AUDIT_4111_1111_1111_1111','invalid_case_context',
+          'denied','unsafe-search-fixture',repeat('a',64),0,0)`,
+      'audit-search rows reject payment-number-like references'],
+    ]) {
+      await paymentsDb.query(`SAVEPOINT ${savepoint}`)
+      try {
+        await assert.rejects(() => paymentsDb.query(sql), error => error.code === '23514', message)
+      } finally {
+        await paymentsDb.query(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+        await paymentsDb.query(`RELEASE SAVEPOINT ${savepoint}`)
+      }
+    }
+
+    for (const [savepoint, sql, table] of [
+      ['payment_timeline_immutable', `UPDATE payments_admin_order_timeline_audit_events
+        SET case_reference='safe-case' WHERE correlation_id='timeline-migration-fixture'`,
+      'payments_admin_order_timeline_audit_events'],
+      ['payment_search_immutable', `UPDATE payments_admin_audit_search_events
+        SET case_reference='safe-case' WHERE correlation_id='search-migration-fixture'`,
+      'payments_admin_audit_search_events'],
+    ]) {
+      await paymentsDb.query(`SAVEPOINT ${savepoint}`)
+      try {
+        await assert.rejects(() => paymentsDb.query(sql), error => error.code === '23514',
+          `${table} append-only trigger is restored after migration 010`)
+      } finally {
+        await paymentsDb.query(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+        await paymentsDb.query(`RELEASE SAVEPOINT ${savepoint}`)
+      }
+    }
   } finally {
     await paymentsDb.query('ROLLBACK')
   }
 }
 
+async function verifyServiceCaseReferenceMigration(db, label, migrationFile, tables, immutableTriggers) {
+  const schema = `${label}_${randomUUID().replaceAll('-', '')}`
+  const migration = await readFile(new URL(`./${migrationFile}`, import.meta.url), 'utf8')
+  await db.query('BEGIN')
+  try {
+    await db.query(`CREATE SCHEMA ${schema}`)
+    await db.query(`SET LOCAL search_path TO ${schema}`)
+    await db.query(`CREATE FUNCTION prevent_audit_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'audit events are append-only' USING ERRCODE='23514'; END;
+    $$`)
+
+    for (const table of tables) {
+      await db.query(`CREATE TABLE ${table} (
+        case_reference varchar(64) NOT NULL
+          CHECK (case_reference ~ '^[A-Za-z0-9][A-Za-z0-9._-]{1,62}[A-Za-z0-9]$')
+      )`)
+      if (immutableTriggers[table]) {
+        await db.query(`CREATE TRIGGER ${immutableTriggers[table]} BEFORE UPDATE OR DELETE ON ${table}
+          FOR EACH ROW EXECUTE FUNCTION prevent_audit_mutation()`)
+      }
+      await db.query(`INSERT INTO ${table} (case_reference) VALUES
+        ('ORDER-4111-1111-1111-1111'), ('ORDER_4111_1111_1111_1111'),
+        ('ORDER.4111.1111.1111.1111')`)
+    }
+
+    await db.query(migration)
+    for (const table of tables) {
+      const rows = await db.query(`SELECT case_reference FROM ${table}`)
+      assert.deepEqual(rows.rows.map(row => row.case_reference), ['legacy-case', 'legacy-case', 'legacy-case'],
+        `${migrationFile} scrubs historical card-like references from ${table}`)
+      const savepoint = `reject_${table}`
+      await db.query(`SAVEPOINT ${savepoint}`)
+      try {
+        await assert.rejects(() => db.query(`INSERT INTO ${table} (case_reference)
+          VALUES ('CASE-4111-1111-1111-1111')`), error => error.code === '23514',
+        `${table} rejects new payment-number-like references`)
+      } finally {
+        await db.query(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+        await db.query(`RELEASE SAVEPOINT ${savepoint}`)
+      }
+
+      if (immutableTriggers[table]) {
+        const updateSavepoint = `immutable_${table}`
+        await db.query(`SAVEPOINT ${updateSavepoint}`)
+        try {
+          await assert.rejects(() => db.query(`UPDATE ${table} SET case_reference='safe-case'`),
+            error => error.code === '23514', `${table} append-only trigger is restored after migration`)
+        } finally {
+          await db.query(`ROLLBACK TO SAVEPOINT ${updateSavepoint}`)
+          await db.query(`RELEASE SAVEPOINT ${updateSavepoint}`)
+        }
+      }
+    }
+  } finally {
+    await db.query('ROLLBACK')
+  }
+}
+
+async function verifyAllServiceCaseReferenceMigrations() {
+  await verifyServiceCaseReferenceMigration(checkoutDb, 'checkout_case',
+    '007_admin_case_reference_safety.sql', ['checkout_admin_order_timeline_audit_events'],
+    { checkout_admin_order_timeline_audit_events: 'checkout_admin_order_timeline_audit_immutable' })
+  await verifyServiceCaseReferenceMigration(fulfillmentDb, 'fulfillment_case',
+    '005_admin_case_reference_safety.sql', [
+      'fulfillment_admin_audit_events',
+      'fulfillment_admin_order_timeline_audit_events',
+      'fulfillment_admin_audit_search_events',
+    ], {
+      fulfillment_admin_order_timeline_audit_events: 'fulfillment_admin_order_timeline_audit_immutable',
+      fulfillment_admin_audit_search_events: 'fulfillment_admin_audit_search_events_immutable',
+    })
+}
+
+async function verifyIdentityCaseReferenceMigration() {
+  const schema = `identity_case_${randomUUID().replaceAll('-', '')}`
+  const migration = await readFile(new URL('./014_admin_case_reference_safety.sql', import.meta.url), 'utf8')
+  await identityDb.query('BEGIN')
+  try {
+    await identityDb.query(`CREATE SCHEMA ${schema}`)
+    await identityDb.query(`SET LOCAL search_path TO ${schema}`)
+    await identityDb.query(`CREATE TABLE mfa_recovery_requests ("CaseReference" varchar(64) NOT NULL)`)
+    await identityDb.query(`CREATE TABLE admin_audit_events (
+      "Action" varchar(64) NOT NULL, "Reason" varchar(500)
+    )`)
+    await identityDb.query(`CREATE TABLE mfa_audit_events ("Reason" varchar(500))`)
+    await identityDb.query(`INSERT INTO mfa_recovery_requests ("CaseReference")
+      VALUES ('ORDER-4111-1111-1111-1111')`)
+    await identityDb.query(`INSERT INTO admin_audit_events ("Action","Reason") VALUES
+      ('customer-search','case:ORDER-4111-1111-1111-1111; customer support review'),
+      ('mfa-recovery-completed','case=ORDER_4111_1111_1111_1111; method=existing_account_records; verification=EVIDENCE-411111111111; reason=owner verified'),
+      ('mfa-recovery-completion-denied','CASE-4111-1111-1111-1111'),
+      ('mfa-recovery-owner-notified','ORDER.4111.1111.1111.1111')`)
+    await identityDb.query(`INSERT INTO mfa_audit_events ("Reason") VALUES
+      ('case=ORDER.4111.1111.1111.1111; method=existing_account_records; verification=EVIDENCE-411111111111; reason=owner verified')`)
+
+    await identityDb.query(migration)
+    const recovery = await identityDb.query('SELECT "CaseReference" FROM mfa_recovery_requests')
+    assert.equal(recovery.rows[0]?.CaseReference, 'missing-case',
+      'Identity migration scrubs unsafe structured MFA recovery case references')
+    const adminReasons = await identityDb.query('SELECT "Action","Reason" FROM admin_audit_events ORDER BY "Action"')
+    assert.equal(adminReasons.rowCount, 4)
+    const unsafeCaseReferences = [
+      'ORDER-4111-1111-1111-1111',
+      'ORDER_4111_1111_1111_1111',
+      'ORDER.4111.1111.1111.1111',
+      'CASE-4111-1111-1111-1111',
+    ]
+    assert.ok(adminReasons.rows.every(row => unsafeCaseReferences.every(reference => !row.Reason?.includes(reference))),
+      'Identity migration scrubs historic case references from Admin audit reasons')
+    assert.ok(adminReasons.rows.find(row => row.Action === 'customer-search')?.Reason?.startsWith('case:missing-case;'))
+    assert.ok(adminReasons.rows.find(row => row.Action === 'mfa-recovery-completed')?.Reason?.startsWith('case=missing-case;'))
+    assert.equal(adminReasons.rows.find(row => row.Action === 'mfa-recovery-owner-notified')?.Reason, 'missing-case',
+      'Identity migration scrubs raw MFA owner-notification audit references')
+    assert.equal(adminReasons.rows.find(row => row.Action === 'mfa-recovery-completion-denied')?.Reason, 'missing-case',
+      'Identity migration scrubs raw denied MFA completion audit references')
+    const mfaReasons = await identityDb.query('SELECT "Reason" FROM mfa_audit_events')
+    assert.equal(mfaReasons.rows[0]?.Reason,
+      'case=missing-case; method=existing_account_records; verification=EVIDENCE-411111111111; reason=owner verified',
+      'Identity migration preserves MFA evidence references and reason suffixes')
+
+    for (const [index, unsafeCaseReference] of [
+      'CASE-4111-1111-1111-1111',
+      'CASE.4111.1111.1111.1111',
+      'CASE_4111_1111_1111_1111',
+    ].entries()) {
+      const savepoint = `identity_unsafe_reference_${index}`
+      await identityDb.query(`SAVEPOINT ${savepoint}`)
+      try {
+        await assert.rejects(() => identityDb.query(`INSERT INTO mfa_recovery_requests ("CaseReference")
+          VALUES ($1)`, [unsafeCaseReference]), error => error.code === '23514',
+        'Identity database rejects new payment-number-like MFA recovery references')
+      } finally {
+        await identityDb.query(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+        await identityDb.query(`RELEASE SAVEPOINT ${savepoint}`)
+      }
+    }
+  } finally {
+    await identityDb.query('ROLLBACK')
+  }
+}
+
 try {
-  await paymentsDb.connect()
-  paymentsDbConnected = true
+  await Promise.all([
+    paymentsDb.connect().then(() => { paymentsDbConnected = true }),
+    checkoutDb.connect().then(() => { checkoutDbConnected = true }),
+    fulfillmentDb.connect().then(() => { fulfillmentDbConnected = true }),
+    identityDb.connect().then(() => { identityDbConnected = true }),
+  ])
   await verifyLegacyAuditMigration()
+  await verifyAllServiceCaseReferenceMigrations()
+  await verifyIdentityCaseReferenceMigration()
   const auditColumns = await paymentsDb.query(`
     SELECT column_name, data_type, character_maximum_length
     FROM information_schema.columns
@@ -172,9 +453,24 @@ try {
     FROM pg_constraint WHERE conrelid='payment_admin_audit_events'::regclass
   `)
   const caseConstraint = auditConstraints.rows.find(row => row.conname === 'payment_admin_audit_events_case_reference_format_check')
+  const noLongDigitsConstraint = auditConstraints.rows.find(row =>
+    row.conname === 'payment_admin_audit_no_payment_number_check')
   const reasonConstraint = auditConstraints.rows.find(row => row.conname === 'payment_admin_audit_events_reason_code_outcome_check')
   assert.match(caseConstraint?.definition || '', /A-Za-z0-9/,
     'migration 007 installs the opaque ASCII case reference constraint')
+  assert.match(noLongDigitsConstraint?.definition || '', /\[0-9\].*11/,
+    'migration 010 prevents card-like digit sequences in new payment exception audit rows')
+  for (const [table, name] of [
+    ['payments_admin_order_timeline_audit_events', 'payments_admin_timeline_no_payment_number_check'],
+    ['payments_admin_audit_search_events', 'payments_admin_search_no_payment_number_check'],
+  ]) {
+    const result = await paymentsDb.query(`
+      SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint
+      WHERE conrelid=$1::regclass AND conname=$2
+    `, [table, name])
+    assert.match(result.rows[0]?.definition || '', /\[0-9\].*11/,
+      `migration 010 prevents payment-number-like references in ${table}`)
+  }
   assert.match(reasonConstraint?.definition || '', /late_capture_review/,
     'migration 007 installs the reason/outcome allowlist')
   await signInApi(admin, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local', headers)
@@ -395,6 +691,23 @@ try {
   assert.equal(overflowLimitAudit.outcome, 'denied')
   assert.equal(overflowLimitAudit.reason_code, 'invalid_pagination')
 
+  for (const [separator, cardLikeCase] of [
+    ['hyphen', 'ORDER-4111-1111-1111-1111'],
+    ['underscore', 'ORDER_4111_1111_1111_1111'],
+    ['period', 'ORDER.4111.1111.1111.1111'],
+  ]) {
+    const rejectedCardLikeCase = await admin.get(route, { headers: {
+      ...headers, 'X-Moda-Case-Reference': cardLikeCase, 'X-Moda-Reason-Code': reasonCode,
+    } })
+    assert.equal(rejectedCardLikeCase.status(), 400,
+      `the API rejects payment-data-like digits separated with ${separator}s`)
+    const rejectedCardLikeCaseAudit = await readAudit(rejectedCardLikeCase.headers()['x-correlation-id'])
+    assert.equal(rejectedCardLikeCaseAudit.case_reference, 'missing-case')
+    assert.equal(rejectedCardLikeCaseAudit.reason_code, 'invalid_case_context')
+    assert.ok(!JSON.stringify(rejectedCardLikeCaseAudit).includes('4111'),
+      'a rejected card-like case reference is not persisted in the audit')
+  }
+
   const page = await browser.newPage({ baseURL, viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true })
   try {
     await signInPage(page, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local')
@@ -402,9 +715,15 @@ try {
     const workspace = page.locator('.admin-payment-exceptions')
     await workspace.getByRole('heading', { name: 'Payment review queue', exact: true }).waitFor()
     await workspace.getByText('LOCAL SIMULATOR · READ ONLY', { exact: true }).waitFor()
-    await workspace.getByLabel('Support case reference').fill(`CASE-UI-${runId}`)
+    const caseReferenceInput = workspace.getByLabel('Support case reference')
+    await caseReferenceInput.fill('CASE-4111-1111-1111-1111')
+    assert.equal(await caseReferenceInput.evaluate(input => input.validity.valid), false,
+      'the Admin form prevents submission of a formatted payment-data-like number')
+    await caseReferenceInput.fill(`CASE-UI-${runId}`)
     await workspace.getByLabel('Review reason code').selectOption('late_capture_review')
-    await workspace.getByText('Use an opaque case reference; do not include customer or payment data.', { exact: true }).waitFor()
+    await workspace.getByText(
+      'Use an opaque case reference; do not include customer or payment data. Sequences of 12 or more digits are rejected, even with separators.',
+      { exact: true }).waitFor()
     const queueResponsePromise = page.waitForResponse(response =>
       new URL(response.url()).pathname === '/api/v1/admin/payment-exceptions' &&
       response.request().method() === 'GET')
@@ -443,5 +762,8 @@ try {
   }
   const cleanup = [admin.dispose(), operator.dispose(), seller.dispose(), anonymous.dispose(), browser.close()]
   if (paymentsDbConnected) cleanup.push(paymentsDb.end())
+  if (checkoutDbConnected) cleanup.push(checkoutDb.end())
+  if (fulfillmentDbConnected) cleanup.push(fulfillmentDb.end())
+  if (identityDbConnected) cleanup.push(identityDb.end())
   await Promise.all(cleanup)
 }

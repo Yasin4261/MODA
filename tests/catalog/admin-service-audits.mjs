@@ -111,7 +111,7 @@ async function assertNewSearchWasAudited(db, table, response, capability, expect
   assert.equal(row.target_type, 'audit-search')
   assert.equal(row.actor_id, expectedOutcome === 'denied' && row.actor_type === 'customer'
     ? customerActorId : operatorId)
-  assert.equal(row.case_reference, caseReference)
+  assert.equal(row.case_reference, expectedReason === 'invalid_case_context' ? 'missing-case' : caseReference)
   assert.equal(row.outcome, expectedOutcome)
   assert.equal(row.reason_code, expectedReason)
   assert.equal(row.result_count, expectedOutcome === 'succeeded' ? 25 : 0)
@@ -170,6 +170,28 @@ try {
     'fulfillment_admin_audit_search_events', invalidReason, 'fulfillment.audit.read', 'denied', 'invalid_reason_code')
   assert.equal(JSON.stringify(invalidReasonAudit).includes('buyer@example.test'), false,
     'denial audit stores only a fixed reason code')
+
+  const paymentNumberLikeCase = 'ORDER.4111.1111.1111.1111'
+  const invalidPaymentCase = await operator.get(paymentRoute, { headers: {
+    ...marker, 'X-Moda-Case-Reference': paymentNumberLikeCase, 'X-Moda-Reason-Code': reasonCode,
+  }, params: queryParams() })
+  assert.equal(invalidPaymentCase.status(), 400,
+    'Payments audit search rejects payment-number-like case references before reading events')
+  const invalidPaymentCaseAudit = await assertNewSearchWasAudited(paymentsDb,
+    'payments_admin_audit_search_events', invalidPaymentCase,
+    'payments.audit.read', 'denied', 'invalid_case_context')
+  assert.equal(JSON.stringify(invalidPaymentCaseAudit).includes('4111'), false,
+    'the denied Payments search stores only the safe missing-case marker')
+  const invalidFulfillmentPaymentCase = await operator.get(fulfillmentRoute, { headers: {
+    ...marker, 'X-Moda-Case-Reference': 'ORDER-4111-1111-1111-1111', 'X-Moda-Reason-Code': reasonCode,
+  }, params: queryParams(fulfillmentFilters) })
+  assert.equal(invalidFulfillmentPaymentCase.status(), 400,
+    'Fulfillment audit search rejects payment-number-like case references before reading events')
+  const invalidFulfillmentPaymentCaseAudit = await assertNewSearchWasAudited(fulfillmentDb,
+    'fulfillment_admin_audit_search_events', invalidFulfillmentPaymentCase,
+    'fulfillment.audit.read', 'denied', 'invalid_case_context')
+  assert.equal(JSON.stringify(invalidFulfillmentPaymentCaseAudit).includes('4111'), false,
+    'the denied Fulfillment search stores only the safe missing-case marker')
 
   const forged = await operator.get(paymentRoute, { headers: {
     ...searchHeaders, 'X-Moda-Admin-Id': adminId, 'X-Moda-Admin-Actor-Type': 'admin',
@@ -390,7 +412,11 @@ try {
     assert.fail(`Admin service filters did not render after the browser session returned both grants: ${JSON.stringify(pageDiagnostics)}`)
   }
   await serviceSelect.selectOption('payments')
-  await workspace.getByLabel('Support case reference', { exact: true }).fill(caseReference)
+  const caseReferenceInput = workspace.getByLabel('Support case reference', { exact: true })
+  await caseReferenceInput.fill('ORDER.4111.1111.1111.1111')
+  assert.equal(await caseReferenceInput.evaluate(input => input.validity.valid), false,
+    'the shared Admin audit form blocks payment-number-like references with separators')
+  await caseReferenceInput.fill(caseReference)
   const today = new Date().toISOString().slice(0, 10)
   await workspace.getByLabel('From date', { exact: true }).fill(today)
   await workspace.getByLabel('Until date', { exact: true }).fill(today)

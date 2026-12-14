@@ -91,10 +91,5 @@ sealed class AdminServiceAuditGateway(IHttpClientFactory clients)
     private static string ActorType(ClaimsPrincipal user) => user.IsInRole("Admin") ? "admin" :
         user.IsInRole("Seller") ? "seller" : user.IsInRole("Customer") ? "customer" : "other";
 
-    private static bool IsValidCaseReference(string? value) => value is { Length: >= 3 and <= 64 } &&
-        IsAsciiAlphaNumeric(value[0]) && IsAsciiAlphaNumeric(value[^1]) &&
-        value.All(character => IsAsciiAlphaNumeric(character) || character is '-' or '_' or '.');
-
-    private static bool IsAsciiAlphaNumeric(char value) =>
-        value is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9';
+    private static bool IsValidCaseReference(string? value) => AdminCaseReferenceRules.IsValid(value);
 }

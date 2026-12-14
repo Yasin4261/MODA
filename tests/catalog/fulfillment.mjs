@@ -967,6 +967,15 @@ try {
     await operatorPage.reload({ waitUntil: 'domcontentloaded' })
     await operatorPage.locator('.admin-return-requests')
       .getByRole('heading', { name: 'Return request review queue', exact: true }).waitFor()
+    const paymentNumberLikeCase = await operatorPage.request.get('/api/v1/admin/return-requests', {
+      headers: { ...headers, 'X-Moda-Case-Reference': 'ORDER_4111_1111_1111_1111',
+        'X-Moda-Reason-Code': 'synthetic_return_review' },
+    })
+    assert.equal(paymentNumberLikeCase.status(), 400)
+    const invalidPaymentCaseAudit = await assertReturnAdminDenial(paymentNumberLikeCase,
+      operatorSession.id, 'admin', 'invalid_case_context')
+    assert.equal(invalidPaymentCaseAudit.case_reference, 'missing-case',
+      'invalid payment-number-like return context is not written to the Fulfillment audit')
     const grantedOperatorSession = await (await operatorPage.request.get('/api/v1/auth/session', { headers })).json()
     assert.ok(grantedOperatorSession.adminGrants?.some(grant => grant.capability === 'fulfillment.returns.read' &&
       grant.scopeType === 'global' && grant.scopeId === '*'))
@@ -1138,7 +1147,11 @@ try {
     }
     await operatorPage.route(queueRoutePattern, emptyQueueRoute)
     try {
-      await operatorWorkspace.getByLabel('Support case reference').fill(caseReference)
+      const caseReferenceInput = operatorWorkspace.getByLabel('Support case reference')
+      await caseReferenceInput.fill('ORDER.4111.1111.1111.1111')
+      assert.equal(await caseReferenceInput.evaluate(input => input.validity.valid), false,
+        'the Admin return queue form blocks payment-number-like case references')
+      await caseReferenceInput.fill(caseReference)
       const emptyResponsePromise = operatorPage.waitForResponse(response =>
         new URL(response.url()).pathname === '/api/v1/admin/return-requests' && response.request().method() === 'GET')
       await operatorWorkspace.getByRole('button', { name: 'Load return requests', exact: true }).click()

@@ -17,9 +17,7 @@ sealed class AdminOrderTimelineGateway(IHttpClientFactory clients)
         PropertyNameCaseInsensitive = true,
     };
 
-    public static bool IsValidCaseReference(string? value) =>
-        value is { Length: >= 3 and <= 64 } && IsAsciiAlphaNumeric(value[0]) && IsAsciiAlphaNumeric(value[^1]) &&
-        value.All(character => IsAsciiAlphaNumeric(character) || character is '-' or '_' or '.');
+    public static bool IsValidCaseReference(string? value) => AdminCaseReferenceRules.IsValid(value);
 
     public async Task<IResult> ReadAsync(Guid orderId, HttpContext context, ClaimsPrincipal user,
         IAdminGrantAuthorization authorization)
@@ -161,8 +159,6 @@ sealed class AdminOrderTimelineGateway(IHttpClientFactory clients)
     private static IResult Unavailable() => Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
         title: "Order timeline is temporarily unavailable.");
 
-    private static bool IsAsciiAlphaNumeric(char value) =>
-        value is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9';
 }
 
 sealed record AdminOrderTimelineResponse(Guid OrderId, string Status, string Currency,

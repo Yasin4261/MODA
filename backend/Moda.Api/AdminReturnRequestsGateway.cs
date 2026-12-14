@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Security.Claims;
-using System.Text.RegularExpressions;
 
 sealed class AdminReturnRequestsGateway(HttpClient client)
 {
@@ -13,12 +12,7 @@ sealed class AdminReturnRequestsGateway(HttpClient client)
     public const string DeniedRoleOrGrant = "denied_role_or_grant";
     public const int DefaultLimit = 25;
 
-    private static readonly Regex CaseReferencePattern = new(
-        "\\A[A-Za-z0-9][A-Za-z0-9._-]{1,62}[A-Za-z0-9]\\z",
-        RegexOptions.CultureInvariant | RegexOptions.Compiled);
-
-    public static bool IsValidCaseReference(string? value) =>
-        value is not null && CaseReferencePattern.IsMatch(value);
+    public static bool IsValidCaseReference(string? value) => AdminCaseReferenceRules.IsValid(value);
 
     public static bool TryParsePagination(IQueryCollection query, out int limit, out string? cursor)
     {

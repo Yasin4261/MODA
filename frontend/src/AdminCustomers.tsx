@@ -5,6 +5,8 @@ import './admin-customers.css'
 type CustomerSummary = { id: string; displayName: string; email: string | null; phone: string | null; status: 'Active' | 'Suspended' }
 type CustomerDetails = CustomerSummary & { emailConfirmed: boolean; phoneConfirmed: boolean }
 
+const caseReferencePattern = '(?!.*[0-9](?:[._\\x2d]?[0-9]){11})[A-Za-z0-9][A-Za-z0-9._\\x2d]{1,62}[A-Za-z0-9]'
+
 const copy = {
   tr: {
     title: 'Müşteri desteği', lead: 'Yalnızca vaka kaydı bulunan hesaplarda gerekli bilgiyi açın ve erişim değişikliklerini gerekçelendirin.',
@@ -109,7 +111,8 @@ export function AdminCustomers({ session, language = 'tr' }: { session: Session;
         <label>{t.limit}<select value={limit} onChange={event => setLimit(event.target.value)}>
           {[10, 20, 50].map(value => <option key={value} value={value}>{value}</option>)}
         </select></label>
-        <label>{t.caseRef}<input required minLength={3} maxLength={64} value={caseReference} onChange={event => setCaseReference(event.target.value)} /></label>
+        <label>{t.caseRef}<input required minLength={3} maxLength={64} pattern={caseReferencePattern}
+          value={caseReference} onChange={event => setCaseReference(event.target.value)} /></label>
         <label>{t.reason}<textarea required minLength={5} maxLength={400} rows={3} value={reason} onChange={event => setReason(event.target.value)} /></label>
         <button disabled={busy || !canSearch}>{t.submit}</button>
         {!canSearch && <p className="admin-customer-note">{t.noSearch}</p>}

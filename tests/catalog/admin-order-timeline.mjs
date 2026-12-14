@@ -240,6 +240,29 @@ async function verifyInternalCredentials(orderId) {
     const wrongService = await fetch(path, { headers: { ...trusted, 'X-Service-Key': 'wrong-service-secret',
       [service.serviceHeader]: service.adminKey } })
     assert.equal(wrongService.status, 401, `${service.host} rejects a wrong service key`)
+    const invalidCaseCorrelation = randomUUID().replaceAll('-', '')
+    const invalidCaseHeaders = {
+      ...trusted,
+      'X-Moda-Case-Reference': 'ORDER.4111.1111.1111.1111',
+      'X-Correlation-ID': invalidCaseCorrelation,
+      'X-Service-Key': service.key,
+      [service.serviceHeader]: service.adminKey,
+    }
+    if (service.host === 'fulfillment:8080')
+      invalidCaseHeaders['X-Moda-Checkout-Verified-Synthetic'] = 'true'
+    const invalidDirectCase = await fetch(path, { headers: invalidCaseHeaders })
+    assert.equal(invalidDirectCase.status, 400,
+      `${service.host} independently rejects payment-number-like case references`)
+    const auditStore = service.host === 'checkout:8080'
+      ? [checkoutDb, 'checkout_admin_order_timeline_audit_events']
+      : service.host === 'payments:8080'
+        ? [paymentsDb, 'payments_admin_order_timeline_audit_events']
+        : [fulfillmentDb, 'fulfillment_admin_order_timeline_audit_events']
+    const invalidDirectAudit = await readAudits(...auditStore, invalidCaseCorrelation)
+    assert.equal(invalidDirectAudit.length, 1)
+    assert.equal(invalidDirectAudit[0].case_reference, 'missing-case',
+      `${service.host} normalizes invalid internal context before persisting it`)
+    assert.equal(invalidDirectAudit[0].reason_code, 'invalid_case_context')
     if (service.host === 'fulfillment:8080') {
       const correlationId = randomUUID().replaceAll('-', '')
       const missingCheckoutProof = await fetch(path, { headers: { ...trusted,
@@ -375,6 +398,21 @@ try {
   const invalidCase = await admin.get(route, { headers: { ...marker, 'X-Moda-Reason-Code': reasonCode } })
   assert.equal(invalidCase.status(), 400)
   await assertAudit(invalidCase.headers()['x-correlation-id'], adminSession.id, 'admin', 'denied', 'invalid_case_context')
+  const paymentNumberLikeCase = 'ORDER.4111.1111.1111.1111'
+  const invalidPaymentCase = await admin.get(route, { headers: {
+    ...marker, 'X-Moda-Case-Reference': paymentNumberLikeCase, 'X-Moda-Reason-Code': reasonCode,
+  } })
+  assert.equal(invalidPaymentCase.status(), 400,
+    'order timeline rejects payment-number-like case references before reading service data')
+  await assertAudit(invalidPaymentCase.headers()['x-correlation-id'], adminSession.id, 'admin', 'denied',
+    'invalid_case_context')
+  const invalidPaymentCaseAudits = await Promise.all([
+    readAudits(checkoutDb, 'checkout_admin_order_timeline_audit_events', invalidPaymentCase.headers()['x-correlation-id']),
+    readAudits(paymentsDb, 'payments_admin_order_timeline_audit_events', invalidPaymentCase.headers()['x-correlation-id']),
+    readAudits(fulfillmentDb, 'fulfillment_admin_order_timeline_audit_events', invalidPaymentCase.headers()['x-correlation-id']),
+  ])
+  assert.equal(JSON.stringify(invalidPaymentCaseAudits).includes('4111'), false,
+    'order timeline denials persist only the safe missing-case marker')
   const invalidReason = await admin.get(route, { headers: { ...marker, 'X-Moda-Case-Reference': caseReference,
     'X-Moda-Reason-Code': 'buyer@example.test card 4111-1111-1111-1111' } })
   assert.equal(invalidReason.status(), 400, 'caller-provided reason text is rejected')
@@ -604,6 +642,11 @@ try {
     await ui.keyboard.press('Tab')
     assert.equal(await ui.evaluate(() => document.activeElement?.tagName), 'BUTTON',
       'keyboard tab order reaches the timeline submit button')
+
+    await caseInput.fill('ORDER.4111.1111.1111.1111')
+    assert.equal(await caseInput.evaluate(input => input.validity.valid), false,
+      'the order timeline form blocks payment-number-like case references')
+    await caseInput.fill(caseReference)
 
     const emptyId = randomUUID()
     let releaseEmptyTimeline

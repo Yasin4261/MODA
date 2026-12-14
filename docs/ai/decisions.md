@@ -17,7 +17,7 @@ The proposals below support planning. Treat them as assumptions until confirmed;
 
 ## Inputs for the first pilot
 
-The marketplace owner chose synthetic boutiques, products, customers, addresses, measurements and image fixtures for development and test data on 14 December 2026. The real pilot remains open. Before it starts, name the boutiques, customer segment and support owner, and obtain permission for representative photos and real stock/measurement data. The operations owner should describe a two-boutique delivery with fees, promised dates and a partial return. The finance owner should provide provider sandbox access, payout timing and refund authority before payment integration. The release owner should select hosting, recovery objectives and the person who handles an order that has been charged but cannot ship. Record each decision, owner and date here when confirmed.
+The marketplace owner chose synthetic boutiques, products, customers, addresses, measurements and image fixtures for development and test data on 14 December 2026. The real pilot remains open. Before it starts, name the boutiques, customer segment and support owner, and obtain permission for representative photos and real stock/measurement data. The operations owner should describe a two-boutique delivery with fees, promised dates and a partial return. Before any live-provider integration, Finance must obtain provider sandbox access and agree payout timing and refund authority. Formal quote requests have not been sent: they need the company's legal name and website, an application contact, estimated monthly order volume, and average basket value. The release owner should select hosting, recovery objectives and the person who handles an order that has been charged but cannot ship. Record each decision, owner and date here when confirmed.
 
 ## Social boutique pilot proposal, 13 December 2026
 
@@ -33,7 +33,7 @@ The intended sellers operate Instagram and TikTok boutiques. No launch partners,
 
 ## Financial launch decisions for issue #18
 
-These are planning proposals for the social-boutique pilot, not approved commercial or legal terms. The named roles below are accountable roles; the marketplace owner still needs to assign people and record approval. Keep #18 open until each row is approved or explicitly deferred by its owner. Do not turn the proposed percentages, fees, refund roles, or provider into production behavior.
+On 14 December 2026, the owner confirmed 0% MODA commission for the first 12 months from live launch, a provider-neutral local simulator for rehearsal, boutique-managed shipping and tracking, return requests through MODA, and weekly settlement as a report-only simulation with no funds transferred. Provider contracts and the remaining commercial/legal terms below are not approved. The named roles are accountable roles; the marketplace owner still needs to assign people and record approval. Keep #18 open until each live-launch decision is approved or explicitly deferred by its owner. Do not turn proposed fees, refund roles or provider options into production behavior.
 
 The marketplace owner confirmed a **0% MODA platform commission for the first 12 months from live launch** on 14 December 2026. This does not waive the payment provider's processing fees, taxes, or other contractual charges. The post-year-one commission is undecided; 8%, 10%, and 12% remain scenario inputs only, not future commitments.
 
@@ -71,4 +71,4 @@ Sources: [iyzico Marketplace](https://docs.iyzico.com/urunler/pazaryeri), [iyzic
 
 The consumer-facing return process must accept notices through the platform and account for the applicable legal deadlines. The Ministry's current guide says the withdrawal period is generally 14 days and sets refund timing and return-shipping conditions; have counsel validate the exact policy, exceptions and MODA's role before checkout copy or automation is finalized. See the [Ministry distance-sales guidance](https://tuketici.ticaret.gov.tr/yayinlar/tuketici-bilgi-rehberi/mesafeli-sozlesmeler-hakkinda-bilgilendirme).
 
-No decision above grants an admin permission or authorizes a live charge. The first financial implementation remains gated by issue #18 and must follow the provider contract and legal review.
+No decision above grants an admin permission or authorizes a live charge. Any live-provider integration or financial mutation remains gated by issue #18 and must follow the provider contract and legal review.
