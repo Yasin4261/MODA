@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { chromium, request as playwrightRequest } from 'playwright'
 import { signInApi } from './mfa.mjs'
 
@@ -160,6 +161,18 @@ try {
   assert.equal(returnRequest.status(), 201)
   assert.equal((await returnRequest.json()).status, 'requested')
 
+  // The preceding payments journey captured a two-seller order in this same weekly window.
+  // Settlement is a window-wide report, so include that fixture in the expected totals.
+  const previousPayment = JSON.parse(await readFile('/teststate/captured-payment.json', 'utf8'))
+  assert.notEqual(previousPayment.orderId, accepted.orderId)
+  const previousAttemptResponse = await fetch(`http://payments:8080/internal/v1/attempts/${previousPayment.attemptId}`, {
+    headers: { 'X-Service-Key': process.env.PAYMENTS_KEY, 'X-Moda-Request': '1' },
+  })
+  assert.equal(previousAttemptResponse.status, 200)
+  const previousAttempt = await previousAttemptResponse.json()
+  assert.equal(previousAttempt.status, 'captured')
+  assert.equal(previousAttempt.orderId, previousPayment.orderId)
+
   const settlementRoute = '/api/v1/admin/settlement-simulation/runs'
   const window = currentIstanbulWeek()
   const runRequest = { startDate: window.startDate, endDate: window.endDate }
@@ -184,24 +197,37 @@ try {
   assert.equal(firstRun.window.endDate, window.endDate)
   assert.equal(firstRun.window.timeZone, 'Europe/Istanbul')
   assert.equal(firstRun.currency, 'TRY')
-  assert.equal(firstRun.grossCapturedMinor, attempt.amountMinor)
-  assert.equal(firstRun.unallocatedDeliveryMinor, attempt.nonSellerAmountMinor)
-  assert.equal(firstRun.unallocatedDeliveryMinor, 6000)
+  assert.equal(firstRun.grossCapturedMinor, previousAttempt.amountMinor + attempt.amountMinor)
+  assert.equal(firstRun.unallocatedDeliveryMinor, previousAttempt.nonSellerAmountMinor + attempt.nonSellerAmountMinor)
+  assert.equal(firstRun.unallocatedDeliveryMinor, 18000)
   assert.equal(firstRun.commission.rateBasisPoints, 0)
   assert.equal(firstRun.commission.totalMinor, 0)
   assert.equal(firstRun.commission.postFirstYearPolicy.includes('Undecided'), true)
   assert.equal(firstRun.providerFees.calculated, false)
   assert.equal(firstRun.providerFees.deducted, false)
   assert.equal(firstRun.moneyTransferExecuted, false)
-  assert.equal(firstRun.orders.length, 1)
-  assert.equal(firstRun.orders[0].orderId, accepted.orderId)
-  assert.equal(firstRun.orders[0].returnReviewRequired, true,
+  assert.equal(firstRun.orders.length, 2)
+  const previousOrderReport = firstRun.orders.find(order => order.orderId === previousPayment.orderId)
+  const settlementOrderReport = firstRun.orders.find(order => order.orderId === accepted.orderId)
+  assert.ok(previousOrderReport, 'the weekly report includes the prior captured payment in its window')
+  assert.equal(previousOrderReport.grossCapturedMinor, previousAttempt.amountMinor)
+  assert.equal(previousOrderReport.unallocatedDeliveryMinor, previousAttempt.nonSellerAmountMinor)
+  assert.equal(settlementOrderReport?.grossCapturedMinor, attempt.amountMinor)
+  assert.equal(settlementOrderReport?.unallocatedDeliveryMinor, 6000)
+  assert.equal(settlementOrderReport?.returnReviewRequired, true,
     'any recorded return request flags the captured order for human review')
-  assert.equal(firstRun.sellers.length, 1)
-  assert.equal(firstRun.sellers[0].sellerId, 'deniz')
-  assert.equal(firstRun.sellers[0].grossCapturedMinor, attempt.sellerSplits[0].grossAmountMinor)
-  assert.equal(firstRun.orders[0].unallocatedDeliveryMinor, 6000)
-  assert.equal(firstRun.sellers[0].grossBeforeUnknownProviderFeesMinor, firstRun.sellers[0].grossCapturedMinor)
+  assert.equal(firstRun.sellers.length, 2)
+  const denizReport = firstRun.sellers.find(sellerSummary => sellerSummary.sellerId === 'deniz')
+  const kiyiReport = firstRun.sellers.find(sellerSummary => sellerSummary.sellerId === 'kiyi')
+  const previousDenizSplit = previousAttempt.sellerSplits.find(split => split.sellerId === 'deniz')
+  const previousKiyiSplit = previousAttempt.sellerSplits.find(split => split.sellerId === 'kiyi')
+  assert.ok(denizReport && kiyiReport && previousDenizSplit && previousKiyiSplit)
+  assert.equal(denizReport.grossCapturedMinor, previousDenizSplit.grossAmountMinor + attempt.sellerSplits[0].grossAmountMinor)
+  assert.equal(denizReport.sellerOrderCount, 2)
+  assert.equal(kiyiReport.grossCapturedMinor, previousKiyiSplit.grossAmountMinor)
+  assert.equal(kiyiReport.sellerOrderCount, 1)
+  assert.ok(firstRun.sellers.every(sellerSummary =>
+    sellerSummary.grossBeforeUnknownProviderFeesMinor === sellerSummary.grossCapturedMinor))
 
   const replayResponse = await operator.post(settlementRoute, { headers, data: runRequest })
   assert.equal(replayResponse.status(), 200)
