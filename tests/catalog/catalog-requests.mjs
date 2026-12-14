@@ -308,8 +308,11 @@ try {
   await readOnlyAdminContext.addInitScript(() => localStorage.setItem('moda.language', 'en'))
   const readOnlyAdminPage = await readOnlyAdminContext.newPage()
   await readOnlyAdminPage.goto('/admin', { waitUntil: 'domcontentloaded' })
-  await readOnlyAdminPage.getByText(firstRequest.suggestedName, { exact: true }).waitFor()
-  await readOnlyAdminPage.getByText('You can view requests, but do not have permission to decide them.', { exact: true }).waitFor()
+  const readOnlyRequestCard = readOnlyAdminPage.locator('.catalog-request-card')
+    .filter({ hasText: `${firstRequest.brand} · ${firstRequest.model} · ${firstRequest.color} · ${firstRequest.category}` })
+    .filter({ hasText: firstRequest.sellerId })
+  await readOnlyRequestCard.getByRole('heading', { name: firstRequest.suggestedName, exact: true }).waitFor()
+  await readOnlyRequestCard.getByText('You can view requests, but do not have permission to decide them.', { exact: true }).waitFor()
   for (const action of ['Link existing product', 'Create Admin draft', 'Request corrections'])
     assert.equal(await readOnlyAdminPage.getByRole('button', { name: action, exact: true }).count(), 0,
       `read-only Admin does not see the ${action} action`)
