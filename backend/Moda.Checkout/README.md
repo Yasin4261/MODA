@@ -15,6 +15,8 @@ Required settings:
 | `InventoryUrl`, `InventoryKey` | Internal offer lookup, reservation, and reservation recovery |
 | `CatalogUrl` | Catalog published-variant lookup |
 | `IdentityUrl`, `IdentityKey` | Approved-seller revalidation |
+| `PromotionsUrl`, `PromotionsKey` | Resolve an opaque campaign code when a customer first adds an offer |
+| `CheckoutPromotionsKey` | Distinct credential for Promotions' seller-scoped confirmed-order aggregate read |
 
 Optional settings:
 
@@ -33,7 +35,7 @@ All routes are under `/api/v1` and require a validated Customer request from Cat
 | Route | Input | Success |
 | --- | --- | --- |
 | `GET /cart?lang=tr\|en` | — | `200 { id, version, lines:[...] }` |
-| `PUT /cart/items/{offerId}` | `{ "quantity": 2 }` | `200` with the refreshed cart |
+| `PUT /cart/items/{offerId}` | `{ "quantity": 2, "campaignCode": "..." }` (`campaignCode` optional) | `200` with the refreshed cart |
 | `DELETE /cart/items/{offerId}` | — | `200` with the refreshed cart |
 | `POST /checkout/quote?lang=tr\|en` | `{ "cartVersion": 7 }` | `200` with the immutable quote snapshot |
 | `POST /orders` | `{ "quoteId": "uuid" }` and `Idempotency-Key` header | `202` with the newly accepted order; `200` for same-key/same-request replay |
@@ -63,9 +65,11 @@ Cart lines are hydrated from the owning services for display:
 }
 ```
 
-Cart storage contains only item ID, offer ID, quantity and version. If an offer, published variant, or seller can no longer be resolved, its display and price fields may be null and `available` is zero; the customer can still remove that line. A cart can contain at most 100 offers so one order fits the Inventory reservation limit.
+Cart lines contain item ID, offer ID, quantity and version. The cart record also holds an optional opaque campaign ID and a capture-lock flag; neither is present in the customer response. If an offer, published variant, or seller can no longer be resolved, its display and price fields may be null and `available` is zero; the customer can still remove that line. A cart can contain at most 100 offers so one order fits the Inventory reservation limit.
 
 `PUT` sets a positive quantity; it does not increment. Zero/negative quantity returns `400 invalid_quantity`. Each successful change advances the cart version. `DELETE` is idempotent and returns the current cart. A cart with a pending reservation returns `409 cart_locked` for mutations and quote requests.
+
+For social share attribution (issue #39), Checkout resolves a well-formed code through Promotions only when setting a cart item. The first successful add closes attribution capture for that basket; a valid code is stored as an opaque campaign ID, and later links cannot replace it. Removing the basket's last offer clears the old attribution lock so the next empty basket can capture its own first valid code. An invalid, revoked, or unavailable code does not block shopping. The ID is copied into the immutable quote and order, but is omitted from customer cart, quote, and order responses. Internal Promotions reporting accepts at most 500 distinct campaign IDs and requires `X-Moda-Checkout-Promotions-Key`, which must differ from Checkout's general `ServiceKey`. It returns only total paid/confirmed order counts and aggregate counts by purchased/fulfilling seller; it returns no customer/order identifiers.
 
 Quote output follows the immutable `quoteId`, `cartVersion`, `issuedAt`, `expiresAt`, TRY subtotal, and seller groups contract in [the milestone](../../docs/ai/checkout-milestone.md#quote). Checkout accepts no client-supplied prices, seller IDs, totals, availability, or order lines. Quote creation verifies current offer activity, price, availability, current published variant descriptions, and active seller approval. Quotes do not reserve stock.
 
@@ -96,5 +100,6 @@ Checkout uses these authenticated service calls:
 | Inventory | `GET /internal/v1/reservations/by-order/{orderId}` | — |
 | Catalog | `POST /internal/v1/catalog/variants` | `{ "ids": ["..."], "lang": "tr" }` |
 | Identity | `POST /internal/sellers/active` | `{ "ids": ["deniz", "kiyi"] }` |
+| Promotions | `POST /internal/v1/share-links/resolve` | `{ "code": "...", "variantId": "..." }` |
 
 Inventory returns either an `active`/`rejected`/`expired` reservation record or a stable conflict code. Checkout retries timeouts and process restarts using the same order ID and exact persisted command. It treats `GET .../by-order/{orderId}` as the recovery check before a retrying `POST /reservations`.

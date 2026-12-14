@@ -3,12 +3,20 @@ using System.Text.Json.Serialization;
 namespace Moda.Checkout;
 
 public sealed record CartLineRow(Guid Id, Guid OfferId, int Quantity, long Version);
-public sealed record CartSnapshot(Guid Id, long Version, Guid? LockedOrderId, IReadOnlyList<CartLineRow> Lines);
+public sealed record CartSnapshot(Guid Id, long Version, Guid? LockedOrderId, Guid? CampaignId,
+    bool CampaignCaptureClosed, IReadOnlyList<CartLineRow> Lines);
 public sealed record CartLineView(Guid Id, Guid OfferId, int Quantity, long Version,
     string? ProductName, string? VariantLabel, string? SellerId, string? SellerName,
     long? UnitPriceMinor, string? Currency, int Available);
 public sealed record CartView(Guid Id, long Version, IReadOnlyList<CartLineView> Lines);
-public sealed record QuantityInput(int Quantity);
+public sealed record QuantityInput(int Quantity, string? CampaignCode = null);
+public sealed record CampaignValidationRequest(string Code, Guid VariantId);
+public sealed record CampaignValidationResponse(Guid? CampaignId);
+public sealed record CampaignConversionQuery(Guid[] CampaignIds);
+public sealed record CampaignPurchasedBoutiqueCount(string SellerId, string SellerName, long ConfirmedOrders);
+public sealed record CampaignConversionCount(Guid CampaignId, long ConfirmedOrders,
+    IReadOnlyList<CampaignPurchasedBoutiqueCount> PurchasedBoutiques);
+public sealed record CampaignConversionResponse(IReadOnlyList<CampaignConversionCount> Items);
 public sealed record QuoteRequest(long CartVersion, Guid AddressId);
 
 public sealed record VariantText(Guid VariantId, string ProductName, string VariantLabel);

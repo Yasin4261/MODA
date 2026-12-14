@@ -39,6 +39,22 @@ var identityUrl = builder.Configuration["IdentityUrl"] ?? throw new InvalidOpera
 var identityKey = builder.Configuration["IdentityKey"] ?? throw new InvalidOperationException("IdentityKey is required.");
 var paymentsUrl = builder.Configuration["PaymentsUrl"] ?? throw new InvalidOperationException("PaymentsUrl is required.");
 var paymentsKey = builder.Configuration["PaymentsKey"] ?? throw new InvalidOperationException("PaymentsKey is required.");
+var promotionsUrl = builder.Configuration["PromotionsUrl"] ?? throw new InvalidOperationException("PromotionsUrl is required.");
+var promotionsKey = builder.Configuration["PromotionsKey"] ?? throw new InvalidOperationException("PromotionsKey is required.");
+const string localCheckoutPromotionsKey = "local-checkout-promotions-read-key-please-rotate-0001";
+var checkoutPromotionsKey = builder.Configuration["CheckoutPromotionsKey"];
+if (string.IsNullOrWhiteSpace(checkoutPromotionsKey))
+{
+    if (!builder.Environment.IsDevelopment()) throw new InvalidOperationException("CheckoutPromotionsKey must be set outside Development.");
+    checkoutPromotionsKey = localCheckoutPromotionsKey;
+}
+var checkoutPromotionsKeyBytes = Encoding.UTF8.GetBytes(checkoutPromotionsKey);
+if (checkoutPromotionsKeyBytes.Length < 32)
+    throw new InvalidOperationException("CheckoutPromotionsKey must contain at least 32 UTF-8 bytes.");
+if (!builder.Environment.IsDevelopment() && string.Equals(checkoutPromotionsKey, localCheckoutPromotionsKey, StringComparison.Ordinal))
+    throw new InvalidOperationException("The local CheckoutPromotionsKey cannot be used outside Development.");
+if (StringComparer.Ordinal.Equals(checkoutPromotionsKey, serviceKey))
+    throw new InvalidOperationException("CheckoutPromotionsKey must differ from ServiceKey.");
 var simulatorEnabled = builder.Configuration.GetValue("PaymentSimulatorEnabled", false);
 if (simulatorEnabled && !builder.Environment.IsDevelopment())
     throw new InvalidOperationException("The local payment simulator may only be enabled in Development.");
@@ -82,6 +98,12 @@ builder.Services.AddHttpClient<IPaymentsClient, PaymentsClient>(client =>
     client.Timeout = TimeSpan.FromSeconds(8);
     client.DefaultRequestHeaders.Add("X-Service-Key", paymentsKey);
 });
+builder.Services.AddHttpClient<ICampaignAttributionValidator, CampaignAttributionValidator>(client =>
+{
+    client.BaseAddress = new Uri(promotionsUrl);
+    client.Timeout = TimeSpan.FromSeconds(5);
+    client.DefaultRequestHeaders.Add("X-Service-Key", promotionsKey);
+});
 builder.Services.AddHealthChecks();
 builder.Services.AddHostedService<ReservationWorker>();
 
@@ -108,7 +130,17 @@ app.Use(async (context, next) =>
         }
     }
 
-    if (!HasServiceKey(context.Request.Headers["X-Service-Key"].ToString(), serviceKey))
+    if (context.Request.Path == "/internal/v1/campaign-conversions")
+    {
+        var providedPromotionsKey = Encoding.UTF8.GetBytes(context.Request.Headers["X-Moda-Checkout-Promotions-Key"].ToString());
+        if (checkoutPromotionsKeyBytes.Length != providedPromotionsKey.Length ||
+            !CryptographicOperations.FixedTimeEquals(checkoutPromotionsKeyBytes, providedPromotionsKey))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+    }
+    else if (!HasServiceKey(context.Request.Headers["X-Service-Key"].ToString(), serviceKey))
     {
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
         return;
@@ -162,7 +194,8 @@ app.MapPut("/api/v1/cart/items/{offerId:guid}", async (
     CancellationToken cancellationToken) =>
 {
     var customerId = RequireCustomer(context);
-    return Results.Ok(await checkout.SetCartItemAsync(customerId, offerId, input.Quantity, lang, cancellationToken));
+    return Results.Ok(await checkout.SetCartItemAsync(customerId, offerId, input.Quantity,
+        input.CampaignCode, lang, cancellationToken));
 });
 
 app.MapDelete("/api/v1/cart/items/{offerId:guid}", async (
@@ -265,6 +298,15 @@ app.MapPost("/internal/v1/payment-confirmations/{orderId:guid}", async (
     CheckoutApplication checkout,
     CancellationToken cancellationToken) =>
     Results.Ok(await checkout.CapturePaymentAsync(orderId, input, cancellationToken)));
+
+app.MapPost("/internal/v1/campaign-conversions", async (CampaignConversionQuery input,
+    PostgresCheckoutStore store, CancellationToken cancellationToken) =>
+{
+    if (input.CampaignIds is not { Length: <= 500 } || input.CampaignIds.Any(id => id == Guid.Empty) ||
+        input.CampaignIds.Distinct().Count() != input.CampaignIds.Length)
+        return Results.BadRequest(new { code = "invalid_campaign_ids" });
+    return Results.Ok(new CampaignConversionResponse(await store.ReadConfirmedCampaignConversionsAsync(input.CampaignIds, cancellationToken)));
+});
 
 app.MapGet("/internal/v1/orders/{orderId:guid}/fulfillment", async (
     Guid orderId,

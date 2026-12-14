@@ -68,6 +68,12 @@ jobs:
         run: docker compose run --rm --entrypoint node catalog-test inventory.mjs
       - name: Verify customer checkout
         run: docker compose run --rm --entrypoint node catalog-test checkout.mjs
+      - name: Verify synthetic social share links and restart persistence
+        run: |
+          docker compose run --rm --entrypoint node catalog-test social-links.mjs
+          docker compose restart promotions
+          docker compose up -d --wait
+          docker compose run --rm --entrypoint node catalog-test social-links.mjs verify-restart
       - name: Verify payment simulator and callbacks
         run: |
           # Checkout expiry is tested above with an 8-second hold. Payment retries,

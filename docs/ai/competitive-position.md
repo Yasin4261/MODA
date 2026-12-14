@@ -25,7 +25,7 @@ Report these measures by channel, category and boutique, with the numerator and 
 
 | Stage | Measure |
 | --- | --- |
-| Reach | Product-page visits from distinct campaign codes |
+| Reach | Raw valid campaign-link page-load events by channel and source boutique; these are not unique visitors |
 | Fit confidence | Size selections and measurement-panel opens per product-page visit |
 | Intent | Add-to-cart and quote requests per eligible product visit |
 | Purchase | Paid orders per eligible product visit; checkout failures per attempt |

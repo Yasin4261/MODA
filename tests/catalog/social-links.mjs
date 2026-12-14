@@ -1,0 +1,295 @@
+import assert from 'node:assert/strict'
+import { createHash, randomUUID } from 'node:crypto'
+import { readFile, writeFile } from 'node:fs/promises'
+import { Pool } from 'pg'
+import { chromium } from 'playwright'
+import { signInPage } from './mfa.mjs'
+
+const baseURL = 'http://storefront'
+const slug = process.env.MODA_TEST_SLUG
+assert.ok(slug && /^[a-z0-9-]+$/.test(slug), 'Set MODA_TEST_SLUG to the product fixture from journey.mjs')
+const runId = slug + '-social-' + Date.now().toString(36) + '-' + randomUUID().slice(0, 6)
+const headers = { 'X-Moda-Request': '1' }
+const password = 'Local-social-customer-1!'
+const promotionsDb = new Pool({
+  host: 'promotions-db', database: 'promotions', user: 'promotions', password: process.env.PROMOTIONS_TEST_DB_PASSWORD,
+})
+let checkoutDb
+const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
+
+async function newPage() {
+  const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
+  await page.addInitScript(() => localStorage.setItem('moda.language', 'en'))
+  return page
+}
+
+async function waitForMail(email) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const response = await fetch('http://mailpit:8025/api/v1/message/latest')
+    if (response.ok) {
+      const message = await response.json()
+      if (message.To?.some(recipient => recipient.Address === email) && message.Text?.includes('/verify-email')) return message
+    }
+    await new Promise(resolve => setTimeout(resolve, 300))
+  }
+  assert.fail('No synthetic customer verification email arrived')
+}
+
+async function waitForViewResponse(page) {
+  const response = await page.waitForResponse(response => response.url().endsWith('/api/v1/share-links/views') &&
+    response.request().method() === 'POST', { timeout: 15000 })
+  assert.equal(response.status(), 200)
+  return response.json()
+}
+
+async function createLink(page, offerId, channel) {
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll('button')].find(element => element.textContent?.trim() === 'Create share link')
+    return button && !button.disabled
+  })
+  await page.getByLabel('Active offer', { exact: true }).selectOption(offerId)
+  await page.getByLabel('Channel', { exact: true }).selectOption(channel)
+  const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/v1/seller/share-links') &&
+    response.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Create share link', exact: true }).click()
+  const response = await responsePromise
+  assert.equal(response.status(), 201)
+  const result = await response.json()
+  assert.ok(result.id && result.code && result.shareUrl)
+  await page.locator('#created-share-url').waitFor()
+  assert.equal(await page.locator('#created-share-url').inputValue(), new URL(result.shareUrl, baseURL).href)
+  return result
+}
+
+try {
+  if (process.argv[2] === 'verify-restart') {
+    const saved = JSON.parse(await readFile('/teststate/social-links.json', 'utf8'))
+    const seller = await newPage()
+    await signInPage(seller, 'deniz', process.env.MODA_DENIZ_PASSWORD || 'deniz-local')
+    const response = await seller.request.get('/api/v1/seller/share-links', { headers })
+    assert.equal(response.status(), 200)
+    const report = await response.json()
+    const link = report.items.find(item => item.id === saved.linkId)
+    assert.ok(link, 'the Promotions link survives a service restart')
+    assert.equal(link.productPageLoads, saved.productPageLoads)
+    assert.equal(link.code, null, 'the raw campaign code is never recoverable from the report')
+    assert.equal(link.confirmedOrders, 0)
+    const stored = await promotionsDb.query('SELECT encode(campaign_code_hash, \'hex\') AS digest FROM share_links WHERE id=$1', [saved.linkId])
+    assert.equal(stored.rows[0]?.digest, saved.codeDigest)
+    await seller.close()
+    console.log('Verified Promotions seller report and aggregate counts survive service restart:', saved.linkId)
+    process.exitCode = 0
+  } else {
+    const seller = await newPage()
+    await signInPage(seller, 'deniz', process.env.MODA_DENIZ_PASSWORD || 'deniz-local')
+    await seller.goto('/seller')
+    await seller.getByRole('button', { name: 'Social links', exact: true }).click()
+    await seller.getByRole('heading', { name: 'Social links', exact: true }).waitFor()
+    const product = await (await seller.request.get('/api/catalog/products/' + slug + '?lang=en', { headers })).json()
+    const variant = product.variants.find(item => item.label === 'M')
+    assert.ok(variant, 'the synthetic product has a stable M variant')
+    const denizOffer = variant.offers.find(offer => offer.sellerId === 'deniz')
+    const kiyiOffer = variant.offers.find(offer => offer.sellerId === 'kiyi')
+    assert.ok(denizOffer && kiyiOffer, 'the social journey has seller-owned offers from two boutiques')
+
+    const offerOption = seller.locator('#root select').first().locator('option').filter({ hasText: product.name + ' · M' })
+    assert.ok(await offerOption.count() > 0, 'seller link form contains its active offer')
+    await seller.setViewportSize({ width: 320, height: 844 })
+    await seller.locator('.social-link-create').waitFor()
+    assert.equal(await seller.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
+      'seller social link flow has no horizontal overflow at 320px')
+    await seller.getByLabel('Active offer', { exact: true }).focus()
+    await seller.keyboard.press('Tab')
+    assert.equal(await seller.getByLabel('Channel', { exact: true }).evaluate(element => element === document.activeElement), true,
+      'channel selection follows the offer in keyboard order')
+    await seller.keyboard.press('Tab')
+    assert.equal(await seller.getByRole('button', { name: 'Create share link', exact: true }).evaluate(element => element === document.activeElement), true,
+      'the primary create action is keyboard reachable')
+    await seller.setViewportSize({ width: 768, height: 900 })
+    assert.equal(await seller.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
+      'seller social link flow has no horizontal overflow at 768px')
+    await seller.setViewportSize({ width: 1440, height: 900 })
+    assert.equal(await seller.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
+      'seller social link flow has no horizontal overflow at 1440px')
+    await seller.getByRole('button', { name: 'Türkçe', exact: true }).click()
+    await seller.getByRole('heading', { name: 'Sosyal bağlantılar', exact: true }).waitFor()
+    await seller.getByRole('button', { name: 'English', exact: true }).click()
+    await seller.waitForFunction(() => {
+      const button = [...document.querySelectorAll('button')].find(element => element.textContent?.trim() === 'Create share link')
+      return button && !button.disabled
+    })
+
+    const instagram = await createLink(seller, denizOffer.id, 'instagram')
+    const tiktok = await createLink(seller, denizOffer.id, 'tiktok')
+    for (const width of [320, 768, 1440]) {
+      await seller.setViewportSize({ width, height: 900 })
+      assert.equal(await seller.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
+        `created social reports have no horizontal overflow at ${width}px`)
+    }
+    const instagramCode = new URL(instagram.shareUrl, baseURL).hash.slice('#campaign='.length)
+    const tiktokCode = new URL(tiktok.shareUrl, baseURL).hash.slice('#campaign='.length)
+    assert.match(instagramCode, /^[A-Za-z0-9_-]{43}$/)
+    assert.match(tiktokCode, /^[A-Za-z0-9_-]{43}$/)
+    assert.notEqual(instagramCode, tiktokCode, 'Instagram and TikTok get distinct opaque codes')
+    assert.equal(new URL(instagram.shareUrl, baseURL).searchParams.get('variant'), variant.id)
+    assert.equal(new URL(instagram.shareUrl, baseURL).searchParams.has('campaign'), false,
+      'campaign code is a URL fragment and is not sent in the page request or server logs')
+
+    const sellerReportResponse = await seller.request.get('/api/v1/seller/share-links', { headers })
+    assert.equal(sellerReportResponse.status(), 200)
+    const sellerReport = await sellerReportResponse.json()
+    const listedInstagram = sellerReport.items.find(item => item.id === instagram.id)
+    assert.ok(listedInstagram)
+    assert.equal(listedInstagram.code, null, 'raw codes are returned only in the create response')
+    assert.equal(listedInstagram.shareUrl, null)
+    const reportText = JSON.stringify(sellerReport)
+    assert.equal(reportText.includes('@example.test'), false, 'seller reports contain no customer PII')
+    const persistedHash = await promotionsDb.query('SELECT encode(campaign_code_hash, \'hex\') AS digest FROM share_links WHERE id=$1', [instagram.id])
+    const codeDigest = createHash('sha256').update(instagramCode, 'utf8').digest('hex')
+    assert.equal(persistedHash.rows[0]?.digest, codeDigest, 'Promotions stores only the SHA-256 code digest')
+    assert.equal(JSON.stringify((await promotionsDb.query('SELECT to_jsonb(l) AS row FROM share_links l WHERE id=$1', [instagram.id])).rows[0]).includes(instagramCode), false)
+
+    const anonymous = await newPage()
+    const sharePagePath = instagram.shareUrl
+    let pageViewPosts = 0
+    anonymous.on('request', request => {
+      if (request.url().endsWith('/api/v1/share-links/views') && request.method() === 'POST') pageViewPosts++
+    })
+    const initialView = waitForViewResponse(anonymous)
+    const productResponse = await anonymous.goto(sharePagePath)
+    assert.equal(productResponse?.headers()['referrer-policy'], 'no-referrer', 'the storefront forbids sending share URL referrers to external origins')
+    assert.equal((await anonymous.getByRole('radio', { name: 'M', exact: true }).isChecked()), true,
+      'anonymous product visit opens the linked variant')
+    assert.equal((await initialView).counted, true, 'an active exact-target share link records a raw page-load event')
+    assert.equal(pageViewPosts, 1, 'React StrictMode effect replay sends only one view event for this page load')
+    const alternateVariant = product.variants.find(item => item.id !== variant.id)
+    if (alternateVariant) {
+      await anonymous.getByRole('radio', { name: alternateVariant.label, exact: true }).click()
+      await anonymous.getByRole('radio', { name: alternateVariant.label, exact: true }).waitFor()
+      await anonymous.getByRole('radio', { name: 'M', exact: true }).click()
+      assert.equal(pageViewPosts, 1, 'selecting sizes within one product-page load does not add more raw page-load events')
+    }
+    await anonymous.getByRole('link', { name: 'Create a customer account', exact: true }).first().click()
+    assert.equal(new URL(anonymous.url()).pathname, '/register')
+    const accountEmail = `social-${runId}@example.test`
+    await anonymous.getByLabel('Display name').fill('Synthetic Social Shopper')
+    await anonymous.getByLabel('Email', { exact: true }).fill(accountEmail)
+    await anonymous.getByLabel('New password').fill(password)
+    await anonymous.getByRole('button', { name: 'Create account', exact: true }).click()
+    await anonymous.getByText('Check your email to verify your account.').waitFor()
+    const email = await waitForMail(accountEmail)
+    const verifyUrl = new URL(email.Text.match(/https?:\/\/[^\s<>]+/)?.[0])
+    assert.equal(verifyUrl.pathname, '/verify-email')
+    assert.equal(new URLSearchParams(verifyUrl.hash.slice(1)).get('returnTo'), sharePagePath,
+      'the verification email carries only a fragment return target, including the exact campaign link')
+    await anonymous.goto(verifyUrl.pathname + verifyUrl.search + verifyUrl.hash)
+    await anonymous.getByRole('button', { name: 'Verify email', exact: true }).click()
+    await anonymous.getByText('Email verified. You can now sign in.').waitFor()
+    await anonymous.getByRole('link', { name: 'Back to sign in', exact: true }).click()
+    const authReturnView = waitForViewResponse(anonymous)
+    await anonymous.getByLabel('Account', { exact: true }).fill(accountEmail)
+    await anonymous.getByLabel('Password', { exact: true }).fill(password)
+    await anonymous.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await anonymous.waitForURL(url => url.pathname === '/products/' + slug && url.searchParams.get('variant') === variant.id &&
+      url.hash === '#campaign=' + instagramCode)
+    await anonymous.getByRole('button', { name: 'Add to cart', exact: true }).first().waitFor()
+    assert.equal((await authReturnView).counted, true, 'the return to the share link records a normal page load')
+    const sellerRow = anonymous.getByRole('listitem').filter({ hasText: 'Kıyı Studio' })
+    await sellerRow.getByRole('button', { name: 'Add to cart', exact: true }).click()
+    await sellerRow.getByText('Added to cart.', { exact: true }).waitFor()
+
+    const secondCampaignPage = waitForViewResponse(anonymous)
+    await anonymous.goto(tiktok.shareUrl)
+    await anonymous.getByRole('radio', { name: 'M', exact: true }).waitFor()
+    assert.equal((await secondCampaignPage).counted, true)
+    const secondAdd = await anonymous.request.put('/api/v1/cart/items/' + kiyiOffer.id, {
+      headers, data: { quantity: 2, campaignCode: tiktokCode },
+    })
+    assert.equal(secondAdd.status(), 200)
+    const cart = await (await anonymous.request.get('/api/v1/cart?lang=en', { headers })).json()
+    assert.equal(Object.hasOwn(cart, 'campaignId'), false, 'customer cart contract omits internal campaign IDs')
+    checkoutDb = new Pool({
+      host: 'checkout-db', database: 'checkout', user: 'checkout', password: process.env.CHECKOUT_TEST_DB_PASSWORD,
+    })
+    const cartRow = await checkoutDb.query('SELECT campaign_id,campaign_capture_closed FROM carts WHERE id=$1', [cart.id])
+    assert.equal(cartRow.rows[0]?.campaign_id, instagram.id, 'the first valid campaign is retained after a later link is opened and added')
+    assert.equal(cartRow.rows[0]?.campaign_capture_closed, true)
+    const emptied = await anonymous.request.delete('/api/v1/cart/items/' + kiyiOffer.id, { headers })
+    assert.equal(emptied.status(), 200)
+    assert.equal((await emptied.json()).lines.length, 0)
+    const resetCart = await checkoutDb.query('SELECT campaign_id,campaign_capture_closed FROM carts WHERE id=$1', [cart.id])
+    assert.equal(resetCart.rows[0]?.campaign_id, null, 'removing the last offer starts a new empty-basket attribution window')
+    assert.equal(resetCart.rows[0]?.campaign_capture_closed, false)
+    const nextBasketAdd = await anonymous.request.put('/api/v1/cart/items/' + kiyiOffer.id, {
+      headers, data: { quantity: 1, campaignCode: tiktokCode },
+    })
+    assert.equal(nextBasketAdd.status(), 200)
+    const recapturedCart = await checkoutDb.query('SELECT campaign_id,campaign_capture_closed FROM carts WHERE id=$1', [cart.id])
+    assert.equal(recapturedCart.rows[0]?.campaign_id, tiktok.id, 'the next basket can capture a new first valid campaign')
+    assert.equal(recapturedCart.rows[0]?.campaign_capture_closed, true)
+    await checkoutDb.end()
+    checkoutDb = undefined
+
+    const wrongTarget = await seller.request.post('/api/v1/share-links/views', {
+      headers, data: { code: instagramCode, slug: slug + '-wrong', variantId: variant.id },
+    })
+    assert.equal((await wrongTarget.json()).counted, false)
+    const invalidLinkView = await seller.request.post('/api/v1/share-links/views', {
+      headers, data: { code: 'X'.repeat(43), slug, variantId: variant.id },
+    })
+    assert.equal((await invalidLinkView.json()).counted, false)
+
+    const directRegistration = await seller.request.post('/api/v1/auth/customers/register', {
+      headers, data: { email: `unsafe-${runId}@example.test`, password, displayName: 'Unsafe Return', returnTo: 'https://attacker.example/' },
+    })
+    assert.equal(directRegistration.status(), 400, 'Identity rejects an external return URL')
+    const escapedReturn = await seller.request.post('/api/v1/auth/customers/register', {
+      headers, data: { email: `escaped-${runId}@example.test`, password, displayName: 'Unsafe Return', returnTo: '//attacker.example/' },
+    })
+    assert.equal(escapedReturn.status(), 400, 'Identity rejects protocol-relative return paths')
+
+    const revoke = await seller.request.post('/api/v1/seller/share-links/' + tiktok.id + '/revoke', { headers, data: {} })
+    assert.equal(revoke.status(), 204)
+    const revokedView = await seller.request.post('/api/v1/share-links/views', {
+      headers, data: { code: tiktokCode, slug, variantId: variant.id },
+    })
+    assert.equal((await revokedView.json()).counted, false, 'a revoked code cannot add page-load events')
+    const revokedProductView = waitForViewResponse(anonymous)
+    await anonymous.goto(tiktok.shareUrl)
+    await anonymous.getByRole('radio', { name: 'M', exact: true }).waitFor()
+    assert.equal((await revokedProductView).counted, false, 'a revoked campaign link still opens its product and variant without counting a load')
+    const invalidCode = 'X'.repeat(43)
+    const invalidProductView = waitForViewResponse(anonymous)
+    await anonymous.goto(`/products/${slug}?variant=${variant.id}#campaign=${invalidCode}`)
+    await anonymous.getByRole('radio', { name: 'M', exact: true }).waitFor()
+    assert.equal((await invalidProductView).counted, false, 'an invalid campaign code does not block the product or count a load')
+
+    const otherSeller = await newPage()
+    await signInPage(otherSeller, 'kiyi', process.env.MODA_KIYI_PASSWORD || 'kiyi-local')
+    const otherLinksResponse = await otherSeller.request.get('/api/v1/seller/share-links', { headers })
+    assert.equal(otherLinksResponse.status(), 200)
+    assert.equal((await otherLinksResponse.json()).items.length, 0, 'a second seller cannot inspect the first seller campaigns')
+    const foreignOfferCreate = await otherSeller.request.post('/api/v1/seller/share-links', {
+      headers, data: { offerId: denizOffer.id, channel: 'instagram' },
+    })
+    assert.equal(foreignOfferCreate.status(), 404, 'a second seller cannot create a link for the first seller offer')
+
+    const finalReport = await (await seller.request.get('/api/v1/seller/share-links', { headers })).json()
+    const finalLink = finalReport.items.find(item => item.id === instagram.id)
+    assert.equal(finalLink.productPageLoads, 2, 'two loads of the Instagram deep link are counted; no visitor profile is created')
+    assert.equal(finalLink.confirmedOrders, 0, 'page visits before a captured/confirmed order do not become conversions')
+    const revokedLink = finalReport.items.find(item => item.id === tiktok.id)
+    assert.equal(revokedLink.productPageLoads, 1, 'revoked-link visits do not change the aggregate')
+    await writeFile('/teststate/social-links.json', JSON.stringify({
+      linkId: instagram.id, productPageLoads: finalLink.productPageLoads, codeDigest,
+    }), 'utf8')
+    console.log('Verified social seller isolation, one-time opaque code, exact anonymous deep link, safe registration return, aggregate views and responsive keyboard access:', slug)
+    await anonymous.close()
+    await otherSeller.close()
+    await seller.close()
+  }
+} finally {
+  await checkoutDb?.end()
+  await browser.close()
+  await promotionsDb.end()
+}

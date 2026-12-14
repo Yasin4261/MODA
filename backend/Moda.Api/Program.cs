@@ -24,6 +24,8 @@ var checkoutServiceKey = builder.Configuration["CheckoutKey"]
     ?? throw new InvalidOperationException("CheckoutKey is required.");
 if (StringComparer.Ordinal.Equals(checkoutAdminKey, checkoutServiceKey))
     throw new InvalidOperationException("CheckoutAdminKey must differ from CheckoutKey.");
+var promotionsServiceKey = builder.Configuration["PromotionsKey"]
+    ?? throw new InvalidOperationException("PromotionsKey is required.");
 var paymentsAdminKey = builder.Configuration["PaymentsAdminKey"];
 if (string.IsNullOrWhiteSpace(paymentsAdminKey))
 {
@@ -78,6 +80,12 @@ builder.Services.AddHttpClient<CheckoutGateway>(client =>
     client.BaseAddress = new Uri(builder.Configuration["CheckoutUrl"]!);
     client.Timeout = TimeSpan.FromSeconds(10);
     client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["CheckoutKey"]);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient<PromotionsGateway>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["PromotionsUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.Add("X-Service-Key", promotionsServiceKey);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
 builder.Services.AddHttpClient("admin-order-timeline-checkout", client =>
 {
@@ -198,6 +206,16 @@ app.Use(async (context, next) =>
     if (context.Request.Path == "/internal/v1/catalog/variants" && HttpMethods.IsPost(context.Request.Method))
     {
         if (!CheckoutGateway.IsTrusted(context.Request, app.Configuration))
+        {
+            context.Response.StatusCode = 401;
+            return;
+        }
+    }
+    else if (context.Request.Path == "/internal/v1/promotions/targets" && HttpMethods.IsPost(context.Request.Method))
+    {
+        var expected = Encoding.UTF8.GetBytes(promotionsServiceKey);
+        var provided = Encoding.UTF8.GetBytes(context.Request.Headers["X-Service-Key"].ToString());
+        if (expected.Length != provided.Length || !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(expected, provided))
         {
             context.Response.StatusCode = 401;
             return;
@@ -405,6 +423,7 @@ app.MapGet("/api/v1/admin/return-requests", async (HttpContext context, ClaimsPr
     await gateway.RelayRead(context, user, limit, cursor, caseReference);
 }).RequireRateLimiting("admin-return-requests").RequireAuthorization().AllowAnonymous();
 app.MapPost("/internal/v1/catalog/variants", CheckoutCatalog.ReadVariants);
+app.MapPost("/internal/v1/promotions/targets", CatalogShareTargets.Read);
 
 app.MapPost("/api/v1/admin/products", async (PublishProduct input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
 {
@@ -575,6 +594,17 @@ app.MapPost("/api/v1/seller/offers", async (NewOffer input, ClaimsPrincipal user
 }).RequireAuthorization(p => p.RequireRole("Seller"));
 app.MapPut("/api/v1/seller/offers/{id:guid}", (Guid id, OfferChange input, ClaimsPrincipal user, IInventory inventory) =>
     inventory.Edit(id, input, user.FindFirstValue("moda:seller-id")!)).RequireAuthorization(p => p.RequireRole("Seller"));
+
+app.MapGet("/api/v1/seller/share-links", (HttpContext context, ClaimsPrincipal user, PromotionsGateway promotions) =>
+    promotions.RelaySeller(context, user)).RequireAuthorization(p => p.RequireRole("Seller"));
+app.MapPost("/api/v1/seller/share-links", (HttpContext context, ClaimsPrincipal user,
+    ShareLinkCreateRequest input, PromotionsGateway promotions) => promotions.Create(context, user, input))
+    .RequireAuthorization(p => p.RequireRole("Seller"));
+app.MapPost("/api/v1/seller/share-links/{id:guid}/revoke", (Guid id, HttpContext context,
+    ClaimsPrincipal user, PromotionsGateway promotions) => promotions.Revoke(context, user, id))
+    .RequireAuthorization(p => p.RequireRole("Seller"));
+app.MapPost("/api/v1/share-links/views", (ShareLinkViewRequest input, HttpContext context, PromotionsGateway promotions) =>
+    promotions.RelayView(context, input)).AllowAnonymous();
 
 app.MapGet("/api/v1/products", async (string? q, string? lang, ICatalog catalog, IInventory inventory,
     IActiveSellerDirectory sellers, CancellationToken cancellationToken) =>

@@ -1,5 +1,5 @@
 import { useText, LanguageContext, type Language } from './language'
-import { StrictMode, useEffect, useState } from 'react'
+import { StrictMode, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Account, OfferEditor, Publish } from './Management'
 import { AccountLinks, AccountPage, BoutiqueApplications, accountPages, type AccountPath } from './ManagedAccounts'
@@ -16,10 +16,13 @@ import { AdminSettlementSimulation } from './AdminSettlementSimulation'
 import { AdminPaymentExceptions } from './AdminPaymentExceptions'
 import { AdminReturnsQueue } from './AdminReturnsQueue'
 import { AdminOrderTimeline } from './AdminOrderTimeline'
+import { SellerSocialLinks } from './SellerSocialLinks'
 import { hasAdminCapability, hasGlobalAdminGrant, money, visitor, type Product, type ProductImage, type Session } from './catalog'
+import { readCampaignCode, readSafeReturnTo, safeProductReturnPath } from './socialLinks'
 import './styles.css'
 import './product-detail.css'
 import './offer-comparison.css'
+import './social-links.css'
 
 function ProductPhoto({ images, name }: { images: ProductImage[]; name: string }) {
   const t = useText()
@@ -47,6 +50,8 @@ function Storefront({ language, select }: { language: Language; select: (value: 
   const admin = path === '/admin'
   const seller = path === '/seller'
   const signIn = path === '/sign-in'
+  const signInReturnTo = signIn ? readSafeReturnTo(window.location.hash) : null
+  const campaignCode = productSlug ? readCampaignCode(window.location.hash) : null
   const accountPath = Object.hasOwn(accountPages, path) ? path as AccountPath : null
   const cart = path === '/cart'
   const orderId = path.match(/^\/orders\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i)?.[1]
@@ -54,19 +59,21 @@ function Storefront({ language, select }: { language: Language; select: (value: 
     changeSession(value)
     if (signIn && value.role === 'Admin') window.location.assign('/admin')
     if (signIn && value.role === 'Seller') window.location.assign('/seller')
-    if (signIn && value.role === 'Customer') window.location.assign('/')
+    if (signIn && value.role === 'Customer') window.location.assign(signInReturnTo ?? '/')
     if (!value.role && (admin || seller)) window.location.assign('/')
   }
   const [session, changeSession] = useState<Session>(visitor)
   const canBrowse = !admin && !signIn && !accountPath && !cart && !orderId && (!seller || session.role === 'Seller')
   const [query, setQuery] = useState('')
-  const [size, setSize] = useState('')
+  const [size, setSize] = useState(() => new URLSearchParams(window.location.search).get('variant') ?? '')
   const [catalogFilters, setCatalogFilters] = useState<CatalogFilterState>(() => readCatalogFilters(window.location.search))
   const [mine, setMine] = useState(true)
   const [requestProductsView, setRequestProductsView] = useState(false)
   const [sellerOrdersView, setSellerOrdersView] = useState(false)
+  const [sellerSocialView, setSellerSocialView] = useState(false)
   const [revision, setRevision] = useState(0)
   const [products, setProducts] = useState<Product[]>([])
+  const viewedCampaigns = useRef(new Set<string>())
   const visibleProducts = seller && mine ? products.filter(p => p.variants.some(v => v.offers.some(o => o.sellerId === session.id))) : products
   const displayedProducts = !seller && canBrowse && !productSlug
     ? filterCatalogProducts(visibleProducts, catalogFilters)
@@ -85,6 +92,12 @@ function Storefront({ language, select }: { language: Language; select: (value: 
     const syncFiltersFromUrl = () => setCatalogFilters(readCatalogFilters(window.location.search))
     window.addEventListener('popstate', syncFiltersFromUrl)
     return () => window.removeEventListener('popstate', syncFiltersFromUrl)
+  }, [])
+
+  useEffect(() => {
+    const syncVariantFromUrl = () => setSize(new URLSearchParams(window.location.search).get('variant') ?? '')
+    window.addEventListener('popstate', syncVariantFromUrl)
+    return () => window.removeEventListener('popstate', syncVariantFromUrl)
   }, [])
 
   useEffect(() => {
@@ -117,6 +130,27 @@ function Storefront({ language, select }: { language: Language; select: (value: 
     void load()
     return () => controller.abort()
   }, [query, revision, productSlug, language, seller, canBrowse, requestProductsView])
+
+  const product = productSlug ? products[0] : undefined
+  const selectedProductVariant = product?.variants.find(variant => variant.id === size) ?? product?.variants[0]
+  useEffect(() => {
+    if (!productSlug || status !== 'ready' || !selectedProductVariant || !campaignCode) return
+    const viewKey = `${productSlug}:${campaignCode}`
+    if (viewedCampaigns.current.has(viewKey)) return
+    viewedCampaigns.current.add(viewKey)
+    void fetch('/api/v1/share-links/views', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Moda-Request': '1' },
+      body: JSON.stringify({ code: campaignCode, slug: productSlug, variantId: selectedProductVariant.id }),
+    }).catch(() => {})
+  }, [productSlug, status, selectedProductVariant?.id, campaignCode])
+
+  function selectProductVariant(variantId: string) {
+    setSize(variantId)
+    if (!productSlug) return
+    const safeCurrent = safeProductReturnPath(`/products/${productSlug}?variant=${variantId}${campaignCode ? `#campaign=${campaignCode}` : ''}`)
+    if (safeCurrent) window.history.replaceState({}, '', safeCurrent)
+  }
 
   const pageTitle = accountPath ? accountPages[accountPath].title : signIn ? 'Sign in' : admin ? 'Admin'
     : seller ? 'Seller offers' : cart ? 'Cart' : orderId ? 'Order' : productSlug ? 'Product' : 'Product catalog'
@@ -169,17 +203,19 @@ function Storefront({ language, select }: { language: Language; select: (value: 
           <AdminAccess session={session} />
         </> : <a href="/sign-in">{t('Sign in as an admin')}</a>
       ) : seller && session.role !== 'Seller' ? <a href="/sign-in">{t('Sign in as a seller')}</a> : <>
-      {seller && <div className="choices">{['My offers', 'Find products', 'Request catalog products', 'Orders and shipping'].map((label, i) => <button key={label}
-        aria-pressed={i === 2 ? requestProductsView : i === 3 ? sellerOrdersView : !requestProductsView && !sellerOrdersView && mine === (i === 0)}
+      {seller && <div className="choices">{['My offers', 'Find products', 'Request catalog products', 'Orders and shipping', 'Social links'].map((label, i) => <button key={label}
+        aria-pressed={i === 2 ? requestProductsView : i === 3 ? sellerOrdersView : i === 4 ? sellerSocialView : !requestProductsView && !sellerOrdersView && !sellerSocialView && mine === (i === 0)}
         onClick={() => {
           setRequestProductsView(i === 2)
           setSellerOrdersView(i === 3)
+          setSellerSocialView(i === 4)
           if (i < 2) setMine(i === 0)
         }}>
         {t(label)}</button>)}</div>}
       {seller && requestProductsView && <SellerCatalogRequests language={language} />}
       {seller && sellerOrdersView && <SellerOrders />}
-      {!requestProductsView && !sellerOrdersView && <>
+      {seller && sellerSocialView && <SellerSocialLinks language={language} />}
+      {!requestProductsView && !sellerOrdersView && !sellerSocialView && <>
       {canBrowse && !productSlug && !seller && status === 'ready' && <CatalogFilters
         language={language}
         sizeOptions={catalogSizeOptions(visibleProducts, language)}
@@ -231,7 +267,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
                     name={'product-size-' + product.id}
                     value={variant.id}
                     checked={selectedVariant?.id === variant.id}
-                    onChange={() => setSize(variant.id)}
+                    onChange={() => selectProductVariant(variant.id)}
                   />
                   <span>{variant.label}</span>
                 </label>)}
@@ -262,7 +298,15 @@ function Storefront({ language, select }: { language: Language; select: (value: 
                     {offer.stock ? offer.stock + ' ' + t('available') : t('Out of stock')}
                   </span></dd></div>
                 </dl>
-                {session.role === 'Customer' && <AddToCart offer={offer} language={language} />}
+                {session.role === 'Customer' && <AddToCart offer={offer} language={language} campaignCode={campaignCode ?? undefined} />}
+                {productSlug && !session.id && <div className="offer-cart-action">
+                  <a className="button-link" href={'/sign-in#returnTo=' + encodeURIComponent(safeProductReturnPath(window.location.pathname + window.location.search + window.location.hash) ?? '')}>
+                    {t('Sign in as a customer')}
+                  </a>
+                  <a className="offer-register-link" href={'/register#returnTo=' + encodeURIComponent(safeProductReturnPath(window.location.pathname + window.location.search + window.location.hash) ?? '')}>
+                    {t('Create a customer account')}
+                  </a>
+                </div>}
               </li>)}
             </ul>}
             {seller && session.role === 'Seller' && session.id && <OfferEditor key={session.id} sellerId={session.id} variant={variant} refresh={refresh} />}

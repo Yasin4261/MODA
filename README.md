@@ -36,6 +36,8 @@ Set distinct `FULFILLMENT_KEY` and `FULFILLMENT_ADMIN_KEY` deployment secrets. `
 
 Set distinct `CHECKOUT_KEY` and `CHECKOUT_ADMIN_KEY` deployment secrets. `CHECKOUT_ADMIN_KEY` must contain at least 32 UTF-8 bytes and is required outside Development. It is provided only to the API gateway and Checkout service.
 
+Promotions uses its own `PROMOTIONS_PASSWORD` database secret and `PROMOTIONS_KEY` service credential. Set a separate `CHECKOUT_PROMOTIONS_KEY` for the narrow paid-order aggregate read between Checkout and Promotions. Keep all three distinct from other service credentials outside Development.
+
 Support-assisted MFA recovery defaults to enabled in Development and disabled in Staging/Production. In Compose, set `MODA_SUPPORT_MFA_RECOVERY_ENABLED=true` only after the marketplace owner approves the independent identity-check methods and evidence-retention policy in [the security decisions](docs/ai/decisions.md).
 
 Provision the first staging admin with `MODA_BOOTSTRAP_ADMIN_EMAIL` and `MODA_BOOTSTRAP_ADMIN_PASSWORD`. Identity creates the admin on startup if that email is unused. Remove the bootstrap password from the deployment environment after confirming access. Existing administrator passwords are managed through account recovery.
@@ -55,6 +57,12 @@ Sellers can search the shared catalog from **Request catalog products** on `/sel
 ### Cart and reservations
 
 Sign in as a customer, open a product, and add an available boutique offer to the cart. The cart groups offers by boutique. **Review quote** rechecks current prices and available stock. **Reserve stock** opens an order with one seller order per boutique and the hold deadline once Inventory accepts it. Expiry releases stock for another customer. After the reservation, the local sandbox can simulate payment success or decline. Confirmed orders appear in each boutique's **Orders and shipping** panel; customers can see boutique-entered tracking and request a return for delivered items. Return requests await review and do not trigger a refund. Weekly seller settlement runs are report-only simulations: no funds are transferred. The local quote lasts five minutes and the stock hold defaults to fifteen minutes. See the [checkout contract](docs/ai/checkout-milestone.md) for state transitions and configuration.
+
+### Instagram and TikTok share links
+
+An approved boutique can open **Social links** on `/seller`, select one of its active offers, and create an Instagram or TikTok link. The link opens the shared product with its selected variant; shoppers can compare every active boutique offer. The random campaign code is shown once. Copy it before leaving the screen, because later reports cannot recover it. A customer can register or sign in and return to that product link safely.
+
+Seller reports count raw valid product-page load events, not unique people. A conversion appears only after local payment capture and order confirmation, with aggregate counts split between the source boutique and boutiques that fulfilled purchases. Reports contain no buyer/order details. This is synthetic-only measurement: callers can replay a raw view, so the count is not billable reach. Keep real social campaigns and live orders gated until payment/provider, support, shipping/return, and image-rights decisions are complete. See [social campaign scope and pilot gates](docs/ai/social-campaigns.md).
 
 ### Browser verification
 
@@ -92,11 +100,12 @@ Give each service its own PostgreSQL database and version its schema with servic
 | Accounts | ASP.NET Core Identity users and roles. `customer_addresses` belong to users. `sellers` own offers, and `seller_members` link staff accounts to sellers with a role. |
 | Catalog | `brands` and hierarchical `categories` organize `products`. `product_translations` stores Turkish and English names and categories; legacy `products.name` and `products.category` remain the fallback. The starter uses `variants`, `product_images`, and persisted `product_drafts` for unpublished content; variant IDs stay stable as labels change or a variant is deactivated. `seller_catalog_requests` stores seller-scoped product requests and `seller_catalog_request_events` stores submission, revision, image-rights and Admin decision history. Define category attributes and allowed values for searchable filters. |
 | Offers and inventory | `seller_offers` link sellers to variants and hold seller SKU, price, currency, and listing status. `inventory` stores on-hand and reserved quantities per offer. `inventory_reservations` record quantity, order line, expiry, and status. |
-| Shopping cart | `carts` belong to customers. `cart_items` reference offers and store quantities. Revalidate prices and stock at checkout. |
-| Orders | `orders` represent customer checkouts and hold delivery and billing snapshots. `seller_orders` split each checkout by seller. `order_items` belong to seller orders and retain purchased SKU, product name, variant, unit price, taxes, discounts, and commission snapshots. |
+| Shopping cart | `carts` belong to customers and may retain an opaque first-add `campaign_id` plus a capture-lock flag. `cart_items` reference offers and store quantities. Revalidate prices and stock at checkout. |
+| Orders | `orders` represent customer checkouts and hold delivery and billing snapshots plus an optional opaque campaign ID. `seller_orders` split each checkout by seller. `order_items` belong to seller orders and retain purchased SKU, product name, variant, unit price, taxes, discounts, and commission snapshots. |
 | Payments | `payment_attempts` reference customer orders. `payment_events` deduplicate provider webhooks. `refunds` and `refund_items` record funds returned against payment attempts and order lines. |
 | Fulfillment and returns | `shipments` belong to seller orders. `shipment_items` allocate quantities to parcels. `returns` and `return_items` record requests and quantities for each seller order. |
 | Seller settlements | `seller_ledger_entries` record sales, commission, refunds and adjustments. `seller_payouts` batch eligible entries for payment to a seller. |
+| Promotions | `share_links` store seller-owned social channel, offer/product target, one-way SHA-256 code digest, revocation time and raw page-load aggregate. Checkout owns the opaque attribution IDs and paid/confirmed seller aggregates; no visitor or visit-level table is created. |
 
 ### Data rules and checkout
 

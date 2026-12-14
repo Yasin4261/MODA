@@ -216,7 +216,8 @@ app.MapPost("/api/v1/auth/customers/register", async (
     IConfiguration configuration,
     CancellationToken cancellationToken) =>
 {
-    if (!ValidRegistration(input.Email, input.Password, input.DisplayName)) return Results.BadRequest();
+    if (!ValidRegistration(input.Email, input.Password, input.DisplayName) ||
+        input.ReturnTo is not null && SafeProductReturnPath(input.ReturnTo) is null) return Results.BadRequest();
     var user = NewUser(input.Email!, input.DisplayName!);
     await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
     var create = await users.CreateAsync(user, input.Password!);
@@ -225,7 +226,8 @@ app.MapPost("/api/v1/auth/customers/register", async (
     var addRole = await users.AddToRoleAsync(user, IdentityRoles.Customer);
     if (!addRole.Succeeded) return Results.Problem("Could not assign the customer role.", statusCode: 500);
     await transaction.CommitAsync(cancellationToken);
-    await SendConfirmationAsync(users, email, configuration, user, cancellationToken);
+    await SendConfirmationAsync(users, email, configuration, user, cancellationToken,
+        SafeProductReturnPath(input.ReturnTo));
     return Results.Created($"/api/v1/auth/customers/{user.Id}", new
     {
         id = user.Id,
@@ -2006,17 +2008,46 @@ static async Task SendConfirmationAsync(
     IAccountEmailDelivery email,
     IConfiguration configuration,
     ModaUser user,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken,
+    string? returnTo = null)
 {
     var token = await users.GenerateEmailConfirmationTokenAsync(user);
-    var link = BuildActionLink(configuration, "/verify-email", user.Id, token);
+    var link = BuildActionLink(configuration, "/verify-email", user.Id, token, returnTo);
     await email.SendConfirmationAsync(user.Email!, user.DisplayName, link, cancellationToken);
 }
 
-static string BuildActionLink(IConfiguration configuration, string path, string userId, string token)
+static string BuildActionLink(IConfiguration configuration, string path, string userId, string token, string? returnTo = null)
 {
     var baseUrl = (configuration["Email:PublicBaseUrl"] ?? "http://localhost:5173").TrimEnd('/');
-    return $"{baseUrl}{path}?userId={Uri.EscapeDataString(userId)}&token={Uri.EscapeDataString(token)}";
+    var returnParameter = SafeProductReturnPath(returnTo) is { } safeReturn
+        ? "#returnTo=" + Uri.EscapeDataString(safeReturn)
+        : "";
+    return $"{baseUrl}{path}?userId={Uri.EscapeDataString(userId)}&token={Uri.EscapeDataString(token)}{returnParameter}";
+}
+
+static string? SafeProductReturnPath(string? value)
+{
+    if (string.IsNullOrEmpty(value) || value.Length > 600 || !value.StartsWith("/products/", StringComparison.Ordinal) ||
+        value.StartsWith("//", StringComparison.Ordinal) || value.Contains('\\') || value.Any(char.IsControl) ||
+        value.Contains('%') || value.Contains(' ')) return null;
+    var hashIndex = value.IndexOf('#');
+    if (hashIndex != value.LastIndexOf('#')) return null;
+    var pathAndQuery = hashIndex < 0 ? value : value[..hashIndex];
+    var fragment = hashIndex < 0 ? "" : value[(hashIndex + 1)..];
+    var queryIndex = pathAndQuery.IndexOf('?');
+    if (queryIndex < 0 || queryIndex != pathAndQuery.LastIndexOf('?')) return null;
+    var path = pathAndQuery[..queryIndex];
+    var query = pathAndQuery[(queryIndex + 1)..];
+    var slug = path["/products/".Length..];
+    if (slug.Length is 0 or > 120 || slug[0] == '-' || slug[^1] == '-' || slug.Contains("--", StringComparison.Ordinal) ||
+        slug.Any(character => !(char.IsAsciiLetterOrDigit(character) || character == '-')) ||
+        !query.StartsWith("variant=", StringComparison.Ordinal) ||
+        !Guid.TryParseExact(query["variant=".Length..], "D", out var variantId)) return null;
+    if (fragment.Length > 0 && (!fragment.StartsWith("campaign=", StringComparison.Ordinal) ||
+        fragment["campaign=".Length..].Length != 43 ||
+        fragment["campaign=".Length..].Any(character => !(char.IsAsciiLetterOrDigit(character) || character is '-' or '_')))) return null;
+    return "/products/" + slug + "?variant=" + variantId.ToString("D") +
+        (fragment.Length > 0 ? "#campaign=" + fragment["campaign=".Length..] : "");
 }
 
 static async Task RevokeSessionsForSellerAsync(
@@ -2434,7 +2465,7 @@ static string TrustedClientAddress(HttpContext context)
     return context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 }
 
-record CustomerRegistration(string? Email, string? Password, string? DisplayName);
+record CustomerRegistration(string? Email, string? Password, string? DisplayName, string? ReturnTo = null);
 record SellerRegistration(string? Email, string? Password, string? DisplayName, string? BoutiqueName,
     string? Slug, string? Description, string? ContactPhone, string? City);
 record LoginRequest(string? Email, string? Password);

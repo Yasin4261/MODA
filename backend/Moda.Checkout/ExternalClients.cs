@@ -34,6 +34,29 @@ public interface ICustomerAddressDirectory
     Task<DeliveryAddressSnapshot?> GetAddressAsync(string customerId, Guid addressId, CancellationToken cancellationToken);
 }
 
+public interface ICampaignAttributionValidator
+{
+    Task<Guid?> ResolveAsync(string code, Guid variantId, CancellationToken cancellationToken);
+}
+
+public sealed class CampaignAttributionValidator(HttpClient client) : ICampaignAttributionValidator
+{
+    public async Task<Guid?> ResolveAsync(string code, Guid variantId, CancellationToken cancellationToken)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, "internal/v1/share-links/resolve")
+        {
+            Content = JsonContent.Create(new CampaignValidationRequest(code, variantId), options: CheckoutSerialization.Web),
+        };
+        message.Headers.TryAddWithoutValidation("X-Moda-Request", "1");
+        using var response = await client.SendAsync(message, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException($"Promotions campaign validation returned {(int)response.StatusCode}.", null, response.StatusCode);
+        var result = await response.Content.ReadFromJsonAsync<CampaignValidationResponse>(CheckoutSerialization.Web, cancellationToken)
+            ?? throw new HttpRequestException("Promotions returned an empty campaign validation response.");
+        return result.CampaignId;
+    }
+}
+
 public sealed class InventoryClient(HttpClient client) : IInventoryClient
 {
     public async Task<OfferLookupResponse> LookupAsync(Guid[] offerIds, CancellationToken cancellationToken)
