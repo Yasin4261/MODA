@@ -367,11 +367,27 @@ try {
   const uiContext = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
   ui = uiContext
   await signInPage(ui, 'operator', process.env.MODA_OPERATOR_PASSWORD || 'operator-local')
-  await ui.goto('/admin', { waitUntil: 'domcontentloaded' })
+  const browserSessionResponse = await ui.request.get('/api/v1/auth/session')
+  assert.equal(browserSessionResponse.status(), 200, 'the signed-in browser session remains available')
+  const browserSession = await browserSessionResponse.json()
+  assert.equal(browserSession.role, 'Admin', 'the Admin workspace receives the signed-in Admin session')
+  for (const capability of ['payments.audit.read', 'fulfillment.audit.read'])
+    assert.ok(browserSession.adminGrants?.some(grant => grant.capability === capability &&
+      grant.scopeType === 'global' && grant.scopeId === '*'),
+    `the browser session contains the global ${capability} grant`)
   const workspace = ui.locator('.admin-access')
   await workspace.waitFor()
-  await ui.getByRole('button', { name: 'English', exact: true }).click()
   const serviceSelect = workspace.getByLabel('Owning service', { exact: true })
+  try {
+    await serviceSelect.waitFor({ timeout: 10_000 })
+  } catch {
+    const pageDiagnostics = await workspace.evaluate(element => ({
+      headings: Array.from(element.querySelectorAll('h2,h3')).map(node => node.textContent?.trim()),
+      labels: Array.from(element.querySelectorAll('label')).map(node => node.textContent?.trim()),
+      alerts: Array.from(element.querySelectorAll('[role="alert"]')).map(node => node.textContent?.trim()),
+    }))
+    assert.fail(`Admin service filters did not render after the browser session returned both grants: ${JSON.stringify(pageDiagnostics)}`)
+  }
   await serviceSelect.selectOption('payments')
   await workspace.getByLabel('Support case reference', { exact: true }).fill(caseReference)
   const today = new Date().toISOString().slice(0, 10)
