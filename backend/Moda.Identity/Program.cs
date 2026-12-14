@@ -51,6 +51,10 @@ var cookieLifetime = int.TryParse(builder.Configuration["Session:LifetimeMinutes
 var secureCookie = bool.TryParse(builder.Configuration["Session:SecureCookie"], out var configuredSecure)
     ? configuredSecure
     : !builder.Environment.IsDevelopment();
+var supportMfaRecoveryEnabled = bool.TryParse(builder.Configuration["Mfa:SupportRecoveryEnabled"],
+    out var configuredSupportMfaRecoveryEnabled)
+    ? configuredSupportMfaRecoveryEnabled
+    : builder.Environment.IsDevelopment();
 const string mfaChallengeCookieName = "moda.mfa";
 var developmentMfaSecret = builder.Configuration["Mfa:DevelopmentSecret"];
 if (!string.IsNullOrWhiteSpace(developmentMfaSecret) &&
@@ -1220,6 +1224,9 @@ app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery", async (
     ILogger<Program> logger,
     CancellationToken cancellationToken) =>
 {
+    if (!supportMfaRecoveryEnabled)
+        return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Support MFA recovery is disabled.");
     var actorId = principal.FindFirstValue(ClaimTypes.NameIdentifier)!;
     if (actorId == targetUserId)
     {
@@ -1348,6 +1355,9 @@ app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery/{recoveryRequest
     ILogger<Program> logger,
     CancellationToken cancellationToken) =>
 {
+    if (!supportMfaRecoveryEnabled)
+        return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Support MFA recovery is disabled.");
     var actorId = principal.FindFirstValue(ClaimTypes.NameIdentifier)!;
     var correlationId = CorrelationId(context);
     if (actorId == targetUserId)

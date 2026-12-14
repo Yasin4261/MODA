@@ -22,7 +22,16 @@ const blankVariant = (): VariantDraft => ({ label: '', measurements: [] })
 const blankImage = (): ImageDraft => ({ url: '', altText: '', rightsBasis: 'licensed', rightsConfirmed: false })
 function newIdempotencyKey() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
-  return `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+  const bytes = new Uint8Array(16)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+  } else {
+    bytes.forEach((_, index) => { bytes[index] = Math.floor(Math.random() * 256) })
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 const blankForm = (): RequestForm => ({
   brand: '', model: '', color: '', category: '', suggestedName: '', suggestedDescription: '', measurementMethod: '',

@@ -194,6 +194,7 @@ services:
       Session__CookieName: moda.session
       Session__SecureCookie: ${MODA_SESSION_SECURE_COOKIE:-false}
       Mfa__DevelopmentSecret: ${MODA_DEVELOPMENT_MFA_SECRET:-}
+      Mfa__SupportRecoveryEnabled: ${MODA_SUPPORT_MFA_RECOVERY_ENABLED:-}
       DataProtection__KeyPath: /app/keys
       AuthRateLimit__PermitLimit: ${MODA_AUTH_RATE_LIMIT:-20}
       Email__Provider: Smtp

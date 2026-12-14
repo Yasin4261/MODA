@@ -118,4 +118,8 @@ Registration creates a pending seller, a pending owner membership, and an applic
 
 Suspension hides the boutique from public lists and the internal active-seller filter, blocks new seller sessions, and revokes every existing session for that boutique. Existing cookies fail the next Identity validation. Re-activation restores the boutique and membership; staff must sign in again to receive a new session. Logout and password reset also revoke session tickets. Each decision and status change writes an audit event with actor, permission, action, target, reason, outcome, correlation ID, and time.
 
+## Support-assisted MFA recovery
+
+The scoped recovery workflow is enabled by default only in Development. Staging and Production return `503` for both recovery endpoints unless `Mfa__SupportRecoveryEnabled=true` is explicitly configured. In Compose, set `MODA_SUPPORT_MFA_RECOVERY_ENABLED=true`. Enable it only after the marketplace owner approves the independent identity-check methods and evidence-retention policy in `docs/ai/decisions.md`; an Admin attestation is not a substitute for that approval.
+
 Cross-service smoke tests for registration, email verification, recovery, MFA enrollment and replay prevention, role boundaries, boutique visibility, suspension, and session revocation live in `tests/catalog/identity.mjs` and are run through the repository Docker workflow.
