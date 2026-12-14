@@ -423,9 +423,9 @@ try {
   assert.equal(convertedCampaign.confirmedOrders, 1, 'seller report counts one captured and confirmed order')
   assert.equal(convertedCampaign.productPageLoads, 1)
   assert.equal(convertedCampaign.purchasedBoutiques.find(item => item.sellerId === 'deniz')?.confirmedOrders, 1,
-    'the campaign report identifies the source boutique separately from fulfillment')
+    'the campaign report identifies the source boutique separately from purchased-boutique seller-order counts')
   assert.equal(convertedCampaign.purchasedBoutiques.find(item => item.sellerId === 'kiyi')?.confirmedOrders, 1,
-    'purchased and fulfilling boutiques appear only as aggregate counts')
+    'purchased boutiques appear only as aggregate seller-order counts')
   assert.equal(JSON.stringify(finalCampaignReport).includes(order.orderId), false, 'seller reports never reveal customer order identifiers')
   assert.equal(finalCampaignReport.items.find(item => item.id === laterCampaign.id)?.confirmedOrders, 0)
 

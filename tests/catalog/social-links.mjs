@@ -126,6 +126,12 @@ try {
       assert.equal(await seller.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
         `created social reports have no horizontal overflow at ${width}px`)
     }
+    await seller.getByText('Purchased boutiques', { exact: true }).first().waitFor()
+    await seller.getByText('Counts are Checkout seller-order aggregates, not shipment or delivery status.', { exact: true }).first().waitFor()
+    await seller.getByRole('button', { name: 'Türkçe', exact: true }).click()
+    await seller.getByText('Satın alınan butikler', { exact: true }).first().waitFor()
+    await seller.getByText('Sayılar Checkout içindeki satıcı siparişi kayıtlarının toplamıdır; gönderim veya teslimat durumunu göstermez.', { exact: true }).first().waitFor()
+    await seller.getByRole('button', { name: 'English', exact: true }).click()
     const instagramCode = new URL(instagram.shareUrl, baseURL).hash.slice('#campaign='.length)
     const tiktokCode = new URL(tiktok.shareUrl, baseURL).hash.slice('#campaign='.length)
     assert.match(instagramCode, /^[A-Za-z0-9_-]{43}$/)

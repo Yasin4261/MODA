@@ -11,7 +11,7 @@ Issue [#39](https://github.com/Yasin4261/MODA/issues/39) delivers a synthetic-on
 - Checkout validates an active campaign code against the selected offer's variant when the cart's first add succeeds. It stores the opaque campaign ID in Checkout-owned cart, quote and order rows. The campaign ID is never in customer-facing cart/quote/order JSON; a later code cannot replace the basket's first captured campaign.
 - Removing the basket's last offer clears its attribution lock, allowing the next empty basket to begin a new first-add window.
 - A conversion is one Checkout order only after `status='confirmed'` and `paid_at IS NOT NULL`. Replayed capture/callback events must not increase it again.
-- A seller sees only their campaign rows. Each row distinguishes its source boutique from aggregate orders placed with each purchased/fulfilling boutique. No customer or order identifiers, raw codes, or visit-level records are returned.
+- A seller sees only their campaign rows. Each row distinguishes its source boutique from aggregate seller-order counts by purchased boutique. These Checkout counts are not shipment or delivery status. No customer or order identifiers, raw codes, or visit-level records are returned.
 
 ## Ownership and pilot status
 
@@ -30,6 +30,6 @@ Local prerequisites: Docker Compose, Node-based Playwright runner in `catalog-te
 1. Rebase the social-link pull request onto the merged `main` and resolve the shared `compose.yaml` and storefront files by preserving both issues' independently owned routes and tests. Run the whole Compose smoke and browser suite from fresh volumes.
 2. Keep this feature synthetic until the already tracked payment/provider, operations, checkout-total and image-rights gates are complete. Request provider proposals and confirm operational ownership rather than hardcoding a live provider or carrier.
 3. Recruit permissioned pilot boutiques and product assets only after those gates. Record a separate pilot decision with customer support owner, fulfillment/return process, counter semantics and rollout/rollback date.
-4. Review observed channel funnel and seller workload before adding paid distribution, discounts, commission or platform APIs. Preserve source-boutique and fulfilling-boutique metrics as separate aggregates.
+4. Review observed channel funnel and seller workload before adding paid distribution, discounts, commission or platform APIs. Preserve source-boutique and purchased-boutique seller-order counts as separate aggregates; do not present them as shipment or delivery metrics.
 
 Do not edit the release roadmap while PR #40 owns that file. Add this feature to a subsequent roadmap update after the competing PR has merged.

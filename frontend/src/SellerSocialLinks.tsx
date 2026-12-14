@@ -137,7 +137,7 @@ export function SellerSocialLinks({ language }: { language: Language }) {
     <section className="social-link-report" aria-labelledby="social-links-report-title">
       <div className="social-link-report-heading"><div><span className="social-links-eyebrow">{t('PERFORMANCE')}</span><h3 id="social-links-report-title">{t('Link performance')}</h3></div>
         <button type="button" className="social-refresh" onClick={() => setRevision(value => value + 1)} disabled={busy || loading}>{t('Refresh')}</button></div>
-      <p className="social-links-note">{t('Page loads are raw page-load events, not unique visitors. Orders are counted only after payment is captured and the order is confirmed. A conversion may buy from any boutique; the source boutique owns this report, while purchased and fulfilling boutiques are shown only as aggregate counts, without buyer or order details.')}</p>
+      <p className="social-links-note">{t('Page loads are raw page-load events, not unique visitors. Orders are counted only after payment is captured and the order is confirmed. A conversion may include purchases from any boutique; the source boutique owns this report. The purchased-boutique breakdown counts seller orders in Checkout and does not indicate shipment or delivery. No buyer or order details are shown.')}</p>
       {loading ? <p>{t('Loading social links…')}</p> : links.length === 0 ? <p className="social-links-empty">{t('No share links yet.')}</p> :
         <ul className="social-link-list">{links.map(link => {
           const offer = offeredById.get(link.offerId)
@@ -154,10 +154,10 @@ export function SellerSocialLinks({ language }: { language: Language }) {
               <div><span>{t('Confirmed orders')}</span><strong>{numerator} <small>/ {denominator} {t('page loads')}</small></strong><small>{t('Captured and confirmed')}</small></div>
               <div><span>{t('Orders per page load')}</span><strong>{conversion}</strong><small>{t('Confirmed orders / product-page loads')}</small></div>
             </div>
-            <p className="social-link-purchases"><strong>{t('Purchased / fulfilling boutiques')}</strong>{' '}
+            <p className="social-link-purchases"><strong>{t('Purchased boutiques')}</strong>{' '}
               {link.purchasedBoutiques.length === 0 ? t('No confirmed orders yet.') : link.purchasedBoutiques.map(boutique =>
                 `${boutique.sellerName} · ${boutique.confirmedOrders}`).join(' · ')}
-              <small>{t('One multi-boutique order can count for each participating boutique.')}</small>
+              <small>{t('Counts are Checkout seller-order aggregates, not shipment or delivery status.')}</small>
             </p>
             {!link.revokedAt && <button type="button" className="revoke-link" disabled={busy} onClick={() => void revoke(link)}>{t('Revoke link')}</button>}
           </li>

@@ -14,7 +14,7 @@ The service runs internally on port `8080`. Compose exposes only the API gateway
 2. Promotions generates 256 cryptographically random bits, returns the base64url code once, and persists only its 32-byte SHA-256 digest. The gateway formats the share URL as `/products/{slug}?variant={uuid}#campaign={code}`. The code is in a URL fragment, not the HTTP request path or query.
 3. The product view effect submits `{ code, slug, variantId }` in a same-origin POST body. The browser and gateway send `Referrer-Policy: no-referrer`; no cookie or visitor ID participates. A SHA digest and exact target match atomically increment the raw aggregate counter only while the link is active.
 4. Checkout resolves a valid code against the offer's variant on the customer's first successful add to cart. It stores only the campaign ID and propagates it through immutable quote/order rows. Invalid/revoked codes do not block shopping; later codes cannot replace the basket's first-add attribution.
-5. Promotions reads conversion data only from Checkout's aggregate endpoint. Checkout counts only orders that are both confirmed and paid. Reports are limited to the campaign owner's links and aggregate counts by purchased/fulfilling boutique. Reports contain no buyer, cart, or order identity.
+5. Promotions reads conversion data only from Checkout's aggregate endpoint. Checkout counts only orders that are both confirmed and paid. Reports are limited to the campaign owner's links and aggregate seller-order counts by purchased boutique; they do not report shipment or delivery status. Reports contain no buyer, cart, or order identity.
 
 The count is intentionally a **raw page-load event**, not a unique-person estimate. A caller can replay the anonymous view endpoint, so these counters are suitable for synthetic rehearsal and must not be used to bill advertisers, calculate commissions, or claim campaign reach.
 
@@ -35,7 +35,7 @@ docker compose run --rm --entrypoint node catalog-test social-links.mjs
 docker compose run --rm --entrypoint node catalog-test payments.mjs
 ```
 
-The social journey checks Turkish/English UI, keyboard use, 320/768/1440px layouts, one-time code disclosure, hash-only URLs, safe registration/sign-in return paths, invalid/revoked links, seller isolation, raw event counts, and no-PII reports. The payment journey checks cart-to-order persistence, first-touch retention, no conversion before capture, payment/callback replay, and aggregate fulfillment-boutique counts.
+The social journey checks Turkish/English UI, keyboard use, 320/768/1440px layouts, one-time code disclosure, hash-only URLs, safe registration/sign-in return paths, invalid/revoked links, seller isolation, raw event counts, and no-PII reports. The payment journey checks cart-to-order persistence, first-touch retention, no conversion before capture, payment/callback replay, and aggregate purchased-boutique seller-order counts.
 
 ## Pilot gates
 

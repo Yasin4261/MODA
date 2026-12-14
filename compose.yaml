@@ -86,6 +86,8 @@ services:
         condition: service_healthy
       checkout:
         condition: service_healthy
+      promotions:
+        condition: service_healthy
       fulfillment:
         condition: service_healthy
       payments:
@@ -123,6 +125,8 @@ services:
       payments:
         condition: service_healthy
       inventory:
+        condition: service_healthy
+      promotions:
         condition: service_healthy
     healthcheck: *http-healthcheck
 
