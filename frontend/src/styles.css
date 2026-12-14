@@ -251,10 +251,11 @@ fieldset button { min-width: 44px; }
 .shipment-status { display: inline-flex; align-items: center; border-radius: 999px; padding: .3rem .65rem; font-size: .77rem; }
 .shipment-status--in_transit { color: #75521b; background: #fbf0d8; }
 .shipment-status--delivered { color: #1f633e; background: #e5f3e8; }
-.return-request-form, .shipment-form { display: grid; gap: .75rem; padding: 1rem; border: 1px solid #e0ddd7; border-radius: .85rem; background: #faf9f7; }
+.return-request-form, .shipment-form { min-width: 0; display: grid; gap: .75rem; padding: 1rem; border: 1px solid #e0ddd7; border-radius: .85rem; background: #faf9f7; }
+.return-request-form > label { min-width: 0; }
 .return-request-form h3, .shipment-form h4 { margin: 0; color: #25231f; }
 .return-request-form p, .shipment-form small { color: #56534e; line-height: 1.5; }
-.return-request-form select { min-height: 44px; max-width: 100%; padding: .65rem .85rem; border: 1px solid #bcb9b4; border-radius: .65rem; background: white; font: inherit; }
+.return-request-form select { display: block; width: 100%; min-width: 0; min-height: 44px; max-width: 100%; padding: .65rem .85rem; border: 1px solid #bcb9b4; border-radius: .65rem; background: white; font: inherit; }
 .return-request-form textarea { min-height: 5rem; }
 .seller-fulfillment { display: grid; gap: .9rem; max-width: 64rem; }
 .seller-order-card { gap: .9rem; }
