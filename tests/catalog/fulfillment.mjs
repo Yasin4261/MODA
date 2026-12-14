@@ -9,6 +9,20 @@ function checkpoint(phase) {
   console.log(`[fulfillment] ${phase}`)
 }
 
+async function withTimeout(promise, timeoutMs, description) {
+  let timeout
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(`${description} exceeded ${timeoutMs}ms`)), timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 checkpoint('module loaded; read journey configuration')
 const baseURL = 'http://storefront'
 const slug = process.env.MODA_TEST_SLUG
@@ -406,19 +420,22 @@ async function createShipmentInSellerUi(page, card, orderId, sellerOrder, line, 
     page.off('response', onShipmentResponse)
     page.off('requestfailed', onShipmentRequestFailed)
   }
-  checkpoint(`${sellerOrder.sellerName}: tracking API response received`)
+  checkpoint(`${sellerOrder.sellerName}: tracking API response received; status=${response.status()}`)
   assert.equal(response.status(), 200, `${sellerOrder.sellerName} submits tracking through its order form`)
   const correlationId = response.headers()['x-correlation-id']
   assert.match(correlationId || '', /^[0-9a-f]{32}$/,
     `${sellerOrder.sellerName}'s UI shipment returns its persisted correlation ID`)
   const idempotencyKey = response.request().headers()['idempotency-key']
   assert.ok(idempotencyKey, `${sellerOrder.sellerName}'s shipment form sends an idempotency key`)
-  const shipment = await response.json()
+  checkpoint(`${sellerOrder.sellerName}: decode tracking response body`)
+  const shipment = await withTimeout(response.json(), 15000, 'Seller shipment response body')
+  checkpoint(`${sellerOrder.sellerName}: tracking response body decoded`)
   assert.equal(shipment.status, 'in_transit')
   assert.equal(shipment.items.length, 1)
   assert.equal(shipment.items[0].orderItemId, line.orderItemId)
   assert.equal(shipment.items[0].quantity, quantity)
-  await card.locator('.shipment-card').filter({ hasText: trackingNumber }).waitFor()
+  checkpoint(`${sellerOrder.sellerName}: wait for rendered shipment card`)
+  await card.locator('.shipment-card').filter({ hasText: trackingNumber }).waitFor({ timeout: 15000 })
   checkpoint(`${sellerOrder.sellerName}: tracking response and card visible`)
   return { shipment, correlationId, idempotencyKey }
 }
