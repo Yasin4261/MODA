@@ -258,6 +258,13 @@ try {
   assert.equal(invalidWindow.status(), 400, 'a reversed window cannot be reported')
 
   console.log('Verified report-only weekly settlement snapshot, first-year 0% commission, return review flag and idempotent replay:', firstRun.runId)
+} catch (error) {
+  const detail = String(error instanceof Error ? error.stack ?? error.message : error)
+    .split('\n').slice(0, 5).join(' | ').slice(0, 1200)
+  const annotation = detail.replace(/%/g, '%25').replace(/\r/g, '%0D')
+    .replace(/\n/g, '%0A').replace(/:/g, '%3A').replace(/,/g, '%2C')
+  console.log(`::error title=Settlement simulation journey failed::${annotation}`)
+  throw error
 } finally {
   if (capabilityGranted && operatorUserId) {
     const revoked = await admin.put(`/api/v1/admin/accounts/${operatorUserId}/grants`, {
