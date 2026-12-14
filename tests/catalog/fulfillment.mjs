@@ -450,16 +450,70 @@ async function createShipmentInSellerUi(page, card, orderId, sellerOrder, line, 
 
 async function markShipmentDeliveredInSellerUi(page, card, orderId, sellerOrder, shipment) {
   const shipmentCard = card.locator('.shipment-card').filter({ hasText: shipment.trackingNumber })
-  const deliveredPromise = page.waitForResponse(response =>
-    new URL(response.url()).pathname === `/api/v1/seller/orders/${orderId}/${sellerOrder.sellerOrderId}/shipments/${shipment.shipmentId}/delivered` &&
-    response.request().method() === 'POST', { timeout: 15000 })
-  checkpoint(`${sellerOrder.sellerName}: mark shipment delivered`)
-  await shipmentCard.getByRole('button', { name: 'Mark as delivered', exact: true }).click()
-  const response = await deliveredPromise
-  assert.equal(response.status(), 200, `${sellerOrder.sellerName} reports delivery through its order card`)
-  assert.equal((await response.json()).status, 'delivered')
-  await shipmentCard.getByText('Reported delivered', { exact: true }).waitFor()
-  checkpoint(`${sellerOrder.sellerName}: delivery confirmed in UI`)
+  const shipmentHistoryPath = `/api/v1/seller/orders/${orderId}/${sellerOrder.sellerOrderId}/shipments`
+  const deliveredPath = `${shipmentHistoryPath}/${shipment.shipmentId}/delivered`
+  const isDeliveryRequest = request =>
+    new URL(request.url()).pathname === deliveredPath && request.method() === 'POST'
+  let deliveryRequestObserved = false
+  let deliveryResponseStatus = null
+  let deliveryRequestFailure = null
+  const onDeliveryRequest = request => {
+    if (isDeliveryRequest(request)) deliveryRequestObserved = true
+  }
+  const onDeliveryResponse = response => {
+    if (new URL(response.url()).pathname === deliveredPath && response.request().method() === 'POST')
+      deliveryResponseStatus = response.status()
+  }
+  const onDeliveryRequestFailed = request => {
+    if (isDeliveryRequest(request)) deliveryRequestFailure = request.failure()?.errorText ?? 'unknown'
+  }
+  page.on('request', onDeliveryRequest)
+  page.on('response', onDeliveryResponse)
+  page.on('requestfailed', onDeliveryRequestFailed)
+  const responsePromise = page.waitForResponse(response =>
+    new URL(response.url()).pathname === deliveredPath &&
+    response.request().method() === 'POST', { timeout: 15000 }).then(
+      response => ({ kind: 'response', response }),
+      error => ({ kind: 'wait-error', error }),
+    )
+  let responseTimeout
+  const responseTimeoutPromise = new Promise(resolve => {
+    responseTimeout = setTimeout(() => resolve({ kind: 'timeout' }), 15000)
+  })
+  try {
+    checkpoint(`${sellerOrder.sellerName}: mark shipment delivered`)
+    await shipmentCard.getByRole('button', { name: 'Mark as delivered', exact: true })
+      .click({ noWaitAfter: true, timeout: 15000 })
+    checkpoint(`${sellerOrder.sellerName}: delivery click dispatched; wait for response`)
+    const result = await Promise.race([responsePromise, responseTimeoutPromise])
+    if (result.kind !== 'response') {
+      const waitError = result.kind === 'wait-error' ? ` waitError=${result.error.message}` : ''
+      throw new Error(`Seller delivery response did not arrive; method=POST route=mark-shipment-delivered ` +
+        `requestObserved=${deliveryRequestObserved} responseStatus=${deliveryResponseStatus ?? 'none'} ` +
+        `requestFailure=${deliveryRequestFailure ?? 'none'}${waitError}`)
+    }
+    const response = result.response
+    checkpoint(`${sellerOrder.sellerName}: delivery API response received; status=${response.status()}`)
+    assert.equal(response.status(), 200, `${sellerOrder.sellerName} reports delivery through its order card`)
+    checkpoint(`${sellerOrder.sellerName}: read persisted delivery state`)
+    const historyResponse = await withTimeout(
+      page.request.get(shipmentHistoryPath, { headers, timeout: 15000 }),
+      15000,
+      'Seller delivery history request',
+    )
+    assert.equal(historyResponse.status(), 200, `${sellerOrder.sellerName} can read its delivery history`)
+    const history = await withTimeout(historyResponse.json(), 15000, 'Seller delivery history response body')
+    const savedShipment = history.shipments.find(item => item.shipmentId === shipment.shipmentId)
+    assert.equal(savedShipment?.status, 'delivered',
+      `${sellerOrder.sellerName}'s delivery status is persisted in its own shipment history`)
+    await shipmentCard.getByText('Reported delivered', { exact: true }).waitFor({ timeout: 15000 })
+    checkpoint(`${sellerOrder.sellerName}: delivery confirmed in UI`)
+  } finally {
+    clearTimeout(responseTimeout)
+    page.off('request', onDeliveryRequest)
+    page.off('response', onDeliveryResponse)
+    page.off('requestfailed', onDeliveryRequestFailed)
+  }
 }
 
 try {
