@@ -427,9 +427,17 @@ async function createShipmentInSellerUi(page, card, orderId, sellerOrder, line, 
     `${sellerOrder.sellerName}'s UI shipment returns its persisted correlation ID`)
   const idempotencyKey = response.request().headers()['idempotency-key']
   assert.ok(idempotencyKey, `${sellerOrder.sellerName}'s shipment form sends an idempotency key`)
-  checkpoint(`${sellerOrder.sellerName}: decode tracking response body`)
-  const shipment = await withTimeout(response.json(), 15000, 'Seller shipment response body')
-  checkpoint(`${sellerOrder.sellerName}: tracking response body decoded`)
+  checkpoint(`${sellerOrder.sellerName}: read persisted shipment history`)
+  const historyResponse = await withTimeout(
+    page.request.get(shipmentPath, { headers, timeout: 15000 }),
+    15000,
+    'Seller shipment history request',
+  )
+  assert.equal(historyResponse.status(), 200, `${sellerOrder.sellerName} can read its persisted shipment history`)
+  const history = await withTimeout(historyResponse.json(), 15000, 'Seller shipment history response body')
+  const shipment = history.shipments.find(item => item.trackingNumber === trackingNumber)
+  assert.ok(shipment, `${sellerOrder.sellerName}'s submitted shipment is persisted in its own history`)
+  checkpoint(`${sellerOrder.sellerName}: persisted shipment history decoded`)
   assert.equal(shipment.status, 'in_transit')
   assert.equal(shipment.items.length, 1)
   assert.equal(shipment.items[0].orderItemId, line.orderItemId)
