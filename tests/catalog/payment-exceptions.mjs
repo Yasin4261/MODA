@@ -385,21 +385,21 @@ async function verifyIdentityCaseReferenceMigration() {
 
     await identityDb.query(migration)
     const recovery = await identityDb.query('SELECT "CaseReference" FROM mfa_recovery_requests')
-    assert.equal(recovery.rows[0]?.CaseReference, 'legacy-case',
+    assert.equal(recovery.rows[0]?.CaseReference, 'missing-case',
       'Identity migration scrubs unsafe structured MFA recovery case references')
     const adminReasons = await identityDb.query('SELECT "Action","Reason" FROM admin_audit_events ORDER BY "Action"')
     assert.equal(adminReasons.rowCount, 4)
     assert.ok(adminReasons.rows.every(row => !row.Reason?.includes('4111')),
       'Identity migration scrubs historic case references from Admin audit reasons')
-    assert.ok(adminReasons.rows.find(row => row.Action === 'customer-search')?.Reason?.startsWith('case:legacy-case;'))
-    assert.ok(adminReasons.rows.find(row => row.Action === 'mfa-recovery-completed')?.Reason?.startsWith('case=legacy-case;'))
-    assert.equal(adminReasons.rows.find(row => row.Action === 'mfa-recovery-owner-notified')?.Reason, 'legacy-case',
+    assert.ok(adminReasons.rows.find(row => row.Action === 'customer-search')?.Reason?.startsWith('case:missing-case;'))
+    assert.ok(adminReasons.rows.find(row => row.Action === 'mfa-recovery-completed')?.Reason?.startsWith('case=missing-case;'))
+    assert.equal(adminReasons.rows.find(row => row.Action === 'mfa-recovery-owner-notified')?.Reason, 'missing-case',
       'Identity migration scrubs raw MFA owner-notification audit references')
-    assert.equal(adminReasons.rows.find(row => row.Action === 'mfa-recovery-completion-denied')?.Reason, 'legacy-case',
+    assert.equal(adminReasons.rows.find(row => row.Action === 'mfa-recovery-completion-denied')?.Reason, 'missing-case',
       'Identity migration scrubs raw denied MFA completion audit references')
     const mfaReasons = await identityDb.query('SELECT "Reason" FROM mfa_audit_events')
     assert.equal(mfaReasons.rows[0]?.Reason,
-      'case=legacy-case; method=existing_account_records; verification=EVIDENCE-411111111111; reason=owner verified',
+      'case=missing-case; method=existing_account_records; verification=EVIDENCE-411111111111; reason=owner verified',
       'Identity migration preserves MFA evidence references and reason suffixes')
 
     for (const [index, unsafeCaseReference] of [
