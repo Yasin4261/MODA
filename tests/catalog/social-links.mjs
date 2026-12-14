@@ -261,6 +261,7 @@ try {
     const viewRequests = []
     const viewResponses = []
     let viewFailures = 0
+    let viewRequestsFinished = 0
     let consoleErrorCount = 0
     const pageErrorNames = []
     const isViewPath = value => {
@@ -279,6 +280,11 @@ try {
     })
     anonymous.on('requestfailed', request => {
       if (isViewPath(request.url()) && request.method() === 'POST') viewFailures++
+    })
+    anonymous.on('requestfinished', request => {
+      if (!isViewPath(request.url()) || request.method() !== 'POST') return
+      viewRequestsFinished++
+      checkpoint('anonymous campaign view request finished')
     })
     anonymous.on('console', message => { if (message.type() === 'error') consoleErrorCount++ })
     anonymous.on('pageerror', error => { pageErrorNames.push(error.name) })
@@ -301,7 +307,7 @@ try {
         radioCount: document.querySelectorAll('input[type=radio]').length,
       })).catch(() => ({ path: 'unavailable', variantQueryPresent: false, campaignFragmentPresent: false }))
       throw new Error(`Instagram active-link view did not complete: ${JSON.stringify({
-        page: pageState, pageViewPosts, requests: viewRequests, responses: viewResponses, viewFailures,
+        page: pageState, pageViewPosts, requests: viewRequests, responses: viewResponses, viewFailures, viewRequestsFinished,
         consoleErrorCount, pageErrorNames, waitErrorName: error?.name ?? 'Error',
       })}`, { cause: error })
     }

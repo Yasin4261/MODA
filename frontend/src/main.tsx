@@ -142,7 +142,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Moda-Request': '1' },
       body: JSON.stringify({ code: campaignCode, slug: productSlug, variantId: selectedProductVariant.id }),
-    }).catch(() => {})
+    }).then(response => response.json()).catch(() => {})
   }, [productSlug, status, selectedProductVariant?.id, campaignCode])
 
   function selectProductVariant(variantId: string) {
