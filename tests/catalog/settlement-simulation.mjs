@@ -156,7 +156,7 @@ try {
     const checkoutBody = (await checkoutResponse.text()).slice(0, 1500)
     throw new Error(
       `Synthetic shipment creation returned ${shipmentResponse.status()}: ${body}; ` +
-      `direct Checkout lookup returned ${checkoutResponse.status()}: ${checkoutBody}`,
+      `direct Checkout lookup returned ${checkoutResponse.status}: ${checkoutBody}`,
     )
   }
   const shipment = await shipmentResponse.json()
