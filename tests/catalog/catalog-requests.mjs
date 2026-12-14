@@ -309,7 +309,7 @@ try {
   const readOnlyAdminPage = await readOnlyAdminContext.newPage()
   await readOnlyAdminPage.goto('/admin', { waitUntil: 'domcontentloaded' })
   const readOnlyRequestCard = readOnlyAdminPage.locator('.catalog-request-card')
-    .filter({ hasText: `${firstRequest.brand} · ${firstRequest.model} · ${firstRequest.color} · ${firstRequest.category}` })
+    .filter({ hasText: `${firstRequest.brand} · ${finalRevisionInput.model} · ${firstRequest.color} · ${firstRequest.category}` })
     .filter({ hasText: firstRequest.sellerId })
   await readOnlyRequestCard.getByRole('heading', { name: firstRequest.suggestedName, exact: true }).waitFor()
   await readOnlyRequestCard.getByText('You can view requests, but do not have permission to decide them.', { exact: true }).waitFor()
