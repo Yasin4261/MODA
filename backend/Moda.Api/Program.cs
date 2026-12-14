@@ -23,6 +23,23 @@ var paymentsServiceKey = builder.Configuration["PaymentsKey"]
     ?? throw new InvalidOperationException("PaymentsKey is required.");
 if (StringComparer.Ordinal.Equals(paymentsAdminKey, paymentsServiceKey))
     throw new InvalidOperationException("PaymentsAdminKey must differ from PaymentsKey.");
+const string localFulfillmentAdminKey = "local-fulfillment-admin-key-please-rotate-0001";
+var fulfillmentServiceKey = builder.Configuration["FulfillmentKey"];
+if (string.IsNullOrWhiteSpace(fulfillmentServiceKey))
+    throw new InvalidOperationException("FulfillmentKey is required.");
+var fulfillmentAdminKey = builder.Configuration["FulfillmentAdminKey"];
+if (string.IsNullOrWhiteSpace(fulfillmentAdminKey))
+{
+    if (!builder.Environment.IsDevelopment())
+        throw new InvalidOperationException("FulfillmentAdminKey must be set outside Development.");
+    fulfillmentAdminKey = localFulfillmentAdminKey;
+}
+if (!builder.Environment.IsDevelopment() && string.Equals(fulfillmentAdminKey, localFulfillmentAdminKey, StringComparison.Ordinal))
+    throw new InvalidOperationException("The local FulfillmentAdminKey cannot be used outside Development.");
+if (Encoding.UTF8.GetByteCount(fulfillmentAdminKey) < 32)
+    throw new InvalidOperationException("FulfillmentAdminKey must contain at least 32 UTF-8 bytes.");
+if (StringComparer.Ordinal.Equals(fulfillmentAdminKey, fulfillmentServiceKey))
+    throw new InvalidOperationException("FulfillmentAdminKey must differ from FulfillmentKey.");
 builder.Services.AddSingleton(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Store")!));
 builder.Services.AddSingleton<ICatalog, PostgresCatalog>();
 builder.Services.AddSingleton<ISellerCatalogRequests>(services => (PostgresCatalog)services.GetRequiredService<ICatalog>());
@@ -50,7 +67,14 @@ builder.Services.AddHttpClient<FulfillmentGateway>(client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["FulfillmentUrl"]!);
     client.Timeout = TimeSpan.FromSeconds(10);
-    client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["FulfillmentKey"]);
+    client.DefaultRequestHeaders.Add("X-Service-Key", fulfillmentServiceKey);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient<AdminReturnRequestsGateway>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["FulfillmentUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.Add("X-Service-Key", fulfillmentServiceKey);
+    client.DefaultRequestHeaders.Add("X-Moda-Fulfillment-Admin-Key", fulfillmentAdminKey);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
 builder.Services.AddHttpClient<SettlementSimulationGateway>(client =>
 {
@@ -84,6 +108,17 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0,
                 AutoReplenishment = true,
             }));
+    options.AddPolicy("admin-return-requests", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.User.FindFirstValue(ClaimTypes.NameIdentifier) is { Length: > 0 } actorId
+                ? actorId : "unauthenticated",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            }));
 });
 var app = builder.Build();
 await Migrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
@@ -91,6 +126,16 @@ app.Use(async (context, next) =>
 {
     context.Items[RequestCorrelation.ItemKey] = Guid.NewGuid().ToString("N");
     context.Response.Headers[RequestCorrelation.HeaderName] = RequestCorrelation.Get(context);
+    await next();
+});
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/api/v1/admin/return-requests", StringComparison.OrdinalIgnoreCase))
+        context.Response.OnStarting(() =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Task.CompletedTask;
+        });
     await next();
 });
 app.Use(async (context, next) =>
@@ -250,6 +295,54 @@ app.MapGet("/api/v1/admin/payment-exceptions", async (HttpContext context, Claim
     }
     await gateway.RelayRead(context, user, reasonCode);
 }).RequireRateLimiting("payment-exceptions-admin").RequireAuthorization().AllowAnonymous();
+app.MapGet("/api/v1/admin/return-requests", async (HttpContext context, ClaimsPrincipal user,
+    AdminReturnRequestsGateway gateway, IAdminGrantAuthorization authorization) =>
+{
+    if (user.Identity?.IsAuthenticated != true)
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        return;
+    }
+
+    var caseReference = context.Request.Headers["X-Moda-Case-Reference"].ToString();
+    if (!AdminReturnRequestsGateway.IsValidCaseReference(caseReference))
+    {
+        await gateway.RecordDeniedRead(context, user, AdminReturnRequestsGateway.InvalidCaseContext, "missing-case");
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+
+    var reasonCode = context.Request.Headers["X-Moda-Reason-Code"].ToString();
+    if (!string.Equals(reasonCode, AdminReturnRequestsGateway.SyntheticReturnReview, StringComparison.Ordinal))
+    {
+        await gateway.RecordDeniedRead(context, user, AdminReturnRequestsGateway.InvalidReasonCode, caseReference);
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+
+    if (!AdminReturnRequestsGateway.TryParsePagination(context.Request.Query, out var limit, out var cursor))
+    {
+        await gateway.RecordDeniedRead(context, user, AdminReturnRequestsGateway.InvalidPagination, caseReference);
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+
+    if (context.Request.Headers["X-Moda-Request"] != "1")
+    {
+        await gateway.RecordDeniedRead(context, user, AdminReturnRequestsGateway.MissingRequestMarker, caseReference);
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return;
+    }
+
+    if (!user.IsInRole("Admin") || !authorization.HasGlobal(user, AdminReturnRequestsGateway.Capability))
+    {
+        await gateway.RecordDeniedRead(context, user, AdminReturnRequestsGateway.DeniedRoleOrGrant, caseReference);
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return;
+    }
+
+    await gateway.RelayRead(context, user, limit, cursor, caseReference);
+}).RequireRateLimiting("admin-return-requests").RequireAuthorization().AllowAnonymous();
 app.MapPost("/internal/v1/catalog/variants", CheckoutCatalog.ReadVariants);
 
 app.MapPost("/api/v1/admin/products", async (PublishProduct input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>

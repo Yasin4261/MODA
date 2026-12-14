@@ -28,6 +28,8 @@ services:
       - INVENTORY_KEY=${INVENTORY_KEY:-local-inventory-key}
       - PAYMENTS_KEY=${PAYMENTS_KEY:-local-payments-key}
       - PAYMENT_WEBHOOK_SECRET=${PAYMENT_WEBHOOK_SECRET:-local-payments-webhook-secret-please-rotate-0001}
+      - FULFILLMENT_KEY=${FULFILLMENT_KEY:-local-fulfillment-key}
+      - CHECKOUT_TEST_DB_PASSWORD=${CHECKOUT_PASSWORD:-checkout-local}
       - FULFILLMENT_TEST_DB_PASSWORD=${FULFILLMENT_PASSWORD:-fulfillment-local}
       - PAYMENTS_TEST_DB_PASSWORD=${PAYMENTS_PASSWORD:-payments-local}
     volumes:
@@ -61,6 +63,7 @@ services:
       CheckoutKey: ${CHECKOUT_KEY:-local-checkout-key}
       FulfillmentUrl: http://fulfillment:8080/
       FulfillmentKey: ${FULFILLMENT_KEY:-local-fulfillment-key}
+      FulfillmentAdminKey: ${FULFILLMENT_ADMIN_KEY:-local-fulfillment-admin-key-please-rotate-0001}
       PaymentsUrl: http://payments:8080/
       PaymentsKey: ${PAYMENTS_KEY:-local-payments-key}
       PaymentsAdminKey: ${PAYMENTS_ADMIN_KEY:-local-payments-admin-gateway-key-please-rotate-0001}
@@ -131,6 +134,7 @@ services:
       ASPNETCORE_ENVIRONMENT: ${MODA_ASPNETCORE_ENVIRONMENT:-Development}
       ConnectionStrings__Store: Host=fulfillment-db;Database=fulfillment;Username=fulfillment;Password=${FULFILLMENT_PASSWORD:-fulfillment-local}
       ServiceKey: ${FULFILLMENT_KEY:-local-fulfillment-key}
+      FulfillmentAdminKey: ${FULFILLMENT_ADMIN_KEY:-local-fulfillment-admin-key-please-rotate-0001}
       CheckoutUrl: http://checkout:8080/
       CheckoutKey: ${CHECKOUT_KEY:-local-checkout-key}
     depends_on:

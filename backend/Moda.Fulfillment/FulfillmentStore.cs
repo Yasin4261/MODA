@@ -24,6 +24,10 @@ public interface IFulfillmentStore
         string idempotencyKey, string fingerprint, CreateReturnInput input, string? correlationId,
         CancellationToken cancellationToken);
     Task<IReadOnlyList<ReturnRequestView>> GetReturnRequestsAsync(Guid orderId, CancellationToken cancellationToken);
+    Task<AdminReturnQueuePage> ReadSyntheticReturnRequestsAsync(int limit, AdminReturnRequestCursor? cursor,
+        FulfillmentAdminAuditContext audit, CancellationToken cancellationToken);
+    Task RecordAdminReturnQueueAuditAsync(FulfillmentAdminAuditContext audit, string outcome, int resultCount,
+        CancellationToken cancellationToken);
     Task RecordAuditAsync(FulfillmentAudit audit, CancellationToken cancellationToken);
 }
 
@@ -221,8 +225,9 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
 
         var id = Guid.NewGuid();
         await using (var insert = new NpgsqlCommand("""
-            INSERT INTO return_requests(id,order_id,customer_id,idempotency_key,payload_fingerprint,reason)
-            VALUES ($1,$2,$3,$4,$5,$6)
+            INSERT INTO return_requests
+                (id,order_id,customer_id,idempotency_key,payload_fingerprint,reason,is_synthetic)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)
             """, connection, transaction))
         {
             insert.Parameters.AddWithValue(id);
@@ -231,6 +236,7 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
             insert.Parameters.AddWithValue(idempotencyKey);
             insert.Parameters.AddWithValue(fingerprint);
             insert.Parameters.AddWithValue(input.Reason.Trim());
+            insert.Parameters.AddWithValue(source.IsSynthetic);
             await insert.ExecuteNonQueryAsync(cancellationToken);
         }
         foreach (var line in input.Items.OrderBy(item => item.OrderItemId))
@@ -273,6 +279,81 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
             if (await ReadReturnRequestAsync(connection, null, id, cancellationToken) is { } request)
                 requests.Add(request);
         return requests;
+    }
+
+    public async Task<AdminReturnQueuePage> ReadSyntheticReturnRequestsAsync(int limit,
+        AdminReturnRequestCursor? cursor, FulfillmentAdminAuditContext audit, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var requests = new List<AdminReturnRequestBuilder>(limit + 1);
+        await using (var command = new NpgsqlCommand("""
+            SELECT r.id,r.order_id,r.status,r.reason,r.created_at
+            FROM return_requests r
+            WHERE r.is_synthetic
+              AND ($1::timestamptz IS NULL OR (r.created_at,r.id)<($1,$2))
+            ORDER BY r.created_at DESC,r.id DESC
+            LIMIT $3
+            """, connection, transaction))
+        {
+            command.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlDbType.TimestampTz,
+                Value = (object?)cursor?.CreatedAt ?? DBNull.Value,
+            });
+            command.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlDbType.Uuid,
+                Value = (object?)cursor?.ReturnRequestId ?? DBNull.Value,
+            });
+            command.Parameters.AddWithValue(limit + 1);
+            await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
+                requests.Add(new AdminReturnRequestBuilder(rows.GetGuid(0), rows.GetGuid(1),
+                    rows.GetString(2), rows.GetString(3), rows.GetFieldValue<DateTimeOffset>(4)));
+        }
+
+        var hasMore = requests.Count > limit;
+        if (hasMore) requests.RemoveAt(requests.Count - 1);
+        if (requests.Count > 0)
+        {
+            var byId = requests.ToDictionary(request => request.Id);
+            await using var command = new NpgsqlCommand("""
+                SELECT i.return_request_id,i.order_item_id,i.seller_order_id,i.seller_id,so.seller_name,i.quantity
+                FROM return_request_items i
+                JOIN fulfillment_seller_orders so ON so.seller_order_id=i.seller_order_id
+                WHERE i.return_request_id = ANY($1)
+                ORDER BY i.return_request_id,i.seller_order_id,i.order_item_id
+                """, connection, transaction);
+            command.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid,
+                Value = requests.Select(request => request.Id).ToArray(),
+            });
+            await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
+                byId[rows.GetGuid(0)].Items.Add(new ReturnItemView(rows.GetGuid(1), rows.GetGuid(2),
+                    rows.GetString(3), rows.GetString(4), rows.GetInt32(5)));
+        }
+
+        var items = requests.Select(request => new AdminReturnQueueItem(request.Id, request.OrderId,
+            request.CreatedAt, request.Status, request.Reason, request.Items)).ToArray();
+        var nextCursor = hasMore && requests.Count > 0
+            ? AdminReturnQueueCursorCodec.Encode(new AdminReturnRequestCursor(requests[^1].CreatedAt, requests[^1].Id))
+            : null;
+        await InsertAdminReturnQueueAuditAsync(connection, transaction, audit, "succeeded", items.Length,
+            cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return new AdminReturnQueuePage(items, nextCursor, limit);
+    }
+
+    public async Task RecordAdminReturnQueueAuditAsync(FulfillmentAdminAuditContext audit, string outcome,
+        int resultCount, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await InsertAdminReturnQueueAuditAsync(connection, transaction, audit, outcome, resultCount, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     public async Task RecordAuditAsync(FulfillmentAudit audit, CancellationToken cancellationToken)
@@ -510,6 +591,39 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
                 items.Add(new(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetString(3), reader.GetInt32(4)));
         }
         return new(returnId, orderId, status, reason, createdAt, items);
+    }
+
+    private static async Task InsertAdminReturnQueueAuditAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, FulfillmentAdminAuditContext audit, string outcome, int resultCount,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            INSERT INTO fulfillment_admin_audit_events
+                (id,actor_id,actor_type,permission,action,target_type,scope_type,scope_id,
+                 case_reference,reason_code,outcome,correlation_id,result_count)
+            VALUES($1,$2,$3,'fulfillment.returns.read','return-request-list-read',
+                   'return-request-list','global','*',$4,$5,$6,$7,$8)
+            """, connection, transaction);
+        command.Parameters.AddWithValue(Guid.NewGuid());
+        command.Parameters.AddWithValue(audit.ActorId);
+        command.Parameters.AddWithValue(audit.ActorType);
+        command.Parameters.AddWithValue(audit.CaseReference);
+        command.Parameters.AddWithValue(audit.ReasonCode);
+        command.Parameters.AddWithValue(outcome);
+        command.Parameters.AddWithValue(audit.CorrelationId);
+        command.Parameters.AddWithValue(resultCount);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private sealed class AdminReturnRequestBuilder(Guid id, Guid orderId, string status, string reason,
+        DateTimeOffset createdAt)
+    {
+        public Guid Id { get; } = id;
+        public Guid OrderId { get; } = orderId;
+        public string Status { get; } = status;
+        public string Reason { get; } = reason;
+        public DateTimeOffset CreatedAt { get; } = createdAt;
+        public List<ReturnItemView> Items { get; } = [];
     }
 
     private static async Task InsertAuditAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,

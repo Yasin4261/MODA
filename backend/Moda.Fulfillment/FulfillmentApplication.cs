@@ -147,6 +147,95 @@ public sealed class FulfillmentApplication(
         return new(orderId, await store.GetReturnRequestsAsync(orderId, cancellationToken));
     }
 
+    public const string AdminReturnQueueCapability = "fulfillment.returns.read";
+    public const string SyntheticReturnReview = "synthetic_return_review";
+    public const string InvalidCaseContext = "invalid_case_context";
+    public const string InvalidReasonCode = "invalid_reason_code";
+    public const string InvalidPagination = "invalid_pagination";
+    public const string MissingRequestMarker = "missing_request_marker";
+    public const string DeniedRoleOrGrant = "denied_role_or_grant";
+    public const int DefaultAdminReturnQueueLimit = 25;
+    public const int MaximumAdminReturnQueueLimit = 50;
+
+    public async Task<AdminReturnQueuePage> ReadSyntheticReturnQueueAsync(int requestedLimit, string? cursorText,
+        bool validQuery, AdminReturnQueueRequestContext context, CancellationToken cancellationToken)
+    {
+        var denial = !context.RequestMarkerPresent
+            ? MissingRequestMarker
+            : !IsValidAdminContext(context, requireAdminRole: true)
+                ? DeniedRoleOrGrant
+                : !IsValidCaseReference(context.CaseReference)
+                    ? InvalidCaseContext
+                    : !string.Equals(context.ReasonCode, SyntheticReturnReview, StringComparison.Ordinal)
+                        ? InvalidReasonCode
+                        : !validQuery || requestedLimit is < 1 or > MaximumAdminReturnQueueLimit ||
+                          !AdminReturnQueueCursorCodec.TryDecode(cursorText, out _)
+                            ? InvalidPagination
+                            : null;
+
+        if (denial is not null)
+        {
+            await store.RecordAdminReturnQueueAuditAsync(ToAdminAuditContext(context, denial), "denied", 0,
+                cancellationToken);
+            var status = denial is MissingRequestMarker or DeniedRoleOrGrant ? 403 : 400;
+            throw new FulfillmentFailure(status, denial, "The return queue read request is invalid or unauthorized.");
+        }
+
+        AdminReturnQueueCursor? cursor = null;
+        if (!AdminReturnQueueCursorCodec.TryDecode(cursorText, out cursor))
+            throw new InvalidOperationException("Validated return queue cursor could not be decoded.");
+        return await store.ReadSyntheticReturnRequestsAsync(requestedLimit, cursor,
+            ToAdminAuditContext(context, SyntheticReturnReview), cancellationToken);
+    }
+
+    public Task RecordAdminReturnQueueDeniedReadAsync(AdminReturnQueueRequestContext context,
+        CancellationToken cancellationToken)
+    {
+        var reason = !context.RequestMarkerPresent
+            ? MissingRequestMarker
+            : !IsValidAdminContext(context, requireAdminRole: false)
+                ? DeniedRoleOrGrant
+                : IsDeniedReasonCode(context.ReasonCode) ? context.ReasonCode! : InvalidReasonCode;
+        return store.RecordAdminReturnQueueAuditAsync(ToAdminAuditContext(context, reason), "denied", 0,
+            cancellationToken);
+    }
+
+    private static bool IsValidAdminContext(AdminReturnQueueRequestContext context, bool requireAdminRole)
+    {
+        var actorValid = context.ActorId is { Length: > 0 and <= 450 } && !context.ActorId.Any(char.IsControl);
+        var roleValid = context.ActorType is "admin" or "seller" or "customer" or "other";
+        return actorValid && roleValid && context.Capability == AdminReturnQueueCapability &&
+            (!requireAdminRole || context.ActorType == "admin");
+    }
+
+    private static bool IsValidCaseReference(string? value) =>
+        value is { Length: >= 3 and <= 64 } &&
+        IsAsciiAlphaNumeric(value[0]) && IsAsciiAlphaNumeric(value[^1]) &&
+        value.All(character => IsAsciiAlphaNumeric(character) || character is '-' or '_' or '.');
+
+    private static bool IsAsciiAlphaNumeric(char value) =>
+        value is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9';
+
+    private static bool IsDeniedReasonCode(string? value) => value is InvalidCaseContext or InvalidReasonCode or
+        InvalidPagination or MissingRequestMarker or DeniedRoleOrGrant;
+
+    private static FulfillmentAdminAuditContext ToAdminAuditContext(AdminReturnQueueRequestContext context,
+        string reasonCode)
+    {
+        var actorId = context.ActorId is { Length: > 0 and <= 450 } && !context.ActorId.Any(char.IsControl)
+            ? context.ActorId
+            : "unknown";
+        var actorType = context.ActorType is "admin" or "seller" or "customer" or "other"
+            ? context.ActorType
+            : "other";
+        var caseReference = IsValidCaseReference(context.CaseReference) ? context.CaseReference! : "missing-case";
+        var correlationId = context.CorrelationId is { Length: > 0 and <= 128 } &&
+            !context.CorrelationId.Any(char.IsControl)
+            ? context.CorrelationId
+            : Guid.NewGuid().ToString("N");
+        return new(actorId, actorType, caseReference, reasonCode, correlationId);
+    }
+
     private async Task<CheckoutFulfillmentOrder> RequireConfirmedOrderAsync(Guid orderId,
         string? correlationId, CancellationToken cancellationToken, string? sellerId = null)
     {

@@ -208,7 +208,8 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
     }
 
     public async Task<OrderAccepted> CreateOrderAsync(
-        string customerId, string idempotencyKey, string fingerprint, Guid quoteId, CancellationToken cancellationToken)
+        string customerId, string idempotencyKey, string fingerprint, Guid quoteId, bool isSynthetic,
+        CancellationToken cancellationToken)
     {
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -266,11 +267,11 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         await using (var insert = new NpgsqlCommand("""
             INSERT INTO checkout_orders
                 (id,customer_id,idempotency_key,request_fingerprint,quote_id,cart_id,cart_version,status,currency,
-                 merchandise_subtotal_minor,delivery_subtotal_minor,payable_total_minor,synthetic_pricing,delivery_address_id,
+                 merchandise_subtotal_minor,delivery_subtotal_minor,payable_total_minor,synthetic_pricing,is_synthetic,delivery_address_id,
                  delivery_address_version,delivery_recipient,delivery_phone,delivery_country_code,delivery_city,
                  delivery_district,delivery_neighborhood,delivery_postal_code,delivery_address_line1,delivery_address_line2,
                  delivery_instructions)
-            VALUES($1,$2,$3,$4,$5,$6,$7,'reservation_pending','TRY',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+            VALUES($1,$2,$3,$4,$5,$6,$7,'reservation_pending','TRY',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
             """, connection, transaction))
         {
             insert.Parameters.AddWithValue(orderId);
@@ -284,6 +285,7 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             insert.Parameters.AddWithValue(quote.Value.DeliverySubtotalMinor);
             insert.Parameters.AddWithValue(quote.Value.PayableTotalMinor);
             insert.Parameters.AddWithValue(quote.Value.SyntheticPricing);
+            insert.Parameters.AddWithValue(isSynthetic);
             insert.Parameters.AddWithValue(quote.Value.AddressId);
             insert.Parameters.AddWithValue(quote.Value.AddressVersion);
             insert.Parameters.AddWithValue(quote.Value.Recipient!);
@@ -469,10 +471,11 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         string customerId;
         string status;
+        bool isSynthetic;
         DeliveryDestinationSnapshot? orderAddress;
         await using (var command = new NpgsqlCommand(
             """
-            SELECT customer_id,status,delivery_recipient,delivery_phone,delivery_country_code,delivery_city,
+            SELECT customer_id,status,is_synthetic,delivery_recipient,delivery_phone,delivery_country_code,delivery_city,
                    delivery_district,delivery_neighborhood,delivery_postal_code,delivery_address_line1,
                    delivery_address_line2,delivery_instructions
             FROM checkout_orders WHERE id=$1
@@ -487,7 +490,8 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             }
             customerId = reader.GetString(0);
             status = reader.GetString(1);
-            orderAddress = ReadDestination(reader, 2);
+            isSynthetic = reader.GetBoolean(2);
+            orderAddress = ReadDestination(reader, 3);
         }
 
         var sellerOrders = new List<CheckoutFulfillmentSellerOrderBuilder>();
@@ -523,7 +527,7 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         }
 
         await transaction.CommitAsync(cancellationToken);
-        return new CheckoutFulfillmentOrder(orderId, customerId, status,
+        return new CheckoutFulfillmentOrder(orderId, customerId, status, isSynthetic,
             sellerOrders.Select(order => new CheckoutFulfillmentSellerOrder(order.Id, order.SellerId,
                 order.SellerName, order.Status, order.DeliveryAddress, order.Items)).ToArray());
     }
