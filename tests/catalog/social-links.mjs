@@ -52,11 +52,22 @@ async function waitForMail(email) {
   assert.fail('No synthetic customer verification email arrived')
 }
 
-async function waitForViewResponse(page) {
-  const response = await page.waitForResponse(response => response.url().endsWith('/api/v1/share-links/views') &&
+async function waitForViewResponse(page, stage) {
+  const response = await page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/share-links/views' &&
     response.request().method() === 'POST', { timeout: 15000 })
+  checkpoint(`${stage} view response received status=${response.status()}`)
   assert.equal(response.status(), 200)
-  return response.json()
+  let timeoutId
+  try {
+    const body = await Promise.race([
+      response.json(),
+      new Promise((_, reject) => { timeoutId = setTimeout(() => reject(new Error(`${stage} view response body did not complete in 15 seconds`)), 15000) }),
+    ])
+    checkpoint(`${stage} view response body parsed`)
+    return body
+  } finally {
+    clearTimeout(timeoutId)
+  }
 }
 
 async function waitForProductVariant(page, label, stage) {
@@ -247,17 +258,54 @@ try {
     const anonymous = await newPage()
     const sharePagePath = instagram.shareUrl
     let pageViewPosts = 0
+    const viewRequests = []
+    const viewResponses = []
+    let viewFailures = 0
+    let consoleErrorCount = 0
+    const pageErrorNames = []
+    const isViewPath = value => {
+      try { return new URL(value).pathname === '/api/v1/share-links/views' } catch { return false }
+    }
     anonymous.on('request', request => {
-      if (request.url().endsWith('/api/v1/share-links/views') && request.method() === 'POST') pageViewPosts++
+      if (!isViewPath(request.url()) || request.method() !== 'POST') return
+      pageViewPosts++
+      viewRequests.push({ path: '/api/v1/share-links/views', method: 'POST' })
+      checkpoint('anonymous campaign view request observed')
     })
-    const initialView = waitForViewResponse(anonymous)
+    anonymous.on('response', response => {
+      if (!isViewPath(response.url()) || response.request().method() !== 'POST') return
+      viewResponses.push({ path: '/api/v1/share-links/views', status: response.status() })
+      checkpoint(`anonymous campaign view HTTP response observed status=${response.status()}`)
+    })
+    anonymous.on('requestfailed', request => {
+      if (isViewPath(request.url()) && request.method() === 'POST') viewFailures++
+    })
+    anonymous.on('console', message => { if (message.type() === 'error') consoleErrorCount++ })
+    anonymous.on('pageerror', error => { pageErrorNames.push(error.name) })
+    const initialView = waitForViewResponse(anonymous, 'Instagram active link')
     checkpoint('anonymous campaign product opened')
     const productResponse = await gotoDomContentLoaded(anonymous, sharePagePath, 'Instagram product')
     assert.equal(productResponse?.headers()['referrer-policy'], 'no-referrer', 'the storefront forbids sending share URL referrers to external origins')
     checkpoint('Instagram product referrer policy verified')
     await waitForProductVariant(anonymous, 'M', 'Anonymous Instagram product')
     checkpoint('Instagram linked variant is visible and selected')
-    assert.equal((await initialView).counted, true, 'an active exact-target share link records a raw page-load event')
+    let initialViewResult
+    try {
+      initialViewResult = await initialView
+    } catch (error) {
+      const pageState = await anonymous.evaluate(() => ({
+        path: location.pathname,
+        variantQueryPresent: new URLSearchParams(location.search).has('variant'),
+        campaignFragmentPresent: location.hash.startsWith('#campaign='),
+        readyState: document.readyState,
+        radioCount: document.querySelectorAll('input[type=radio]').length,
+      })).catch(() => ({ path: 'unavailable', variantQueryPresent: false, campaignFragmentPresent: false }))
+      throw new Error(`Instagram active-link view did not complete: ${JSON.stringify({
+        page: pageState, pageViewPosts, requests: viewRequests, responses: viewResponses, viewFailures,
+        consoleErrorCount, pageErrorNames, waitErrorName: error?.name ?? 'Error',
+      })}`, { cause: error })
+    }
+    assert.equal(initialViewResult.counted, true, 'an active exact-target share link records a raw page-load event')
     checkpoint('anonymous product load counted')
     assert.equal(pageViewPosts, 1, 'React StrictMode effect replay sends only one view event for this page load')
     const alternateVariant = product.variants.find(item => item.id !== variant.id)
@@ -310,7 +358,7 @@ try {
     await sellerRow.getByText('Added to cart.', { exact: true }).waitFor()
     checkpoint('first-touch cart add completed')
 
-    const secondCampaignPage = waitForViewResponse(anonymous)
+    const secondCampaignPage = waitForViewResponse(anonymous, 'TikTok active link')
     await gotoDomContentLoaded(anonymous, tiktok.shareUrl, 'TikTok product')
     await waitForProductVariant(anonymous, 'M', 'TikTok product')
     assert.equal((await secondCampaignPage).counted, true)
@@ -367,12 +415,12 @@ try {
       headers, data: { code: tiktokCode, slug, variantId: variant.id },
     })
     assert.equal((await revokedView.json()).counted, false, 'a revoked code cannot add page-load events')
-    const revokedProductView = waitForViewResponse(anonymous)
+    const revokedProductView = waitForViewResponse(anonymous, 'Revoked TikTok link')
     await gotoDomContentLoaded(anonymous, tiktok.shareUrl, 'Revoked TikTok product')
     await waitForProductVariant(anonymous, 'M', 'Revoked TikTok product')
     assert.equal((await revokedProductView).counted, false, 'a revoked campaign link still opens its product and variant without counting a load')
     const invalidCode = 'X'.repeat(43)
-    const invalidProductView = waitForViewResponse(anonymous)
+    const invalidProductView = waitForViewResponse(anonymous, 'Invalid campaign link')
     await gotoDomContentLoaded(anonymous, `/products/${slug}?variant=${variant.id}#campaign=${invalidCode}`, 'Invalid-link product')
     await waitForProductVariant(anonymous, 'M', 'Invalid-link product')
     assert.equal((await invalidProductView).counted, false, 'an invalid campaign code does not block the product or count a load')
