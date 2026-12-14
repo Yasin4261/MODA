@@ -401,7 +401,9 @@ try {
   await workspace.getByRole('heading', { name: 'Payments audit events', exact: true }).waitFor()
   await workspace.locator('.admin-audit-table').waitFor()
   const paymentAuditTable = workspace.locator('.admin-audit-table')
-  await paymentAuditTable.getByText('order-timeline-read', { exact: true }).waitFor()
+  const paymentActionCells = paymentAuditTable.getByRole('cell', { name: 'order-timeline-read', exact: true })
+  assert.equal(await paymentActionCells.count(), 25, 'the Admin feed displays the bounded filtered Payment page')
+  await paymentActionCells.first().waitFor()
   assert.equal((await paymentAuditTable.innerText()).includes(guidCustomerActor), false,
     'the Payments Admin feed never displays the filtered customer actor GUID')
   await serviceSelect.selectOption('fulfillment')
