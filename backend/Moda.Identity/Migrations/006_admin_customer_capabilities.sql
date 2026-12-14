@@ -1,5 +1,5 @@
 ALTER TABLE admin_grants
-    DROP CONSTRAINT IF EXISTS admin_grants_Capability_check;
+    DROP CONSTRAINT IF EXISTS "admin_grants_Capability_check";
 
 ALTER TABLE admin_grants
     ADD CONSTRAINT admin_grants_capability_allowed CHECK ("Capability" IN (

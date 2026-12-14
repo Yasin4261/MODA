@@ -410,6 +410,22 @@ try {
   })
   assert.equal(accountRecoveryGrant.status(), 204)
 
+  const recoveryPanelContext = await browser.newContext({
+    baseURL, viewport: { width: 768, height: 1024 }, storageState: await operator.storageState(),
+  })
+  try {
+    await recoveryPanelContext.addInitScript(() => localStorage.setItem('moda.language', 'en'))
+    const recoveryPanel = await recoveryPanelContext.newPage()
+    await recoveryPanel.goto('/admin', { waitUntil: 'domcontentloaded' })
+    await recoveryPanel.getByRole('heading', { name: 'Admin MFA recovery', exact: true }).waitFor()
+    await recoveryPanel.getByLabel('Independent identity check completed').waitFor()
+    await recoveryPanel.getByLabel('Opaque evidence reference').waitFor()
+    await recoveryPanel.getByLabel('Target account ID').fill(recoveryTargetUserId)
+    await recoveryPanel.getByText('You have recovery permission for this target account.', { exact: true }).waitFor()
+  } finally {
+    await recoveryPanelContext.close()
+  }
+
   const recoveryCase = 'CASE-MFA-' + slug
   const incompleteRecoveryEvidence = await operator.request.post(
     '/api/v1/admin/accounts/' + recoveryTargetUserId + '/mfa-recovery', { headers, data: {

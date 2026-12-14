@@ -18,11 +18,13 @@ public sealed class FulfillmentApplication(
             if (sellerOrderId == Guid.Empty)
                 throw Invalid("invalid_seller_order_id", "A seller-order ID is required.");
             var normalized = ValidateShipmentInput(input);
-            var source = await RequireConfirmedOrderAsync(orderId, correlationId, cancellationToken, sellerId);
+            // Writes synchronize Fulfillment's complete seller-order snapshot from Checkout.
+            // The authenticated seller is still checked against the requested seller order below.
+            var source = await RequireConfirmedOrderAsync(orderId, correlationId, cancellationToken);
             auditOrderId = source.OrderId;
             var sellerOrder = RequireSellerOrder(source, sellerOrderId);
             if (!string.Equals(sellerOrder.SellerId, sellerId, StringComparison.Ordinal))
-                throw new FulfillmentFailure(403, "seller_order_forbidden", "This seller order belongs to another boutique.");
+                throw new FulfillmentFailure(404, "seller_order_not_found", "The seller order was not found.");
             if (sellerOrder.Status != "confirmed")
                 throw new FulfillmentFailure(409, "seller_order_not_fulfillable", "Only a confirmed seller order can be shipped.");
             var sellerItems = sellerOrder.Items.Select(item => item.OrderItemId).ToHashSet();
@@ -52,11 +54,11 @@ public sealed class FulfillmentApplication(
             RequireSeller(sellerId);
             if (sellerOrderId == Guid.Empty || shipmentId == Guid.Empty)
                 throw Invalid("invalid_shipment_id", "A seller-order and shipment ID are required.");
-            var source = await RequireConfirmedOrderAsync(orderId, correlationId, cancellationToken, sellerId);
+            var source = await RequireConfirmedOrderAsync(orderId, correlationId, cancellationToken);
             auditOrderId = source.OrderId;
             var sellerOrder = RequireSellerOrder(source, sellerOrderId);
             if (!string.Equals(sellerOrder.SellerId, sellerId, StringComparison.Ordinal))
-                throw new FulfillmentFailure(403, "seller_order_forbidden", "This seller order belongs to another boutique.");
+                throw new FulfillmentFailure(404, "seller_order_not_found", "The seller order was not found.");
             if (sellerOrder.Status != "confirmed")
                 throw new FulfillmentFailure(409, "seller_order_not_fulfillable", "Only a confirmed seller order can be marked delivered.");
             return await store.MarkDeliveredAsync(source, sellerOrder, sellerId, shipmentId,

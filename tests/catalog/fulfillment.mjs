@@ -233,6 +233,40 @@ try {
   )
   assert.equal(crossSeller.status(), 404, 'one seller cannot resolve the other seller order or its address')
 
+  const overflowingShipment = await deniz.request.post(shipmentUrl, {
+    headers: { ...headers, 'Idempotency-Key': randomUUID() },
+    data: { ...shipmentInput, trackingNumber: `OVER-${runId}`,
+      items: [{ orderItemId: denizLine.orderItemId, quantity: 2147483647 }] },
+  })
+  assert.equal(overflowingShipment.status(), 409,
+    'an oversized shipment cannot bypass the remaining-quantity check after a partial shipment')
+  const denizShipmentsAfterOverflow = await deniz.request.get(
+    `/api/v1/seller/orders/${accepted.orderId}/${denizOrder.sellerOrderId}/shipments`, { headers },
+  )
+  assert.equal(denizShipmentsAfterOverflow.status(), 200)
+  assert.equal((await denizShipmentsAfterOverflow.json()).shipments.length, 1,
+    'a rejected oversized shipment is not persisted')
+
+  const kiyiShipmentInput = {
+    carrier: 'Synthetic Carrier',
+    trackingNumber: `KIYI-${runId}`,
+    items: [{ orderItemId: kiyiLine.orderItemId, quantity: 1 }],
+  }
+  const kiyiShipmentResponse = await kiyi.request.post(
+    `/api/v1/seller/orders/${accepted.orderId}/${kiyiOrder.sellerOrderId}/shipments`, {
+      headers: { ...headers, 'Idempotency-Key': randomUUID() }, data: kiyiShipmentInput,
+    },
+  )
+  assert.equal(kiyiShipmentResponse.status(), 200,
+    'the second boutique can create its own shipment after the first boutique')
+  const kiyiShipment = await kiyiShipmentResponse.json()
+  const kiyiDeliveredResponse = await kiyi.request.post(
+    `/api/v1/seller/orders/${accepted.orderId}/${kiyiOrder.sellerOrderId}/shipments/${kiyiShipment.shipmentId}/delivered`,
+    { headers },
+  )
+  assert.equal(kiyiDeliveredResponse.status(), 200)
+  assert.equal((await kiyiDeliveredResponse.json()).status, 'delivered')
+
   const replayResponse = await deniz.request.post(shipmentUrl, {
     headers: { ...headers, 'Idempotency-Key': shipmentKey }, data: shipmentInput,
   })
@@ -254,9 +288,9 @@ try {
   const customerShipmentsResponse = await customer.request.get(`/api/v1/orders/${accepted.orderId}/shipments`, { headers })
   assert.equal(customerShipmentsResponse.status(), 200)
   const customerShipments = await customerShipmentsResponse.json()
-  assert.equal(customerShipments.shipments.length, 1)
-  assert.equal(customerShipments.shipments[0].sellerId, 'deniz')
-  assert.equal(customerShipments.shipments[0].status, 'delivered')
+  assert.equal(customerShipments.shipments.length, 2)
+  assert.deepEqual(customerShipments.shipments.map(item => item.sellerId).sort(), ['deniz', 'kiyi'])
+  assert.ok(customerShipments.shipments.every(item => item.status === 'delivered'))
   await customer.goto(`/orders/${accepted.orderId}`)
   await customer.getByRole('heading', { name: 'Boutique shipping and tracking' }).waitFor()
   await customer.getByText(`SYN-${runId}`).waitFor()
@@ -307,6 +341,12 @@ try {
     data: { ...returnInput, items: [{ orderItemId: denizLine.orderItemId, quantity: 2 }] },
   })
   assert.equal(returnTooMany.status(), 409, 'requested returns cannot exceed the delivered quantity')
+  const overflowingReturn = await customer.request.post(returnUrl, {
+    headers: { ...headers, 'Idempotency-Key': randomUUID() },
+    data: { ...returnInput, items: [{ orderItemId: denizLine.orderItemId, quantity: 2147483647 }] },
+  })
+  assert.equal(overflowingReturn.status(), 409,
+    'an oversized return cannot bypass the remaining-quantity check after a partial return')
   const otherCustomerReturn = await otherCustomer.request.post(returnUrl, {
     headers: { ...headers, 'Idempotency-Key': randomUUID() }, data: returnInput,
   })

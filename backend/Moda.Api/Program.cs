@@ -106,6 +106,8 @@ identityRoutes.MapPost("/admin/sellers/{id}/suspension", RelayIdentity);
 identityRoutes.MapPost("/admin/sellers/{id}/reactivation", RelayIdentity);
 identityRoutes.MapGet("/admin/accounts/{id}/grants", RelayIdentity);
 identityRoutes.MapPut("/admin/accounts/{id}/grants", RelayIdentity);
+identityRoutes.MapPost("/admin/accounts/{id}/mfa-recovery", RelayIdentity);
+identityRoutes.MapPost("/admin/accounts/{id}/mfa-recovery/{requestId:guid}/complete", RelayIdentity);
 identityRoutes.MapGet("/admin/audit-events", RelayIdentity);
 
 var checkoutRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Customer"));

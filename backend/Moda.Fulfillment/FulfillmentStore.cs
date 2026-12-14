@@ -57,7 +57,7 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
             var ordered = sellerOrder.Items.Single(item => item.OrderItemId == line.OrderItemId).Quantity;
             var shipped = await SumShipmentQuantityAsync(connection, transaction, sellerOrder.SellerOrderId,
                 line.OrderItemId, deliveredOnly: false, cancellationToken);
-            if (shipped + line.Quantity > ordered)
+            if (shipped >= ordered || line.Quantity > ordered - shipped)
                 throw Conflict("shipment_quantity_exceeded", "Shipment quantities cannot exceed the confirmed seller-order quantity.");
         }
 
@@ -215,7 +215,7 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
                 deliveredOnly: true, cancellationToken);
             var alreadyRequested = await SumRequestedReturnQuantityAsync(connection, transaction, source.OrderId,
                 line.OrderItemId, cancellationToken);
-            if (delivered <= alreadyRequested || alreadyRequested + line.Quantity > delivered)
+            if (alreadyRequested >= delivered || line.Quantity > delivered - alreadyRequested)
                 throw Conflict("return_quantity_exceeded", "A return request cannot exceed the delivered quantity that remains eligible for return.");
         }
 
@@ -392,33 +392,33 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
         return await reader.ReadAsync(cancellationToken) ? (reader.GetGuid(0), reader.GetString(1).Trim()) : null;
     }
 
-    private static async Task<int> SumShipmentQuantityAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+    private static async Task<long> SumShipmentQuantityAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         Guid? sellerOrderId, Guid orderItemId, bool deliveredOnly, CancellationToken cancellationToken)
     {
         var filterSellerOrder = sellerOrderId.HasValue ? "AND s.seller_order_id=$2" : string.Empty;
         var status = deliveredOnly ? "AND s.status='delivered'" : string.Empty;
         var sql = $"""
-            SELECT COALESCE(sum(si.quantity),0)::integer
+            SELECT COALESCE(sum(si.quantity),0)
             FROM shipment_items si JOIN shipments s ON s.id=si.shipment_id
             WHERE si.order_item_id=$1 {filterSellerOrder} {status}
             """;
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.Parameters.AddWithValue(orderItemId);
         if (sellerOrderId.HasValue) command.Parameters.AddWithValue(sellerOrderId.Value);
-        return (int)(await command.ExecuteScalarAsync(cancellationToken) ?? 0);
+        return (long)(await command.ExecuteScalarAsync(cancellationToken) ?? 0L);
     }
 
-    private static async Task<int> SumRequestedReturnQuantityAsync(NpgsqlConnection connection,
+    private static async Task<long> SumRequestedReturnQuantityAsync(NpgsqlConnection connection,
         NpgsqlTransaction transaction, Guid orderId, Guid orderItemId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("""
-            SELECT COALESCE(sum(i.quantity),0)::integer
+            SELECT COALESCE(sum(i.quantity),0)
             FROM return_request_items i JOIN return_requests r ON r.id=i.return_request_id
             WHERE r.order_id=$1 AND i.order_item_id=$2 AND r.status='requested'
             """, connection, transaction);
         command.Parameters.AddWithValue(orderId);
         command.Parameters.AddWithValue(orderItemId);
-        return (int)(await command.ExecuteScalarAsync(cancellationToken) ?? 0);
+        return (long)(await command.ExecuteScalarAsync(cancellationToken) ?? 0L);
     }
 
     private static async Task AcquireIdempotencyLockAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
