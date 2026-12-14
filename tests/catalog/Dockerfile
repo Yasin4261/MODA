@@ -5,4 +5,6 @@ COPY tests/catalog/*.mjs .
 COPY backend/Moda.Payments/Migrations/007_payment_exception_reason_codes.sql ./
 COPY backend/Moda.Checkout/Migrations/004_order_is_synthetic.sql ./
 COPY backend/Moda.Fulfillment/Migrations/002_synthetic_return_queue.sql ./
+COPY backend/Moda.Checkout/Migrations/005_admin_order_timeline.sql ./
+COPY backend/Moda.Fulfillment/Migrations/003_admin_order_timeline.sql ./
 ENTRYPOINT ["node", "journey.mjs"]

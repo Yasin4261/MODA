@@ -26,9 +26,13 @@ services:
       - MODA_KIYI_PASSWORD
       - MODA_TEST_MFA_SECRET
       - INVENTORY_KEY=${INVENTORY_KEY:-local-inventory-key}
+      - CHECKOUT_KEY=${CHECKOUT_KEY:-local-checkout-key}
+      - CHECKOUT_ADMIN_KEY=${CHECKOUT_ADMIN_KEY:-local-checkout-admin-gateway-key-please-rotate-0001}
       - PAYMENTS_KEY=${PAYMENTS_KEY:-local-payments-key}
+      - PAYMENTS_ADMIN_KEY=${PAYMENTS_ADMIN_KEY:-local-payments-admin-gateway-key-please-rotate-0001}
       - PAYMENT_WEBHOOK_SECRET=${PAYMENT_WEBHOOK_SECRET:-local-payments-webhook-secret-please-rotate-0001}
       - FULFILLMENT_KEY=${FULFILLMENT_KEY:-local-fulfillment-key}
+      - FULFILLMENT_ADMIN_KEY=${FULFILLMENT_ADMIN_KEY:-local-fulfillment-admin-key-please-rotate-0001}
       - CHECKOUT_TEST_DB_PASSWORD=${CHECKOUT_PASSWORD:-checkout-local}
       - FULFILLMENT_TEST_DB_PASSWORD=${FULFILLMENT_PASSWORD:-fulfillment-local}
       - PAYMENTS_TEST_DB_PASSWORD=${PAYMENTS_PASSWORD:-payments-local}
@@ -61,6 +65,7 @@ services:
       IdentityKey: ${IDENTITY_KEY:-local-identity-key}
       CheckoutUrl: http://checkout:8080/
       CheckoutKey: ${CHECKOUT_KEY:-local-checkout-key}
+      CheckoutAdminKey: ${CHECKOUT_ADMIN_KEY:-local-checkout-admin-gateway-key-please-rotate-0001}
       FulfillmentUrl: http://fulfillment:8080/
       FulfillmentKey: ${FULFILLMENT_KEY:-local-fulfillment-key}
       FulfillmentAdminKey: ${FULFILLMENT_ADMIN_KEY:-local-fulfillment-admin-key-please-rotate-0001}
@@ -90,6 +95,7 @@ services:
       ASPNETCORE_ENVIRONMENT: ${MODA_ASPNETCORE_ENVIRONMENT:-Development}
       ConnectionStrings__Store: Host=checkout-db;Database=checkout;Username=checkout;Password=${CHECKOUT_PASSWORD:-checkout-local}
       ServiceKey: ${CHECKOUT_KEY:-local-checkout-key}
+      CheckoutAdminKey: ${CHECKOUT_ADMIN_KEY:-local-checkout-admin-gateway-key-please-rotate-0001}
       InventoryUrl: http://inventory:8080/
       InventoryKey: ${INVENTORY_KEY:-local-inventory-key}
       CatalogUrl: http://api:8080/

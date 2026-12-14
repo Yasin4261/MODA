@@ -70,6 +70,7 @@ const capabilityOptions: GrantCapability[] = [
   { name: 'payments.settlements.simulate', scopes: ['global'] },
   { name: 'payments.reconciliation.read', scopes: ['global'] },
   { name: 'fulfillment.returns.read', scopes: ['global'] },
+  { name: 'orders.timeline.read', scopes: ['global'] },
 ]
 
 const emptyFilters: AuditFilters = {

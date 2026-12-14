@@ -1,5 +1,6 @@
 using Npgsql;
 using NpgsqlTypes;
+using System.Data;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -24,6 +25,10 @@ public interface IFulfillmentStore
         string idempotencyKey, string fingerprint, CreateReturnInput input, string? correlationId,
         CancellationToken cancellationToken);
     Task<IReadOnlyList<ReturnRequestView>> GetReturnRequestsAsync(Guid orderId, CancellationToken cancellationToken);
+    Task<FulfillmentOrderTimeline?> ReadAdminOrderTimelineAsync(Guid orderId,
+        AdminOrderTimelineAuditContext audit, CancellationToken cancellationToken);
+    Task RecordAdminOrderTimelineAuditAsync(AdminOrderTimelineAuditContext audit, string outcome,
+        int resultCount, CancellationToken cancellationToken);
     Task<AdminReturnQueuePage> ReadSyntheticReturnRequestsAsync(int limit, AdminReturnRequestCursor? cursor,
         FulfillmentAdminAuditContext audit, CancellationToken cancellationToken);
     Task RecordAdminReturnQueueAuditAsync(FulfillmentAdminAuditContext audit, string outcome, int resultCount,
@@ -281,6 +286,121 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
         return requests;
     }
 
+    public async Task<FulfillmentOrderTimeline?> ReadAdminOrderTimelineAsync(Guid orderId,
+        AdminOrderTimelineAuditContext audit, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        bool? isSynthetic;
+        await using (var order = new NpgsqlCommand(
+            "SELECT is_synthetic FROM fulfillment_orders WHERE order_id=$1", connection, transaction))
+        {
+            order.Parameters.AddWithValue(orderId);
+            var value = await order.ExecuteScalarAsync(cancellationToken);
+            isSynthetic = value is null or DBNull ? null : (bool)value;
+        }
+        if (isSynthetic == false)
+        {
+            await InsertAdminOrderTimelineAuditAsync(connection, transaction, audit, "not-found", "not_found", 0,
+                cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return null;
+        }
+
+        // Checkout has already established that the exact ID names a synthetic order.
+        // No Fulfillment projection means the order has no locally recorded shipment/return facts.
+        var shipments = new List<FulfillmentOrderTimelineShipment>();
+        await using (var command = new NpgsqlCommand("""
+            SELECT s.id,s.seller_order_id,s.seller_id,s.status,s.created_at,s.delivered_at,
+                   i.order_item_id,i.quantity
+            FROM shipments s
+            JOIN fulfillment_orders o ON o.order_id=s.order_id AND o.is_synthetic=true
+            JOIN shipment_items i ON i.shipment_id=s.id
+            WHERE s.order_id=$1
+            ORDER BY s.created_at,s.id,i.order_item_id
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue(orderId);
+            await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
+            {
+                var id = rows.GetGuid(0);
+                var existing = shipments.FindIndex(shipment => shipment.ShipmentId == id);
+                var line = new FulfillmentOrderTimelineLine(rows.GetGuid(6), rows.GetGuid(1), rows.GetString(2), rows.GetInt32(7));
+                if (existing < 0)
+                    shipments.Add(new FulfillmentOrderTimelineShipment(id, rows.GetGuid(1), rows.GetString(2),
+                        rows.GetString(3), rows.GetFieldValue<DateTimeOffset>(4),
+                        rows.IsDBNull(5) ? null : rows.GetFieldValue<DateTimeOffset>(5), [line]));
+                else
+                    shipments[existing] = shipments[existing] with { Items = [.. shipments[existing].Items, line] };
+            }
+        }
+
+        var returns = new List<FulfillmentOrderTimelineReturn>();
+        await using (var command = new NpgsqlCommand("""
+            SELECT r.id,r.status,r.created_at,i.order_item_id,i.seller_order_id,i.seller_id,i.quantity
+            FROM return_requests r
+            JOIN fulfillment_orders o ON o.order_id=r.order_id AND o.is_synthetic=true
+            JOIN return_request_items i ON i.return_request_id=r.id
+            WHERE r.order_id=$1 AND r.is_synthetic=true
+            ORDER BY r.created_at,r.id,i.order_item_id
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue(orderId);
+            await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
+            {
+                var id = rows.GetGuid(0);
+                var existing = returns.FindIndex(request => request.ReturnRequestId == id);
+                var line = new FulfillmentOrderTimelineLine(rows.GetGuid(3), rows.GetGuid(4), rows.GetString(5), rows.GetInt32(6));
+                if (existing < 0)
+                    returns.Add(new FulfillmentOrderTimelineReturn(id, rows.GetString(1),
+                        rows.GetFieldValue<DateTimeOffset>(2), [line]));
+                else
+                    returns[existing] = returns[existing] with { Items = [.. returns[existing].Items, line] };
+            }
+        }
+
+        await InsertAdminOrderTimelineAuditAsync(connection, transaction, audit, "succeeded",
+            AdminOrderTimelineApplication.SyntheticReview,
+            shipments.Sum(shipment => 1 + (shipment.DeliveredAt is null ? 0 : 1)) + returns.Count,
+            cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return new(shipments, returns);
+    }
+
+    public async Task RecordAdminOrderTimelineAuditAsync(AdminOrderTimelineAuditContext audit,
+        string outcome, int resultCount, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await InsertAdminOrderTimelineAuditAsync(connection, transaction, audit, outcome, audit.ReasonCode,
+            resultCount, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static async Task InsertAdminOrderTimelineAuditAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, AdminOrderTimelineAuditContext audit, string outcome, string reasonCode,
+        int resultCount, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            INSERT INTO fulfillment_admin_order_timeline_audit_events
+                (id,actor_id,actor_type,permission,action,target_type,target_order_id,scope_type,scope_id,
+                 case_reference,reason_code,outcome,correlation_id,result_count)
+            VALUES($1,$2,$3,'orders.timeline.read','order-timeline-read','order',$4,'global','*',$5,$6,$7,$8,$9)
+            """, connection, transaction);
+        command.Parameters.AddWithValue(Guid.NewGuid());
+        command.Parameters.AddWithValue(audit.ActorId);
+        command.Parameters.AddWithValue(audit.ActorType);
+        command.Parameters.AddWithValue(audit.OrderId);
+        command.Parameters.AddWithValue(audit.CaseReference);
+        command.Parameters.AddWithValue(reasonCode);
+        command.Parameters.AddWithValue(outcome);
+        command.Parameters.AddWithValue(audit.CorrelationId);
+        command.Parameters.AddWithValue(resultCount);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<AdminReturnQueuePage> ReadSyntheticReturnRequestsAsync(int limit,
         AdminReturnRequestCursor? cursor, FulfillmentAdminAuditContext audit, CancellationToken cancellationToken)
     {
@@ -370,20 +490,21 @@ public sealed class PostgresFulfillmentStore(NpgsqlDataSource database) : IFulfi
             throw Conflict("order_snapshot_changed", "Checkout did not return exactly the authenticated seller's order snapshot.");
 
         await using (var insert = new NpgsqlCommand("""
-            INSERT INTO fulfillment_orders(order_id,customer_id,source_status)
-            VALUES ($1,$2,'confirmed') ON CONFLICT (order_id) DO NOTHING
+            INSERT INTO fulfillment_orders(order_id,customer_id,source_status,is_synthetic)
+            VALUES ($1,$2,'confirmed',$3) ON CONFLICT (order_id) DO NOTHING
             """, connection, transaction))
         {
             insert.Parameters.AddWithValue(source.OrderId);
             insert.Parameters.AddWithValue(source.CustomerId);
+            insert.Parameters.AddWithValue(source.IsSynthetic);
             await insert.ExecuteNonQueryAsync(cancellationToken);
         }
         await using (var row = new NpgsqlCommand(
-            "SELECT customer_id,source_status FROM fulfillment_orders WHERE order_id=$1 FOR UPDATE", connection, transaction))
+            "SELECT customer_id,source_status,is_synthetic FROM fulfillment_orders WHERE order_id=$1 FOR UPDATE", connection, transaction))
         {
             row.Parameters.AddWithValue(source.OrderId);
             await using var reader = await row.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken) || reader.GetString(0) != source.CustomerId || reader.GetString(1) != "confirmed")
+            if (!await reader.ReadAsync(cancellationToken) || reader.GetString(0) != source.CustomerId || reader.GetString(1) != "confirmed" || reader.GetBoolean(2) != source.IsSynthetic)
                 throw Conflict("order_snapshot_changed", "The confirmed order snapshot no longer matches Fulfillment's records.");
         }
 

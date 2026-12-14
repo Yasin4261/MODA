@@ -36,6 +36,7 @@ var checkoutKey = builder.Configuration["CheckoutKey"]
 builder.Services.Configure<JsonOptions>(json => json.SerializerOptions.PropertyNameCaseInsensitive = true);
 builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));
 builder.Services.AddSingleton<IFulfillmentStore, PostgresFulfillmentStore>();
+builder.Services.AddSingleton<AdminOrderTimelineApplication>();
 builder.Services.AddHttpClient<ICheckoutOrderReader, HttpCheckoutOrderReader>(client =>
 {
     client.BaseAddress = new Uri(checkoutUrl);
@@ -75,7 +76,8 @@ app.Use(async (context, next) =>
         return;
     }
     if (!HttpMethods.IsGet(context.Request.Method) && context.Request.Headers["X-Moda-Request"] != "1" &&
-        context.Request.Path != "/internal/v1/admin/return-requests/denied-read")
+        context.Request.Path != "/internal/v1/admin/return-requests/denied-read" &&
+        !context.Request.Path.Value!.EndsWith("/timeline/denied-read", StringComparison.Ordinal))
     {
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
         return;
@@ -209,6 +211,38 @@ app.MapGet("/internal/v1/orders/{orderId:guid}/return-review", async (
     return Results.Ok(new { orderId, returnReviewRequired = required });
 });
 
+app.MapGet("/internal/v1/admin/orders/{orderId:guid}/timeline", async (
+    Guid orderId,
+    HttpContext context,
+    AdminOrderTimelineApplication timeline,
+    CancellationToken cancellationToken) =>
+{
+    var result = await timeline.ReadAsync(orderId, ReadAdminTimelineContext(context), cancellationToken);
+    return result is null ? Results.NotFound() : Results.Ok(result);
+});
+
+app.MapPost("/internal/v1/admin/orders/{orderId:guid}/timeline/denied-read", async (
+    Guid orderId,
+    HttpContext context,
+    AdminOrderTimelineApplication timeline,
+    CancellationToken cancellationToken) =>
+{
+    var request = ReadAdminTimelineContext(context);
+    if (string.IsNullOrWhiteSpace(request.ActorId))
+        throw new FulfillmentFailure(StatusCodes.Status401Unauthorized, "admin_session_required",
+            "A verified actor is required to audit a denied order timeline read.");
+    if (request.Capability != AdminOrderTimelineApplication.Capability)
+        throw new FulfillmentFailure(StatusCodes.Status403Forbidden, "order_timeline_read_forbidden",
+            "The order timeline capability is required to record this denial.");
+    var reasonCode = request.ReasonCode is AdminOrderTimelineApplication.InvalidCaseContext or
+        AdminOrderTimelineApplication.InvalidReasonCode or AdminOrderTimelineApplication.MissingRequestMarker or
+        AdminOrderTimelineApplication.DeniedRoleOrGrant
+        ? request.ReasonCode
+        : AdminOrderTimelineApplication.InvalidReasonCode;
+    await timeline.RecordDeniedReadAsync(orderId, request, reasonCode, cancellationToken);
+    return Results.NoContent();
+});
+
 app.MapPost("/api/v1/orders/{orderId:guid}/returns", async (
     Guid orderId,
     CreateReturnInput input,
@@ -235,6 +269,15 @@ app.MapGet("/api/v1/orders/{orderId:guid}/returns", async (
 });
 
 app.Run();
+
+static AdminOrderTimelineRequestContext ReadAdminTimelineContext(HttpContext context) => new(
+    context.Request.Headers["X-Moda-Request"] == "1",
+    context.Request.Headers["X-Moda-Admin-Id"].ToString(),
+    context.Request.Headers["X-Moda-Admin-Actor-Type"].ToString(),
+    context.Request.Headers["X-Moda-Admin-Capability"].ToString(),
+    context.Request.Headers["X-Moda-Case-Reference"].ToString(),
+    context.Request.Headers["X-Moda-Reason-Code"].ToString(),
+    context.Request.Headers["X-Correlation-ID"].ToString());
 
 static bool TryReadAdminReturnQueueQuery(IQueryCollection query, out int limit, out string? cursor)
 {

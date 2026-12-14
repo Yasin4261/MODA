@@ -44,6 +44,7 @@ if (simulatorEnabled && !builder.Environment.IsDevelopment())
 builder.Services.Configure<JsonOptions>(json => json.SerializerOptions.PropertyNameCaseInsensitive = true);
 builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));
 builder.Services.AddSingleton<PaymentsStore>();
+builder.Services.AddSingleton<AdminPaymentOrderTimelineApplication>();
 builder.Services.AddSingleton<PaymentExceptionStore>();
 builder.Services.AddSingleton<AdminPaymentExceptionsApplication>();
 builder.Services.AddSettlementSimulation(builder.Configuration);
@@ -123,6 +124,7 @@ app.Use(async (context, next) =>
 app.MapHealthChecks("/health");
 app.MapSettlementSimulationEndpoints();
 app.MapPaymentExceptionEndpoints();
+app.MapAdminOrderTimelineEndpoints();
 app.MapPost("/internal/v1/attempts", async (CreatePaymentAttemptRequest input, HttpContext context,
     PaymentsApplication payments, CancellationToken cancellationToken) =>
 {
