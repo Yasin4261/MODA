@@ -39,8 +39,11 @@ sealed class PromotionsGateway(HttpClient client)
         using (request)
         {
             request.Headers.TryAddWithoutValidation("X-Moda-Request", "1");
+            var requestPath = request.RequestUri is { } requestUri
+                ? requestUri.IsAbsoluteUri ? requestUri.AbsolutePath : requestUri.OriginalString
+                : string.Empty;
             var isViewRequest = request.Method == HttpMethod.Post &&
-                request.RequestUri?.AbsolutePath.EndsWith("/share-links/views", StringComparison.Ordinal) == true;
+                requestPath.EndsWith("/share-links/views", StringComparison.Ordinal);
             var completionOption = isViewRequest ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead;
             HttpResponseMessage response;
             try
