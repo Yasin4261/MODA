@@ -333,6 +333,7 @@ try {
   assert.equal(revokeRead.status(), 204)
   assert.equal((await operator.request.get('/api/v1/admin/seller-applications')).status(), 403,
     'grant revocation applies to an existing Admin session on the next request')
+  const operatorSessionState = await operator.context().storageState()
   await operator.close()
 
   const application = admin.getByRole('listitem').filter({ has: admin.getByRole('heading', { name: boutiqueName }) })
@@ -411,7 +412,7 @@ try {
   assert.equal(accountRecoveryGrant.status(), 204)
 
   const recoveryPanelContext = await browser.newContext({
-    baseURL, viewport: { width: 768, height: 1024 }, storageState: await operator.context().storageState(),
+    baseURL, viewport: { width: 768, height: 1024 }, storageState: operatorSessionState,
   })
   try {
     await recoveryPanelContext.addInitScript(() => localStorage.setItem('moda.language', 'en'))
