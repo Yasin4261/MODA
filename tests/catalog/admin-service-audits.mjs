@@ -377,7 +377,8 @@ try {
     `the browser session contains the global ${capability} grant`)
   const workspace = ui.locator('.admin-access')
   await workspace.waitFor()
-  const serviceSelect = workspace.getByLabel('Owning service', { exact: true })
+  const auditSection = workspace.locator('section[aria-labelledby="admin-audit-heading"]')
+  const serviceSelect = auditSection.getByRole('combobox').first()
   try {
     await serviceSelect.waitFor({ timeout: 10_000 })
   } catch {
