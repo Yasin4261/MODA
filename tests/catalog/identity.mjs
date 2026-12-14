@@ -370,7 +370,8 @@ try {
   await seller.getByRole('button', { name: 'Verify', exact: true }).click()
   const rotated = await rotateResponse
   assert.equal(rotated.status(), 200, 'new TOTP factor is confirmed')
-  assert.equal((await rotated.json()).recoveryCodes.length, 10, 'factor replacement issues fresh recovery codes')
+  const rotatedFactor = await rotated.json()
+  assert.equal(rotatedFactor.recoveryCodes.length, 10, 'factor replacement issues fresh recovery codes')
   await seller.getByText('Save these recovery codes in a safe place. Each code can be used once.', { exact: true }).waitFor()
   await seller.getByRole('button', { name: 'Continue', exact: true }).click()
   const staleContext = await browser.newContext({ baseURL })
@@ -436,7 +437,7 @@ try {
     'case and password recovery alone do not satisfy the independent support verification step')
 
   const pendingChangeChallenge = await post(supportTarget, 'auth/mfa/change', {
-    code: totp(replacementSecret, Date.now() + 30_000),
+    recoveryCode: rotatedFactor.recoveryCodes[0],
   }, 200)
   assert.equal((await pendingChangeChallenge.json()).enrollmentRequired, true)
   await post(supportTarget, 'auth/mfa/enrollment', {}, 200)
