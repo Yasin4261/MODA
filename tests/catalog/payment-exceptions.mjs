@@ -26,6 +26,22 @@ const paymentsDb = new pg.Client({
   password: process.env.PAYMENTS_TEST_DB_PASSWORD || 'payments-local',
   connectionTimeoutMillis: 5000,
 })
+const checkoutDb = new pg.Client({
+  host: process.env.CHECKOUT_TEST_DB_HOST || 'checkout-db',
+  port: Number(process.env.CHECKOUT_TEST_DB_PORT || 5432),
+  database: process.env.CHECKOUT_TEST_DB_NAME || 'checkout',
+  user: process.env.CHECKOUT_TEST_DB_USER || 'checkout',
+  password: process.env.CHECKOUT_TEST_DB_PASSWORD || 'checkout-local',
+  connectionTimeoutMillis: 5000,
+})
+const fulfillmentDb = new pg.Client({
+  host: process.env.FULFILLMENT_TEST_DB_HOST || 'fulfillment-db',
+  port: Number(process.env.FULFILLMENT_TEST_DB_PORT || 5432),
+  database: process.env.FULFILLMENT_TEST_DB_NAME || 'fulfillment',
+  user: process.env.FULFILLMENT_TEST_DB_USER || 'fulfillment',
+  password: process.env.FULFILLMENT_TEST_DB_PASSWORD || 'fulfillment-local',
+  connectionTimeoutMillis: 5000,
+})
 
 const route = '/api/v1/admin/payment-exceptions'
 const capability = 'payments.reconciliation.read'
@@ -40,6 +56,8 @@ const caseHeaders = { ...headers, 'X-Moda-Case-Reference': caseReference, 'X-Mod
 let operatorId
 let capabilityGranted = false
 let paymentsDbConnected = false
+let checkoutDbConnected = false
+let fulfillmentDbConnected = false
 
 function signEvent(event) {
   const canonical = [event.eventId, event.attemptId, String(event.amountMinor), event.currency, event.outcome].join('\n')
@@ -238,15 +256,110 @@ async function verifyLegacyAuditMigration() {
         await paymentsDb.query(`RELEASE SAVEPOINT ${savepoint}`)
       }
     }
+
+    for (const [savepoint, sql, table] of [
+      ['payment_timeline_immutable', `UPDATE payments_admin_order_timeline_audit_events
+        SET case_reference='safe-case' WHERE correlation_id='timeline-migration-fixture'`,
+      'payments_admin_order_timeline_audit_events'],
+      ['payment_search_immutable', `UPDATE payments_admin_audit_search_events
+        SET case_reference='safe-case' WHERE correlation_id='search-migration-fixture'`,
+      'payments_admin_audit_search_events'],
+    ]) {
+      await paymentsDb.query(`SAVEPOINT ${savepoint}`)
+      try {
+        await assert.rejects(() => paymentsDb.query(sql), error => error.code === '23514',
+          `${table} append-only trigger is restored after migration 010`)
+      } finally {
+        await paymentsDb.query(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+        await paymentsDb.query(`RELEASE SAVEPOINT ${savepoint}`)
+      }
+    }
   } finally {
     await paymentsDb.query('ROLLBACK')
   }
 }
 
+async function verifyServiceCaseReferenceMigration(db, label, migrationFile, tables, immutableTriggers) {
+  const schema = `${label}_${randomUUID().replaceAll('-', '')}`
+  const migration = await readFile(new URL(`./${migrationFile}`, import.meta.url), 'utf8')
+  await db.query('BEGIN')
+  try {
+    await db.query(`CREATE SCHEMA ${schema}`)
+    await db.query(`SET LOCAL search_path TO ${schema}`)
+    await db.query(`CREATE FUNCTION prevent_audit_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'audit events are append-only' USING ERRCODE='23514'; END;
+    $$`)
+
+    for (const table of tables) {
+      await db.query(`CREATE TABLE ${table} (
+        case_reference varchar(64) NOT NULL
+          CHECK (case_reference ~ '^[A-Za-z0-9][A-Za-z0-9._-]{1,62}[A-Za-z0-9]$')
+      )`)
+      if (immutableTriggers[table]) {
+        await db.query(`CREATE TRIGGER ${immutableTriggers[table]} BEFORE UPDATE OR DELETE ON ${table}
+          FOR EACH ROW EXECUTE FUNCTION prevent_audit_mutation()`)
+      }
+      await db.query(`INSERT INTO ${table} (case_reference) VALUES
+        ('ORDER-4111-1111-1111-1111'), ('ORDER_4111_1111_1111_1111'),
+        ('ORDER.4111.1111.1111.1111')`)
+    }
+
+    await db.query(migration)
+    for (const table of tables) {
+      const rows = await db.query(`SELECT case_reference FROM ${table}`)
+      assert.deepEqual(rows.rows.map(row => row.case_reference), ['legacy-case', 'legacy-case', 'legacy-case'],
+        `${migrationFile} scrubs historical card-like references from ${table}`)
+      const savepoint = `reject_${table}`
+      await db.query(`SAVEPOINT ${savepoint}`)
+      try {
+        await assert.rejects(() => db.query(`INSERT INTO ${table} (case_reference)
+          VALUES ('CASE-4111-1111-1111-1111')`), error => error.code === '23514',
+        `${table} rejects new payment-number-like references`)
+      } finally {
+        await db.query(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+        await db.query(`RELEASE SAVEPOINT ${savepoint}`)
+      }
+
+      if (immutableTriggers[table]) {
+        const updateSavepoint = `immutable_${table}`
+        await db.query(`SAVEPOINT ${updateSavepoint}`)
+        try {
+          await assert.rejects(() => db.query(`UPDATE ${table} SET case_reference='safe-case'`),
+            error => error.code === '23514', `${table} append-only trigger is restored after migration`)
+        } finally {
+          await db.query(`ROLLBACK TO SAVEPOINT ${updateSavepoint}`)
+          await db.query(`RELEASE SAVEPOINT ${updateSavepoint}`)
+        }
+      }
+    }
+  } finally {
+    await db.query('ROLLBACK')
+  }
+}
+
+async function verifyAllServiceCaseReferenceMigrations() {
+  await verifyServiceCaseReferenceMigration(checkoutDb, 'checkout_case',
+    '007_admin_case_reference_safety.sql', ['checkout_admin_order_timeline_audit_events'],
+    { checkout_admin_order_timeline_audit_events: 'checkout_admin_order_timeline_audit_immutable' })
+  await verifyServiceCaseReferenceMigration(fulfillmentDb, 'fulfillment_case',
+    '005_admin_case_reference_safety.sql', [
+      'fulfillment_admin_audit_events',
+      'fulfillment_admin_order_timeline_audit_events',
+      'fulfillment_admin_audit_search_events',
+    ], {
+      fulfillment_admin_order_timeline_audit_events: 'fulfillment_admin_order_timeline_audit_immutable',
+      fulfillment_admin_audit_search_events: 'fulfillment_admin_audit_search_events_immutable',
+    })
+}
+
 try {
-  await paymentsDb.connect()
-  paymentsDbConnected = true
+  await Promise.all([
+    paymentsDb.connect().then(() => { paymentsDbConnected = true }),
+    checkoutDb.connect().then(() => { checkoutDbConnected = true }),
+    fulfillmentDb.connect().then(() => { fulfillmentDbConnected = true }),
+  ])
   await verifyLegacyAuditMigration()
+  await verifyAllServiceCaseReferenceMigrations()
   const auditColumns = await paymentsDb.query(`
     SELECT column_name, data_type, character_maximum_length
     FROM information_schema.columns
@@ -262,15 +375,15 @@ try {
   `)
   const caseConstraint = auditConstraints.rows.find(row => row.conname === 'payment_admin_audit_events_case_reference_format_check')
   const noLongDigitsConstraint = auditConstraints.rows.find(row =>
-    row.conname === 'payment_admin_audit_events_case_reference_no_payment_number_check')
+    row.conname === 'payment_admin_audit_no_payment_number_check')
   const reasonConstraint = auditConstraints.rows.find(row => row.conname === 'payment_admin_audit_events_reason_code_outcome_check')
   assert.match(caseConstraint?.definition || '', /A-Za-z0-9/,
     'migration 007 installs the opaque ASCII case reference constraint')
   assert.match(noLongDigitsConstraint?.definition || '', /\[0-9\].*11/,
     'migration 010 prevents card-like digit sequences in new payment exception audit rows')
   for (const [table, name] of [
-    ['payments_admin_order_timeline_audit_events', 'payments_admin_order_timeline_audit_events_case_reference_no_payment_number_check'],
-    ['payments_admin_audit_search_events', 'payments_admin_audit_search_events_case_reference_no_payment_number_check'],
+    ['payments_admin_order_timeline_audit_events', 'payments_admin_timeline_no_payment_number_check'],
+    ['payments_admin_audit_search_events', 'payments_admin_search_no_payment_number_check'],
   ]) {
     const result = await paymentsDb.query(`
       SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint
@@ -570,5 +683,7 @@ try {
   }
   const cleanup = [admin.dispose(), operator.dispose(), seller.dispose(), anonymous.dispose(), browser.close()]
   if (paymentsDbConnected) cleanup.push(paymentsDb.end())
+  if (checkoutDbConnected) cleanup.push(checkoutDb.end())
+  if (fulfillmentDbConnected) cleanup.push(fulfillmentDb.end())
   await Promise.all(cleanup)
 }

@@ -9,5 +9,7 @@ COPY backend/Moda.Payments/Migrations/010_payment_case_reference_safety.sql ./
 COPY backend/Moda.Checkout/Migrations/004_order_is_synthetic.sql ./
 COPY backend/Moda.Fulfillment/Migrations/002_synthetic_return_queue.sql ./
 COPY backend/Moda.Checkout/Migrations/005_admin_order_timeline.sql ./
+COPY backend/Moda.Checkout/Migrations/007_admin_case_reference_safety.sql ./
 COPY backend/Moda.Fulfillment/Migrations/003_admin_order_timeline.sql ./
+COPY backend/Moda.Fulfillment/Migrations/005_admin_case_reference_safety.sql ./
 ENTRYPOINT ["node", "journey.mjs"]

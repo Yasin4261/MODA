@@ -182,6 +182,16 @@ try {
     'payments.audit.read', 'denied', 'invalid_case_context')
   assert.equal(JSON.stringify(invalidPaymentCaseAudit).includes('4111'), false,
     'the denied Payments search stores only the safe missing-case marker')
+  const invalidFulfillmentPaymentCase = await operator.get(fulfillmentRoute, { headers: {
+    ...marker, 'X-Moda-Case-Reference': 'ORDER-4111-1111-1111-1111', 'X-Moda-Reason-Code': reasonCode,
+  }, params: queryParams(fulfillmentFilters) })
+  assert.equal(invalidFulfillmentPaymentCase.status(), 400,
+    'Fulfillment audit search rejects payment-number-like case references before reading events')
+  const invalidFulfillmentPaymentCaseAudit = await assertNewSearchWasAudited(fulfillmentDb,
+    'fulfillment_admin_audit_search_events', invalidFulfillmentPaymentCase,
+    'fulfillment.audit.read', 'denied', 'invalid_case_context')
+  assert.equal(JSON.stringify(invalidFulfillmentPaymentCaseAudit).includes('4111'), false,
+    'the denied Fulfillment search stores only the safe missing-case marker')
 
   const forged = await operator.get(paymentRoute, { headers: {
     ...searchHeaders, 'X-Moda-Admin-Id': adminId, 'X-Moda-Admin-Actor-Type': 'admin',

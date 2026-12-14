@@ -240,6 +240,29 @@ async function verifyInternalCredentials(orderId) {
     const wrongService = await fetch(path, { headers: { ...trusted, 'X-Service-Key': 'wrong-service-secret',
       [service.serviceHeader]: service.adminKey } })
     assert.equal(wrongService.status, 401, `${service.host} rejects a wrong service key`)
+    const invalidCaseCorrelation = randomUUID().replaceAll('-', '')
+    const invalidCaseHeaders = {
+      ...trusted,
+      'X-Moda-Case-Reference': 'ORDER.4111.1111.1111.1111',
+      'X-Correlation-ID': invalidCaseCorrelation,
+      'X-Service-Key': service.key,
+      [service.serviceHeader]: service.adminKey,
+    }
+    if (service.host === 'fulfillment:8080')
+      invalidCaseHeaders['X-Moda-Checkout-Verified-Synthetic'] = 'true'
+    const invalidDirectCase = await fetch(path, { headers: invalidCaseHeaders })
+    assert.equal(invalidDirectCase.status, 400,
+      `${service.host} independently rejects payment-number-like case references`)
+    const auditStore = service.host === 'checkout:8080'
+      ? [checkoutDb, 'checkout_admin_order_timeline_audit_events']
+      : service.host === 'payments:8080'
+        ? [paymentsDb, 'payments_admin_order_timeline_audit_events']
+        : [fulfillmentDb, 'fulfillment_admin_order_timeline_audit_events']
+    const invalidDirectAudit = await readAudits(...auditStore, invalidCaseCorrelation)
+    assert.equal(invalidDirectAudit.length, 1)
+    assert.equal(invalidDirectAudit[0].case_reference, 'missing-case',
+      `${service.host} normalizes invalid internal context before persisting it`)
+    assert.equal(invalidDirectAudit[0].reason_code, 'invalid_case_context')
     if (service.host === 'fulfillment:8080') {
       const correlationId = randomUUID().replaceAll('-', '')
       const missingCheckoutProof = await fetch(path, { headers: { ...trusted,
