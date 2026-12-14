@@ -16,6 +16,7 @@ public static class AdminCapabilities
     public const string IdentityCustomersRead = "identity.customers.read";
     public const string IdentityCustomersStatus = "identity.customers.status";
     public const string PaymentsSettlementsSimulate = "payments.settlements.simulate";
+    public const string PaymentsReconciliationRead = "payments.reconciliation.read";
 
     private static readonly IReadOnlyDictionary<string, AdminCapabilityDefinition> Registry =
         new Dictionary<string, AdminCapabilityDefinition>(StringComparer.Ordinal)
@@ -34,6 +35,7 @@ public static class AdminCapabilities
             [IdentityCustomersRead] = new(IdentityCustomersRead, [AdminScopes.Global, AdminScopes.Account], true),
             [IdentityCustomersStatus] = new(IdentityCustomersStatus, [AdminScopes.Global, AdminScopes.Account], true),
             [PaymentsSettlementsSimulate] = new(PaymentsSettlementsSimulate, [AdminScopes.Global], true),
+            [PaymentsReconciliationRead] = new(PaymentsReconciliationRead, [AdminScopes.Global], true),
         };
 
     public static IReadOnlyCollection<AdminCapabilityDefinition> RegistryEntries => Registry.Values.ToArray();

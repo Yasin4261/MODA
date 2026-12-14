@@ -29,6 +29,7 @@ services:
       - PAYMENTS_KEY=${PAYMENTS_KEY:-local-payments-key}
       - PAYMENT_WEBHOOK_SECRET=${PAYMENT_WEBHOOK_SECRET:-local-payments-webhook-secret-please-rotate-0001}
       - FULFILLMENT_TEST_DB_PASSWORD=${FULFILLMENT_PASSWORD:-fulfillment-local}
+      - PAYMENTS_TEST_DB_PASSWORD=${PAYMENTS_PASSWORD:-payments-local}
     volumes:
       - payments-test-state:/teststate
 
@@ -50,6 +51,7 @@ services:
       - "127.0.0.1:${CATALOG_PORT:-5080}:8080"
 
     environment:
+      ASPNETCORE_ENVIRONMENT: ${MODA_ASPNETCORE_ENVIRONMENT:-Development}
       ConnectionStrings__Store: Host=db;Database=moda;Username=moda;Password=${POSTGRES_PASSWORD:-moda-local}
       InventoryUrl: http://inventory:8080/
       InventoryKey: ${INVENTORY_KEY:-local-inventory-key}
@@ -61,6 +63,7 @@ services:
       FulfillmentKey: ${FULFILLMENT_KEY:-local-fulfillment-key}
       PaymentsUrl: http://payments:8080/
       PaymentsKey: ${PAYMENTS_KEY:-local-payments-key}
+      PaymentsAdminKey: ${PAYMENTS_ADMIN_KEY:-local-payments-admin-gateway-key-please-rotate-0001}
     depends_on:
       db:
         condition: service_healthy
@@ -159,6 +162,7 @@ services:
       ASPNETCORE_ENVIRONMENT: ${MODA_ASPNETCORE_ENVIRONMENT:-Development}
       ConnectionStrings__Store: Host=payments-db;Database=payments;Username=payments;Password=${PAYMENTS_PASSWORD:-payments-local}
       ServiceKey: ${PAYMENTS_KEY:-local-payments-key}
+      PaymentsAdminKey: ${PAYMENTS_ADMIN_KEY:-local-payments-admin-gateway-key-please-rotate-0001}
       PaymentWebhookSecret: ${PAYMENT_WEBHOOK_SECRET:-local-payments-webhook-secret-please-rotate-0001}
       PaymentSimulatorEnabled: ${MODA_PAYMENT_SIMULATOR_ENABLED:-false}
       CheckoutUrl: http://checkout:8080/

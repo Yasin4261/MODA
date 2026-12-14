@@ -13,6 +13,7 @@ import { AdminCatalogRequests } from './AdminCatalogRequests'
 import { AdminCustomers } from './AdminCustomers'
 import { AdminMfaRecovery } from './AdminMfaRecovery'
 import { AdminSettlementSimulation } from './AdminSettlementSimulation'
+import { AdminPaymentExceptions } from './AdminPaymentExceptions'
 import { hasAdminCapability, hasGlobalAdminGrant, money, visitor, type Product, type ProductImage, type Session } from './catalog'
 import './styles.css'
 import './product-detail.css'
@@ -157,6 +158,8 @@ function Storefront({ language, select }: { language: Language; select: (value: 
             <AdminCustomers session={session} language={language} />}
           {hasAdminCapability(session, 'identity.mfa.recover') &&
             <AdminMfaRecovery session={session} language={language} />}
+          {hasGlobalAdminGrant(session, 'payments.reconciliation.read') &&
+            <AdminPaymentExceptions language={language} />}
           {hasGlobalAdminGrant(session, 'payments.settlements.simulate') && <AdminSettlementSimulation />}
           <AdminAccess session={session} />
         </> : <a href="/sign-in">{t('Sign in as an admin')}</a>

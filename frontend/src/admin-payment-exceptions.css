@@ -1,0 +1,114 @@
+.admin-payment-exceptions {
+  display: grid;
+  gap: 1rem;
+  width: 100%;
+  max-width: 76rem;
+  min-width: 0;
+}
+.admin-payment-exceptions-heading,
+.payment-exception-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem 1rem;
+  min-width: 0;
+}
+.admin-payment-exceptions-heading > div { display: grid; gap: .45rem; min-width: 0; }
+.admin-payment-exceptions-heading h2,
+.payment-exception-card h3 { margin: 0; color: #25231f; overflow-wrap: anywhere; }
+.admin-payment-exceptions-heading > div > p:last-child { margin: 0; color: #625e58; line-height: 1.5; }
+.payment-exceptions-badge {
+  display: inline-flex;
+  max-width: 100%;
+  border: 1px solid #bd9560;
+  border-radius: 999px;
+  padding: .45rem .7rem;
+  color: #714f22;
+  background: #fbf3e4;
+  font-size: .74rem;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.payment-exceptions-policy {
+  margin: 0;
+  padding: .9rem 1rem;
+  border-inline-start: 3px solid #8c744d;
+  border-radius: .55rem;
+  background: #f8f4ec;
+  color: #514b42;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.payment-exceptions-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: end;
+  gap: .8rem;
+  min-width: 0;
+  padding: clamp(.85rem, 2vw, 1.1rem);
+  border: 1px solid #e0ddd7;
+  border-radius: .85rem;
+  background: #fff;
+}
+.payment-exceptions-form label { display: grid; gap: .4rem; min-width: 0; color: #49463f; font-size: .9rem; }
+.payment-exceptions-form input,
+.payment-exceptions-form select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: .65rem .75rem;
+  border: 1px solid #bcb9b4;
+  border-radius: .6rem;
+  background: #fff;
+  font: inherit;
+}
+.payment-exceptions-form input,
+.payment-exceptions-form select { min-height: 44px; }
+.payment-exceptions-form button { min-height: 44px; justify-self: start; }
+.payment-exceptions-case-note { color: #68645e; font-size: .78rem; line-height: 1.4; }
+.payment-exceptions-error { margin: 0; color: #9a342b; line-height: 1.5; }
+.payment-exceptions-status,
+.payment-exceptions-empty { margin: 0; color: #625e58; line-height: 1.5; }
+.payment-exceptions-list { display: grid; gap: .75rem; min-width: 0; }
+.payment-exception-card {
+  display: grid;
+  gap: .85rem;
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid #e0ddd7;
+  border-radius: .8rem;
+  background: #fff;
+}
+.payment-exception-card h3 { font-size: 1rem; font-weight: 650; }
+.payment-exception-card-heading > span {
+  display: inline-flex;
+  max-width: 100%;
+  border-radius: 999px;
+  padding: .3rem .6rem;
+  color: #8c382c;
+  background: #fce9e5;
+  font-size: .76rem;
+  overflow-wrap: anywhere;
+}
+.payment-exception-card dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: .65rem 1rem;
+  margin: 0;
+  min-width: 0;
+}
+.payment-exception-card dl > div { display: grid; gap: .2rem; min-width: 0; }
+.payment-exception-card dt { color: #68645e; font-size: .78rem; }
+.payment-exception-card dd { margin: 0; color: #25231f; overflow-wrap: anywhere; }
+.payment-exception-card code { font-size: .82em; overflow-wrap: anywhere; word-break: break-word; }
+.payment-exceptions-more { min-height: 44px; justify-self: start; }
+
+@media (max-width: 520px) {
+  .payment-exceptions-form { grid-template-columns: minmax(0, 1fr); }
+  .payment-exceptions-form button,
+  .payment-exceptions-more { width: 100%; justify-self: stretch; }
+  .payment-exception-card { padding: .85rem; }
+  .payment-exception-card dl { grid-template-columns: minmax(0, 1fr); }
+}
