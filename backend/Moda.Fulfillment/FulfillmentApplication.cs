@@ -18,9 +18,8 @@ public sealed class FulfillmentApplication(
             if (sellerOrderId == Guid.Empty)
                 throw Invalid("invalid_seller_order_id", "A seller-order ID is required.");
             var normalized = ValidateShipmentInput(input);
-            // Writes synchronize Fulfillment's complete seller-order snapshot from Checkout.
-            // The authenticated seller is still checked against the requested seller order below.
-            var source = await RequireConfirmedOrderAsync(orderId, correlationId, cancellationToken);
+            // Restrict the internal snapshot to the authenticated seller before it crosses the service boundary.
+            var source = await RequireConfirmedOrderAsync(orderId, correlationId, cancellationToken, sellerId);
             auditOrderId = source.OrderId;
             var sellerOrder = RequireSellerOrder(source, sellerOrderId);
             if (!string.Equals(sellerOrder.SellerId, sellerId, StringComparison.Ordinal))
@@ -54,7 +53,7 @@ public sealed class FulfillmentApplication(
             RequireSeller(sellerId);
             if (sellerOrderId == Guid.Empty || shipmentId == Guid.Empty)
                 throw Invalid("invalid_shipment_id", "A seller-order and shipment ID are required.");
-            var source = await RequireConfirmedOrderAsync(orderId, correlationId, cancellationToken);
+            var source = await RequireConfirmedOrderAsync(orderId, correlationId, cancellationToken, sellerId);
             auditOrderId = source.OrderId;
             var sellerOrder = RequireSellerOrder(source, sellerOrderId);
             if (!string.Equals(sellerOrder.SellerId, sellerId, StringComparison.Ordinal))

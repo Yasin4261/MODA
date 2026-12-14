@@ -151,7 +151,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
         session.role === 'Admin' ? <>
           {(hasAdminCapability(session, 'catalog.products.read') || hasGlobalAdminGrant(session, 'catalog.products.create')) &&
             <Publish refresh={refresh} language={language} session={session} />}
-          {hasGlobalAdminGrant(session, 'catalog.products.read') && <AdminCatalogRequests language={language} />}
+          {hasGlobalAdminGrant(session, 'catalog.products.read') && <AdminCatalogRequests language={language} session={session} />}
           {hasAdminCapability(session, 'identity.sellers.read') && <BoutiqueApplications session={session} />}
           {(hasAdminCapability(session, 'identity.customers.read') || hasAdminCapability(session, 'identity.customers.status')) &&
             <AdminCustomers session={session} language={language} />}

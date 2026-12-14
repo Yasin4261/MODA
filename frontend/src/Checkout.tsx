@@ -622,7 +622,7 @@ export function OrderPage({ id, language }: { id: string; language: Language }) 
       const result: ReturnRequest = await response.json()
       setReturnRequest(result)
       setReturnHistory(current => ({ orderId: id, requests: [...(current?.requests ?? []), result] }))
-      setReturnMessage('Return request sent for boutique review.')
+      setReturnMessage('Return request received. No refund has been issued.')
       setReturnReason('')
       setReturnLineId('')
       setReturnQuantity(1)
@@ -683,13 +683,13 @@ export function OrderPage({ id, language }: { id: string; language: Language }) 
           <small>{new Date(shipment.createdAt).toLocaleString(language)}</small>
         </article>)}
         {(returnHistory?.requests ?? []).map(request => <article className="return-request-card" key={request.returnRequestId}>
-          <div><strong>{t('Return request')}</strong><span>{t('Pending review')}</span></div>
+          <div><strong>{t('Return request')}</strong><span>{t('Recorded')}</span></div>
           <p>{request.reason}</p>
           <small>{request.items.map(item => `${item.sellerName} · ${item.quantity}`).join(', ')} · {new Date(request.createdAt).toLocaleString(language)}</small>
         </article>)}
         {returnableLines.length > 0 && <form className="return-request-form" onSubmit={event => void submitReturn(event)}>
           <h3>{t('Request a return')}</h3>
-          <p>{t('A return request goes to MODA for review. This does not issue a refund.')}</p>
+          <p>{t('You can record a return request here. This does not approve a return or issue a refund.')}</p>
           <label>{t('Delivered item')}
             <select value={returnLineId || returnableLines[0].orderItemId} onChange={event => {
               setReturnLineId(event.target.value); setReturnQuantity(1)
@@ -703,7 +703,7 @@ export function OrderPage({ id, language }: { id: string; language: Language }) 
             value={returnQuantity} onChange={event => setReturnQuantity(Number(event.target.value))} required /></label>
           <label>{t('Reason for return')}<textarea value={returnReason} maxLength={500} onChange={event => setReturnReason(event.target.value)} required /></label>
           <button disabled={returnBusy}>{t('Send return request')}</button>
-          {returnRequest && <p role="status">{t('Return request submitted for review.')}</p>}
+          {returnRequest && <p role="status">{t('Return request recorded.')}</p>}
           <p role="status">{t(returnMessage)}</p>
         </form>}
         {fulfillmentMessage && <p role="alert">{t(fulfillmentMessage)} <button type="button" onClick={() => setFulfillmentRevision(value => value + 1)}>{t('Try again')}</button></p>}

@@ -125,6 +125,9 @@ try {
   await verifyEmail(applicant, sellerEmail)
   await signIn(applicant, sellerEmail, password)
   await applicant.getByText('Your boutique application is pending review.').waitFor()
+  const applicantSession = await (await applicant.request.get('/api/v1/auth/session')).json()
+  const sellerUserId = applicantSession.subjectId
+  assert.ok(sellerUserId, 'the pending Seller account exposes its Identity subject ID to itself')
   const publicProduct = await (await publicApi.get('/api/catalog/products/canvas-tote')).json()
   const applicantVariantId = publicProduct.variants[0].id
   await post(applicant.request, 'seller/offers', { variantId: applicantVariantId, terms: { priceMinor: 92000, stock: 1 } }, 403)
@@ -211,7 +214,7 @@ try {
     operatorSession = await (await operator.request.get('/api/v1/auth/session')).json()
   }
   assert.deepEqual(operatorSession.adminGrants, [], 'the limited Admin fixture starts without grants')
-  const unauthorizedMfaRecovery = await operator.request.post('/api/v1/admin/accounts/deniz/mfa-recovery', { headers, data: {
+  const unauthorizedMfaRecovery = await operator.request.post('/api/v1/admin/accounts/' + sellerUserId + '/mfa-recovery', { headers, data: {
     caseReference: 'CASE-DENIED-' + slug, reason: 'Denied support scope integration check',
     verificationMethod: 'on_file_phone_callback', verificationReference: 'call-denied-' + slug,
   } })
@@ -522,7 +525,7 @@ try {
   assert.equal((await ownerNoticeAudit.json()).items[0]?.outcome, 'succeeded')
   const deniedRecoveryAudit = await admin.request.get('/api/v1/admin/audit-events', { params: {
     actorUserId: operatorSession.id, action: 'authorization-denied', targetType: 'account',
-    targetId: recoveryTargetUserId, correlationId: unauthorizedMfaRecoveryCorrelation,
+    targetId: sellerUserId, correlationId: unauthorizedMfaRecoveryCorrelation,
   } })
   assert.equal((await deniedRecoveryAudit.json()).items[0]?.outcome, 'denied',
     'an unscoped recovery attempt is audited as denied')

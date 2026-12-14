@@ -247,6 +247,8 @@ app.MapGet("/internal/v1/orders/{orderId:guid}/fulfillment", async (
         return Results.BadRequest(new { code = "invalid_seller_id" });
     var order = await checkout.GetFulfillmentOrderAsync(orderId, sellerId, cancellationToken);
     if (order is null) return Results.NotFound(new { code = "order_not_found" });
+    if (sellerId is not null && order.SellerOrders.Count == 0)
+        return Results.NotFound(new { code = "order_not_found" });
     return order.Status == "confirmed"
         ? Results.Ok(order)
         : Results.Conflict(new { code = "order_not_fulfillable" });

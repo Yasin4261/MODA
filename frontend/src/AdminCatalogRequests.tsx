@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { ApiError, request, type Product, type ProductMeasurement } from './catalog'
+import { ApiError, hasAdminCapability, hasAdminGrant, hasGlobalAdminGrant, request, type Product, type ProductMeasurement, type Session } from './catalog'
 import './catalog-requests.css'
 
 type Language = 'tr' | 'en'
@@ -33,6 +33,7 @@ const labels = {
     imageRightsReview: 'Taslağa eklenen görseller için kullanım hakkını kontrol edip doğruladım.',
     sellerOwned: 'Butik ürünü', licensed: 'Lisanslı', brandProvided: 'Marka sağladı', noExact: 'Eşleşme bulamadım',
     saved: 'Karar kaydedildi.', stale: 'İstek güncel değil. Kuyruğu yenileyip tekrar kontrol edin.', error: 'İşlem tamamlanamadı.',
+    readOnly: 'İstekleri görüntüleyebilirsiniz ancak karar verme yetkiniz yok.', noEditableMatches: 'Arama sonucunda düzenleme yetkiniz olan ürün yok.',
     product: 'Ürün', request: 'İstek', cancel: 'Kapat', proof: 'Beyan edildi',
   },
   en: {
@@ -50,6 +51,7 @@ const labels = {
     imageRightsReview: 'I checked and verified usage rights for the images included in this draft.',
     sellerOwned: 'Boutique-owned', licensed: 'Licensed', brandProvided: 'Provided by brand', noExact: 'No exact match found',
     saved: 'Decision saved.', stale: 'This request is out of date. Refresh the queue and review it again.', error: 'The action could not be completed.',
+    readOnly: 'You can view requests, but do not have permission to decide them.', noEditableMatches: 'No editable product is available in this search.',
     product: 'Product', request: 'Request', cancel: 'Close', proof: 'Confirmed',
   },
 } as const
@@ -72,8 +74,10 @@ function initialDraft(item: RequestItem): DraftInput {
   }
 }
 
-export function AdminCatalogRequests({ language = 'tr' }: { language?: Language }) {
+export function AdminCatalogRequests({ language = 'tr', session }: { language?: Language; session: Session }) {
   const t = labels[language]
+  const canCreateProducts = hasGlobalAdminGrant(session, 'catalog.products.create')
+  const canEditProducts = hasAdminCapability(session, 'catalog.products.edit')
   const [items, setItems] = useState<RequestItem[]>([])
   const [loading, setLoading] = useState(true)
   const [active, setActive] = useState<RequestItem | null>(null)
@@ -82,6 +86,7 @@ export function AdminCatalogRequests({ language = 'tr' }: { language?: Language 
   const [draft, setDraft] = useState<DraftInput | null>(null)
   const [query, setQuery] = useState('')
   const [matches, setMatches] = useState<Product[]>([])
+  const [uneditableMatches, setUneditableMatches] = useState(false)
   const [selectedProductId, setSelectedProductId] = useState('')
   const [imageRightsReviewed, setImageRightsReviewed] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -116,7 +121,10 @@ export function AdminCatalogRequests({ language = 'tr' }: { language?: Language 
     try {
       const response = await fetch('/api/v1/products?q=' + encodeURIComponent(query.trim()) + '&lang=' + language)
       if (!response.ok) throw new Error()
-      setMatches((await response.json()).items)
+      const products: Product[] = (await response.json()).items
+      const editable = products.filter(product => hasAdminGrant(session, 'catalog.products.edit', 'product', product.id))
+      setMatches(editable)
+      setUneditableMatches(products.length > 0 && editable.length === 0)
     } catch { setError(t.failed) }
   }
 
@@ -167,10 +175,14 @@ export function AdminCatalogRequests({ language = 'tr' }: { language?: Language 
         </a>)}</div>
         {item.decisionReason && <p className="catalog-request-reason"><strong>{t.reason}:</strong> {item.decisionReason}</p>}
         {item.productId && <p className="catalog-request-hint">{t.product}: <code>{item.productId}</code></p>}
-        {['pending', 'changes_required'].includes(item.status) && <div className="catalog-request-actions">
-          <button type="button" onClick={() => begin(item, 'match')}>{t.match}</button>
-          <button type="button" className="catalog-request-secondary" onClick={() => begin(item, 'create-draft')}>{t.create}</button>
-          <button type="button" className="catalog-request-quiet" onClick={() => begin(item, 'request-changes')}>{t.ask}</button>
+        {['pending', 'changes_required'].includes(item.status) && !canCreateProducts && !canEditProducts &&
+          <p className="catalog-request-hint" role="status">{t.readOnly}</p>}
+        {['pending', 'changes_required'].includes(item.status) && (canCreateProducts || canEditProducts) && <div className="catalog-request-actions">
+          {canEditProducts && <button type="button" onClick={() => begin(item, 'match')}>{t.match}</button>}
+          {canCreateProducts && <>
+            <button type="button" className="catalog-request-secondary" onClick={() => begin(item, 'create-draft')}>{t.create}</button>
+            <button type="button" className="catalog-request-quiet" onClick={() => begin(item, 'request-changes')}>{t.ask}</button>
+          </>}
         </div>}
         {active?.id === item.id && mode && <form className="catalog-request-form" onSubmit={decide}>
           <div className="catalog-request-form-heading"><div><span className="catalog-request-eyebrow">{t.request}</span><h3>{mode === 'match' ? t.match : mode === 'create-draft' ? t.create : t.ask}</h3></div>
@@ -185,7 +197,7 @@ export function AdminCatalogRequests({ language = 'tr' }: { language?: Language 
               <input type="radio" name={'product-' + item.id} checked={selectedProductId === product.id} onChange={() => setSelectedProductId(product.id)} />
               <span><strong>{product.name}</strong><small>{product.category} · {product.color || '—'} · {product.slug}</small></span>
             </label>)}
-            {matches.length === 0 && query.length > 1 && <p className="catalog-request-hint">{t.noExact}</p>}
+            {matches.length === 0 && query.length > 1 && <p className="catalog-request-hint">{uneditableMatches ? t.noEditableMatches : t.noExact}</p>}
           </>}
           {mode === 'create-draft' && draft && <>
             <label>{t.slug}<input required maxLength={120} pattern="[a-z0-9]+(-[a-z0-9]+)*" value={draft.slug} onChange={event => setDraft(current => current && ({ ...current, slug: slugify(event.target.value) }))} /></label>

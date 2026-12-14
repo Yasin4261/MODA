@@ -295,6 +295,23 @@ try {
   assert.equal(audit.status(), 200)
   assert.ok((await audit.json()).items.some(event => event.outcome === 'succeeded'), 'Admin decisions write to the Catalog audit log')
 
+  const queueReadGrant = await admin.put(`/api/v1/admin/accounts/${operatorId}/grants`, { headers, data: { changes: [
+    { capability: 'catalog.products.read', scopeType: 'global', scopeId: '*', granted: true,
+      reason: 'Verify the request queue is usable by a read-only Admin' },
+  ] } })
+  assert.equal(queueReadGrant.status(), 204)
+  const readOnlyAdminState = await operator.storageState()
+  const readOnlyAdminContext = await browser.newContext({ baseURL, viewport: { width: 320, height: 844 }, storageState: readOnlyAdminState })
+  await readOnlyAdminContext.addInitScript(() => localStorage.setItem('moda.language', 'en'))
+  const readOnlyAdminPage = await readOnlyAdminContext.newPage()
+  await readOnlyAdminPage.goto('/admin', { waitUntil: 'domcontentloaded' })
+  await readOnlyAdminPage.getByText(firstRequest.suggestedName, { exact: true }).waitFor()
+  await readOnlyAdminPage.getByText('You can view requests, but do not have permission to decide them.', { exact: true }).waitFor()
+  for (const action of ['Link existing product', 'Create Admin draft', 'Request corrections'])
+    assert.equal(await readOnlyAdminPage.getByRole('button', { name: action, exact: true }).count(), 0,
+      `read-only Admin does not see the ${action} action`)
+  await readOnlyAdminContext.close()
+
   const sellerState = await seller.storageState()
   const adminState = await admin.storageState()
   for (const viewport of [{ width: 320, height: 844 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }]) {
@@ -311,6 +328,25 @@ try {
     await sellerPage.getByRole('heading', { name: 'Create a product request', exact: true }).waitFor()
     const sellerSize = await sellerPage.evaluate(() => ({ width: document.documentElement.scrollWidth, viewport: innerWidth }))
     assert.ok(sellerSize.width <= sellerSize.viewport, `Seller request form overflows at ${viewport.width}px`)
+    if (viewport.width === 320) {
+      await sellerPage.getByLabel('Brand', { exact: true }).fill('Mobile Atelier ' + runId)
+      await sellerPage.getByLabel('Model / product code', { exact: true }).fill('Mobile-01')
+      await sellerPage.getByLabel('Color', { exact: true }).fill('Indigo')
+      await sellerPage.getByLabel('Category', { exact: true }).fill('Dress')
+      await sellerPage.getByLabel('Suggested product name', { exact: true }).fill('Mobile request ' + runId)
+      await sellerPage.getByLabel('Suggested description', { exact: true }).fill('A synthetic mobile catalog request.')
+      await sellerPage.getByLabel('Measurement notes', { exact: true }).fill('Size measurements are in centimeters.')
+      await sellerPage.getByLabel('Size', { exact: true }).fill('M')
+      await sellerPage.getByLabel('HTTPS image URL', { exact: true }).fill('https://images.example.test/mobile/' + runId + '.jpg')
+      await sellerPage.getByLabel('Image description', { exact: true }).fill('Front view of a synthetic dress')
+      await sellerPage.getByLabel('I have permission to use this image in the product catalog.', { exact: true }).check()
+      const mobileSubmission = sellerPage.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/seller/catalog-requests' &&
+        response.request().method() === 'POST')
+      await sellerPage.getByRole('button', { name: 'Send request', exact: true }).click()
+      const mobileRequestResponse = await mobileSubmission
+      assert.equal(mobileRequestResponse.status(), 201, 'a seller can complete the product request at mobile width')
+      assert.equal((await mobileRequestResponse.json()).status, 'pending')
+    }
     await sellerContext.close()
 
     const adminContext = await browser.newContext({ baseURL, viewport, storageState: adminState })

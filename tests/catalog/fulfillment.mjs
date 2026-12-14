@@ -260,6 +260,11 @@ try {
   assert.equal(kiyiShipmentResponse.status(), 200,
     'the second boutique can create its own shipment after the first boutique')
   const kiyiShipment = await kiyiShipmentResponse.json()
+  const crossSellerShipmentRead = await deniz.request.get(
+    `/api/v1/seller/orders/${accepted.orderId}/${kiyiOrder.sellerOrderId}/shipments`, { headers },
+  )
+  assert.equal(crossSellerShipmentRead.status(), 404,
+    'one seller cannot read another boutique\'s shipment history')
   const kiyiDeliveredResponse = await kiyi.request.post(
     `/api/v1/seller/orders/${accepted.orderId}/${kiyiOrder.sellerOrderId}/shipments/${kiyiShipment.shipmentId}/delivered`,
     { headers },
@@ -351,6 +356,8 @@ try {
     headers: { ...headers, 'Idempotency-Key': randomUUID() }, data: returnInput,
   })
   assert.equal(otherCustomerReturn.status(), 404, 'another customer cannot request a return for this order')
+  const otherCustomerReturnRead = await otherCustomer.request.get(returnUrl, { headers })
+  assert.equal(otherCustomerReturnRead.status(), 404, 'another customer cannot read this order\'s return requests')
 
   await fulfillmentDb.connect()
   fulfillmentDbConnected = true
