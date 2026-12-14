@@ -8,6 +8,22 @@ using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 const string localPaymentsAdminKey = "local-payments-admin-gateway-key-please-rotate-0001";
+const string localCheckoutAdminKey = "local-checkout-admin-gateway-key-please-rotate-0001";
+var checkoutAdminKey = builder.Configuration["CheckoutAdminKey"];
+if (string.IsNullOrWhiteSpace(checkoutAdminKey))
+{
+    if (!builder.Environment.IsDevelopment())
+        throw new InvalidOperationException("CheckoutAdminKey must be set outside Development.");
+    checkoutAdminKey = localCheckoutAdminKey;
+}
+if (!builder.Environment.IsDevelopment() && string.Equals(checkoutAdminKey, localCheckoutAdminKey, StringComparison.Ordinal))
+    throw new InvalidOperationException("The local CheckoutAdminKey cannot be used outside Development.");
+if (Encoding.UTF8.GetByteCount(checkoutAdminKey) < 32)
+    throw new InvalidOperationException("CheckoutAdminKey must contain at least 32 UTF-8 bytes.");
+var checkoutServiceKey = builder.Configuration["CheckoutKey"]
+    ?? throw new InvalidOperationException("CheckoutKey is required.");
+if (StringComparer.Ordinal.Equals(checkoutAdminKey, checkoutServiceKey))
+    throw new InvalidOperationException("CheckoutAdminKey must differ from CheckoutKey.");
 var paymentsAdminKey = builder.Configuration["PaymentsAdminKey"];
 if (string.IsNullOrWhiteSpace(paymentsAdminKey))
 {
@@ -63,6 +79,28 @@ builder.Services.AddHttpClient<CheckoutGateway>(client =>
     client.Timeout = TimeSpan.FromSeconds(10);
     client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["CheckoutKey"]);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient("admin-order-timeline-checkout", client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["CheckoutUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.Add("X-Service-Key", checkoutServiceKey);
+    client.DefaultRequestHeaders.Add("X-Moda-Checkout-Admin-Key", checkoutAdminKey);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient("admin-order-timeline-payments", client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["PaymentsUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.Add("X-Service-Key", paymentsServiceKey);
+    client.DefaultRequestHeaders.Add("X-Moda-Payments-Admin-Key", paymentsAdminKey);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient("admin-order-timeline-fulfillment", client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["FulfillmentUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.Add("X-Service-Key", fulfillmentServiceKey);
+    client.DefaultRequestHeaders.Add("X-Moda-Fulfillment-Admin-Key", fulfillmentAdminKey);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddTransient<AdminOrderTimelineGateway>();
 builder.Services.AddHttpClient<FulfillmentGateway>(client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["FulfillmentUrl"]!);
@@ -119,6 +157,17 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0,
                 AutoReplenishment = true,
             }));
+    options.AddPolicy("admin-order-timeline", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.User.FindFirstValue(ClaimTypes.NameIdentifier) is { Length: > 0 } actorId
+                ? actorId : "unauthenticated",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            }));
 });
 var app = builder.Build();
 await Migrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
@@ -131,6 +180,12 @@ app.Use(async (context, next) =>
 app.Use(async (context, next) =>
 {
     if (context.Request.Path.StartsWithSegments("/api/v1/admin/return-requests", StringComparison.OrdinalIgnoreCase))
+        context.Response.OnStarting(() =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Task.CompletedTask;
+        });
+    if (context.Request.Path.StartsWithSegments("/api/v1/admin/orders", StringComparison.OrdinalIgnoreCase))
         context.Response.OnStarting(() =>
         {
             context.Response.Headers.CacheControl = "no-store";
@@ -165,6 +220,12 @@ app.UseRateLimiter();
 app.UseAuthorization();
 app.MapHealthChecks("/health");
 app.MapSellerCatalogRequestEndpoints();
+app.MapGet("/api/v1/admin/orders/{orderId:guid}/timeline", (Guid orderId, HttpContext context,
+    ClaimsPrincipal user, AdminOrderTimelineGateway gateway, IAdminGrantAuthorization authorization) =>
+    gateway.ReadAsync(orderId, context, user, authorization))
+    // Keep the endpoint handler reachable for an audited role/grant denial; the handler
+    // authenticates the verified principal before it calls any service-owned audit port.
+    .RequireRateLimiting("admin-order-timeline").RequireAuthorization().AllowAnonymous();
 
 var identityRoutes = app.MapGroup("/api/v1");
 static Task RelayIdentity(HttpContext context, IdentityGateway identity) => identity.Relay(context);

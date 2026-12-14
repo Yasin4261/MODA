@@ -34,6 +34,8 @@ Seller and Admin accounts must enroll an authenticator before receiving a privil
 
 Set distinct `FULFILLMENT_KEY` and `FULFILLMENT_ADMIN_KEY` deployment secrets. `FULFILLMENT_ADMIN_KEY` must contain at least 32 UTF-8 bytes and is required outside Development.
 
+Set distinct `CHECKOUT_KEY` and `CHECKOUT_ADMIN_KEY` deployment secrets. `CHECKOUT_ADMIN_KEY` must contain at least 32 UTF-8 bytes and is required outside Development. It is provided only to the API gateway and Checkout service.
+
 Support-assisted MFA recovery defaults to enabled in Development and disabled in Staging/Production. In Compose, set `MODA_SUPPORT_MFA_RECOVERY_ENABLED=true` only after the marketplace owner approves the independent identity-check methods and evidence-retention policy in [the security decisions](docs/ai/decisions.md).
 
 Provision the first staging admin with `MODA_BOOTSTRAP_ADMIN_EMAIL` and `MODA_BOOTSTRAP_ADMIN_PASSWORD`. Identity creates the admin on startup if that email is unused. Remove the bootstrap password from the deployment environment after confirming access. Existing administrator passwords are managed through account recovery.

@@ -6,6 +6,7 @@ using Moda.Checkout;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+const string localCheckoutAdminKey = "local-checkout-admin-gateway-key-please-rotate-0001";
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
 var serviceKey = builder.Configuration["ServiceKey"];
@@ -15,6 +16,22 @@ if (string.IsNullOrWhiteSpace(serviceKey))
         throw new InvalidOperationException("ServiceKey must be set outside Development.");
     serviceKey = "local-checkout-service-key";
 }
+var checkoutAdminKey = builder.Configuration["CheckoutAdminKey"];
+if (string.IsNullOrWhiteSpace(checkoutAdminKey))
+{
+    if (!builder.Environment.IsDevelopment())
+        throw new InvalidOperationException("CheckoutAdminKey must be set outside Development.");
+    checkoutAdminKey = localCheckoutAdminKey;
+}
+if (!builder.Environment.IsDevelopment() && string.Equals(checkoutAdminKey, localCheckoutAdminKey, StringComparison.Ordinal))
+    throw new InvalidOperationException("The local CheckoutAdminKey cannot be used outside Development.");
+var checkoutAdminKeyBytes = Encoding.UTF8.GetBytes(checkoutAdminKey);
+if (checkoutAdminKeyBytes.Length < 32)
+    throw new InvalidOperationException("CheckoutAdminKey must contain at least 32 UTF-8 bytes.");
+var serviceKeyBytesForAdminCheck = Encoding.UTF8.GetBytes(serviceKey);
+if (serviceKeyBytesForAdminCheck.Length == checkoutAdminKeyBytes.Length &&
+    CryptographicOperations.FixedTimeEquals(serviceKeyBytesForAdminCheck, checkoutAdminKeyBytes))
+    throw new InvalidOperationException("CheckoutAdminKey must differ from ServiceKey.");
 var inventoryUrl = builder.Configuration["InventoryUrl"] ?? throw new InvalidOperationException("InventoryUrl is required.");
 var inventoryKey = builder.Configuration["InventoryKey"] ?? throw new InvalidOperationException("InventoryKey is required.");
 var catalogUrl = builder.Configuration["CatalogUrl"] ?? throw new InvalidOperationException("CatalogUrl is required.");
@@ -34,6 +51,7 @@ builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<PostgresCheckoutStore>();
 builder.Services.AddSingleton<CheckoutApplication>();
+builder.Services.AddSingleton<CheckoutAdminOrderTimelineApplication>();
 builder.Services.AddHttpClient<IInventoryClient, InventoryClient>(client =>
 {
     client.BaseAddress = new Uri(inventoryUrl);
@@ -69,6 +87,7 @@ builder.Services.AddHostedService<ReservationWorker>();
 
 var app = builder.Build();
 await CheckoutMigrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
+var checkoutAdminKeyBytesForAuth = Encoding.UTF8.GetBytes(checkoutAdminKey);
 
 app.Use(async (context, next) =>
 {
@@ -76,6 +95,17 @@ app.Use(async (context, next) =>
     {
         await next();
         return;
+    }
+
+    if (context.Request.Path.StartsWithSegments("/internal/v1/admin/orders"))
+    {
+        var providedAdminKey = Encoding.UTF8.GetBytes(context.Request.Headers["X-Moda-Checkout-Admin-Key"].ToString());
+        if (checkoutAdminKeyBytesForAuth.Length != providedAdminKey.Length ||
+            !CryptographicOperations.FixedTimeEquals(checkoutAdminKeyBytesForAuth, providedAdminKey))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
     }
 
     if (!HasServiceKey(context.Request.Headers["X-Service-Key"].ToString(), serviceKey))
@@ -254,6 +284,33 @@ app.MapGet("/internal/v1/orders/{orderId:guid}/fulfillment", async (
         : Results.Conflict(new { code = "order_not_fulfillable" });
 });
 
+app.MapGet("/internal/v1/admin/orders/{orderId:guid}/timeline", async (
+    Guid orderId,
+    HttpContext context,
+    CheckoutAdminOrderTimelineApplication timeline,
+    CancellationToken cancellationToken) =>
+{
+    var order = await timeline.ReadAsync(orderId, ReadAdminOrderTimelineContext(context), cancellationToken);
+    return order is null ? Results.NotFound(new { code = "order_not_found" }) : Results.Ok(order);
+});
+
+app.MapPost("/internal/v1/admin/orders/{orderId:guid}/timeline/denied-read", async (
+    Guid orderId,
+    HttpContext context,
+    CheckoutAdminOrderTimelineApplication timeline,
+    CancellationToken cancellationToken) =>
+{
+    var request = ReadAdminOrderTimelineContext(context);
+    var reasonCode = request.ReasonCode is CheckoutAdminOrderTimelineApplication.InvalidCaseContext or
+        CheckoutAdminOrderTimelineApplication.InvalidReasonCode or
+        CheckoutAdminOrderTimelineApplication.MissingRequestMarker or
+        CheckoutAdminOrderTimelineApplication.DeniedRoleOrGrant
+        ? request.ReasonCode
+        : CheckoutAdminOrderTimelineApplication.InvalidReasonCode;
+    await timeline.RecordDeniedReadAsync(orderId, request, reasonCode, cancellationToken);
+    return Results.NoContent();
+});
+
 app.Run();
 
 static string RequireCustomer(HttpContext context)
@@ -292,3 +349,12 @@ static bool HasServiceKey(string provided, string configured)
     var providedBytes = Encoding.UTF8.GetBytes(provided);
     return expectedBytes.Length == providedBytes.Length && CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes);
 }
+
+static AdminOrderTimelineRequestContext ReadAdminOrderTimelineContext(HttpContext context) => new(
+    context.Request.Headers["X-Moda-Request"] == "1",
+    context.Request.Headers["X-Moda-Admin-Id"].ToString(),
+    context.Request.Headers["X-Moda-Admin-Actor-Type"].ToString(),
+    context.Request.Headers["X-Moda-Admin-Capability"].ToString(),
+    context.Request.Headers["X-Moda-Case-Reference"].ToString(),
+    context.Request.Headers["X-Moda-Reason-Code"].ToString(),
+    context.Request.Headers["X-Correlation-ID"].ToString());

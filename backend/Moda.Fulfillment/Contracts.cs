@@ -37,6 +37,19 @@ public sealed record AdminReturnRequestCursor(DateTimeOffset CreatedAt, Guid Ret
 public sealed record AdminReturnQueueItem(Guid ReturnRequestId, Guid OrderId, DateTimeOffset CreatedAt,
     string Status, string Reason, IReadOnlyList<ReturnItemView> Items);
 public sealed record AdminReturnQueuePage(IReadOnlyList<AdminReturnQueueItem> Items, string? NextCursor, int Limit);
+public sealed record FulfillmentOrderTimelineLine(Guid OrderItemId, Guid SellerOrderId, string SellerId, int Quantity);
+public sealed record FulfillmentOrderTimelineShipment(Guid ShipmentId, Guid SellerOrderId, string SellerId,
+    string Status, DateTimeOffset CreatedAt, DateTimeOffset? DeliveredAt,
+    IReadOnlyList<FulfillmentOrderTimelineLine> Items);
+public sealed record FulfillmentOrderTimelineReturn(Guid ReturnRequestId, string Status, DateTimeOffset CreatedAt,
+    IReadOnlyList<FulfillmentOrderTimelineLine> Items);
+public sealed record FulfillmentOrderTimeline(IReadOnlyList<FulfillmentOrderTimelineShipment> Shipments,
+    IReadOnlyList<FulfillmentOrderTimelineReturn> Returns);
+public sealed record AdminOrderTimelineRequestContext(bool RequestMarkerPresent, string? ActorId,
+    string? ActorType, string? Capability, string? CaseReference, string? ReasonCode, string? CorrelationId,
+    bool CheckoutVerifiedSynthetic);
+public sealed record AdminOrderTimelineAuditContext(string ActorId, string ActorType, Guid OrderId,
+    string CaseReference, string ReasonCode, string CorrelationId);
 
 internal static class AdminReturnQueueCursorCodec
 {

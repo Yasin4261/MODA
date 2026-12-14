@@ -464,6 +464,89 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
                 x.SellerName, x.Status, x.Subtotal, x.DeliveryFee, checked(x.Subtotal + x.DeliveryFee), x.Lines)).ToArray());
     }
 
+    public async Task<CheckoutSyntheticOrderTimeline?> ReadAdminOrderTimelineAsync(Guid orderId,
+        AdminOrderTimelineAuditContext audit, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        CheckoutSyntheticOrderTimeline? timeline = null;
+        await using (var order = new NpgsqlCommand("""
+            SELECT id,status,currency,payable_total_minor,created_at,is_synthetic
+            FROM checkout_orders
+            WHERE id=$1 AND is_synthetic=true
+            """, connection, transaction))
+        {
+            order.Parameters.AddWithValue(orderId);
+            await using var reader = await order.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+                timeline = new CheckoutSyntheticOrderTimeline(reader.GetGuid(0), reader.GetString(1),
+                    reader.GetString(2), reader.GetInt64(3), reader.GetFieldValue<DateTimeOffset>(4),
+                    reader.GetBoolean(5), []);
+        }
+
+        if (timeline is null)
+        {
+            await InsertAdminOrderTimelineAuditAsync(connection, transaction, audit, "not-found", "not_found", 0,
+                cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return null;
+        }
+
+        var statusEvents = new List<CheckoutOrderStatusEvent>();
+        await using (var events = new NpgsqlCommand("""
+            SELECT id,previous_status,status,occurred_at,is_baseline
+            FROM checkout_order_status_events
+            WHERE order_id=$1
+            ORDER BY occurred_at,id
+            """, connection, transaction))
+        {
+            events.Parameters.AddWithValue(orderId);
+            await using var reader = await events.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                statusEvents.Add(new CheckoutOrderStatusEvent(reader.GetInt64(0),
+                    reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetString(2),
+                    reader.GetFieldValue<DateTimeOffset>(3), reader.GetBoolean(4)));
+        }
+
+        var result = timeline with { StatusEvents = statusEvents };
+        await InsertAdminOrderTimelineAuditAsync(connection, transaction, audit, "succeeded",
+            CheckoutAdminOrderTimelineApplication.SyntheticReview, statusEvents.Count, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    public async Task RecordAdminOrderTimelineAuditAsync(AdminOrderTimelineAuditContext audit, string outcome,
+        int resultCount, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await InsertAdminOrderTimelineAuditAsync(connection, transaction, audit, outcome, audit.ReasonCode,
+            resultCount, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static async Task InsertAdminOrderTimelineAuditAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, AdminOrderTimelineAuditContext audit, string outcome, string reasonCode,
+        int resultCount, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            INSERT INTO checkout_admin_order_timeline_audit_events
+                (id,actor_id,actor_type,permission,action,target_type,target_order_id,scope_type,scope_id,
+                 case_reference,reason_code,outcome,correlation_id,result_count)
+            VALUES($1,$2,$3,'orders.timeline.read','order-timeline-read','order',$4,'global','*',$5,$6,$7,$8,$9)
+            """, connection, transaction);
+        command.Parameters.AddWithValue(Guid.NewGuid());
+        command.Parameters.AddWithValue(audit.ActorId);
+        command.Parameters.AddWithValue(audit.ActorType);
+        command.Parameters.AddWithValue(audit.OrderId);
+        command.Parameters.AddWithValue(audit.CaseReference);
+        command.Parameters.AddWithValue(reasonCode);
+        command.Parameters.AddWithValue(outcome);
+        command.Parameters.AddWithValue(audit.CorrelationId);
+        command.Parameters.AddWithValue(resultCount);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<CheckoutFulfillmentOrder?> GetFulfillmentOrderAsync(Guid orderId, string? sellerId,
         CancellationToken cancellationToken)
     {

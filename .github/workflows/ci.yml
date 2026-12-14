@@ -95,6 +95,17 @@ jobs:
         run: docker compose run --rm --entrypoint node catalog-test fulfillment.mjs
       - name: Verify weekly settlement report simulation
         run: docker compose run --rm --entrypoint node catalog-test settlement-simulation.mjs
+      - name: Verify synthetic Admin order timeline
+        run: docker compose run --rm --entrypoint node catalog-test admin-order-timeline.mjs
+      - name: Verify Admin timeline fails closed when a source is unavailable
+        run: |
+          docker compose stop fulfillment
+          docker compose run --rm --entrypoint node catalog-test admin-order-timeline-unavailable.mjs
+      - name: Restore Fulfillment after timeline failure injection
+        if: always()
+        run: |
+          docker compose start fulfillment
+          docker compose up -d --wait
       - name: Verify pilot state survives service restarts
         run: |
           docker compose restart api checkout fulfillment payments

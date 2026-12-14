@@ -87,6 +87,16 @@ public readonly record struct OrderIdempotencyResult(Guid OrderId, string Finger
 public sealed record PendingReservationWork(Guid OrderId, string CustomerId, Guid CartId,
     ReservationCommand Command, int AttemptCount);
 
+public sealed record CheckoutOrderStatusEvent(long EventId, string? PreviousStatus, string Status,
+    DateTimeOffset OccurredAt, bool IsBaseline);
+public sealed record CheckoutSyntheticOrderTimeline(Guid OrderId, string Status, string Currency,
+    long PayableTotalMinor, DateTimeOffset CreatedAt, bool IsSynthetic,
+    IReadOnlyList<CheckoutOrderStatusEvent> StatusEvents);
+public sealed record AdminOrderTimelineRequestContext(bool RequestMarkerPresent, string? ActorId,
+    string? ActorType, string? Capability, string? CaseReference, string? ReasonCode, string? CorrelationId);
+public sealed record AdminOrderTimelineAuditContext(string ActorId, string ActorType, Guid OrderId,
+    string CaseReference, string ReasonCode, string CorrelationId);
+
 public sealed class CheckoutFailure(int statusCode, string code, string title, string? detail = null)
     : Exception(detail ?? title)
 {

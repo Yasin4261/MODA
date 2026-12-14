@@ -15,6 +15,7 @@ import { AdminMfaRecovery } from './AdminMfaRecovery'
 import { AdminSettlementSimulation } from './AdminSettlementSimulation'
 import { AdminPaymentExceptions } from './AdminPaymentExceptions'
 import { AdminReturnsQueue } from './AdminReturnsQueue'
+import { AdminOrderTimeline } from './AdminOrderTimeline'
 import { hasAdminCapability, hasGlobalAdminGrant, money, visitor, type Product, type ProductImage, type Session } from './catalog'
 import './styles.css'
 import './product-detail.css'
@@ -163,6 +164,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
             <AdminPaymentExceptions language={language} />}
           {hasGlobalAdminGrant(session, 'fulfillment.returns.read') &&
             <AdminReturnsQueue language={language} />}
+          {hasGlobalAdminGrant(session, 'orders.timeline.read') && <AdminOrderTimeline session={session} />}
           {hasGlobalAdminGrant(session, 'payments.settlements.simulate') && <AdminSettlementSimulation />}
           <AdminAccess session={session} />
         </> : <a href="/sign-in">{t('Sign in as an admin')}</a>

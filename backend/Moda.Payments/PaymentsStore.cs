@@ -1,3 +1,4 @@
+using System.Data;
 using Npgsql;
 
 namespace Moda.Payments;
@@ -109,6 +110,83 @@ public sealed class PaymentsStore(NpgsqlDataSource database)
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         var attempt = await ReadAttemptByIdAsync(connection, null, attemptId, cancellationToken);
         return attempt is null ? null : await ReadViewAsync(connection, null, attempt, cancellationToken);
+    }
+
+    public async Task<PaymentOrderTimeline> ReadAdminOrderTimelineAsync(Guid orderId,
+        AdminOrderTimelineAuditContext audit, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        var attempts = new List<PaymentOrderTimelineAttempt>();
+        await using (var command = new NpgsqlCommand("""
+            SELECT id,status,amount_minor,currency,created_at,updated_at,captured_at
+            FROM payment_attempts
+            WHERE order_id=$1 AND provider='local_simulator'
+            ORDER BY created_at,id
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue(orderId);
+            await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
+                attempts.Add(new PaymentOrderTimelineAttempt(rows.GetGuid(0), rows.GetString(1), rows.GetInt64(2),
+                    rows.GetString(3), rows.GetFieldValue<DateTimeOffset>(4), rows.GetFieldValue<DateTimeOffset>(5),
+                    rows.IsDBNull(6) ? null : rows.GetFieldValue<DateTimeOffset>(6)));
+        }
+
+        var events = new List<PaymentOrderTimelineEvent>();
+        await using (var command = new NpgsqlCommand("""
+            SELECT e.attempt_id,e.outcome,e.status,e.received_at,e.processed_at
+            FROM payment_events e
+            JOIN payment_attempts a ON a.id=e.attempt_id
+            WHERE a.order_id=$1 AND a.provider='local_simulator'
+            ORDER BY e.received_at,e.attempt_id
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue(orderId);
+            await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
+                events.Add(new PaymentOrderTimelineEvent(rows.GetGuid(0), rows.GetString(1), rows.GetString(2),
+                    rows.GetFieldValue<DateTimeOffset>(3),
+                    rows.IsDBNull(4) ? null : rows.GetFieldValue<DateTimeOffset>(4)));
+        }
+
+        var result = new PaymentOrderTimeline(attempts, events);
+        await InsertAdminOrderTimelineAuditAsync(connection, transaction, audit, "succeeded",
+            AdminPaymentOrderTimelineApplication.SyntheticReview, attempts.Count + events.Count, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    public async Task RecordAdminOrderTimelineAuditAsync(AdminOrderTimelineAuditContext audit, string outcome,
+        int resultCount, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await InsertAdminOrderTimelineAuditAsync(connection, transaction, audit, outcome, audit.ReasonCode,
+            resultCount, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static async Task InsertAdminOrderTimelineAuditAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, AdminOrderTimelineAuditContext audit, string outcome, string reasonCode,
+        int resultCount, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            INSERT INTO payments_admin_order_timeline_audit_events
+                (id,actor_id,actor_type,permission,action,target_type,target_order_id,scope_type,scope_id,
+                 case_reference,reason_code,outcome,correlation_id,result_count)
+            VALUES($1,$2,$3,'orders.timeline.read','order-timeline-read','order',$4,'global','*',$5,$6,$7,$8,$9)
+            """, connection, transaction);
+        command.Parameters.AddWithValue(Guid.NewGuid());
+        command.Parameters.AddWithValue(audit.ActorId);
+        command.Parameters.AddWithValue(audit.ActorType);
+        command.Parameters.AddWithValue(audit.OrderId);
+        command.Parameters.AddWithValue(audit.CaseReference);
+        command.Parameters.AddWithValue(reasonCode);
+        command.Parameters.AddWithValue(outcome);
+        command.Parameters.AddWithValue(audit.CorrelationId);
+        command.Parameters.AddWithValue(resultCount);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<PreparedPaymentEvent> PrepareEventAsync(PaymentEventInput input, string payloadHash,

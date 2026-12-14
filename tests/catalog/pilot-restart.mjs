@@ -26,13 +26,17 @@ assert.ok(settlement?.startDate && settlement?.endDate && settlement?.report?.ru
 
 let customer
 let admin
+let operator
+let timelineGrantRevoked = false
 
 try {
   customer = await playwrightRequest.newContext({ baseURL })
   admin = await playwrightRequest.newContext({ baseURL })
+  operator = await playwrightRequest.newContext({ baseURL })
 
   await signInApi(customer, fulfillment.customerEmail, customerPassword, headers)
   await signInApi(admin, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local', headers)
+  await signInApi(operator, 'operator', process.env.MODA_OPERATOR_PASSWORD || 'operator-local', headers)
 
   const customerSessionResponse = await customer.get('/api/v1/auth/session', { headers })
   assert.equal(customerSessionResponse.status(), 200)
@@ -114,6 +118,34 @@ try {
     'the saved report retains seller aggregates for both boutiques')
   assert.equal(report.moneyTransferExecuted, false, 'the weekly report remains simulation-only after recovery')
 
+  assert.ok(fulfillment.timelineSnapshot && fulfillment.timelineOperatorId && fulfillment.timelineCaseReference,
+    'pilot-restart.json includes the saved Admin timeline and temporary operator grant')
+  const operatorSessionResponse = await operator.get('/api/v1/auth/session', { headers })
+  assert.equal(operatorSessionResponse.status(), 200)
+  const operatorSession = await operatorSessionResponse.json()
+  assert.equal(operatorSession.id, fulfillment.timelineOperatorId)
+  assert.ok(operatorSession.adminGrants?.some(grant => grant.capability === 'orders.timeline.read' &&
+    grant.scopeType === 'global' && grant.scopeId === '*'),
+  'the same operator keeps its exact global timeline grant across API restart')
+  const timelineResponse = await operator.get(`/api/v1/admin/orders/${fulfillment.orderId}/timeline`, {
+    headers: { ...headers, 'X-Moda-Case-Reference': fulfillment.timelineCaseReference,
+      'X-Moda-Reason-Code': 'synthetic_order_timeline_review' },
+  })
+  assert.equal(timelineResponse.status(), 200, 'the Admin timeline is available after service restart')
+  assert.deepEqual(await timelineResponse.json(), fulfillment.timelineSnapshot,
+    'Checkout, Payments, and Fulfillment return the exact same read-only timeline after restart')
+  const revokeTimelineGrant = await admin.put(
+    `/api/v1/admin/accounts/${fulfillment.timelineOperatorId}/grants`, {
+      headers,
+      data: { changes: [{ capability: 'orders.timeline.read', scopeType: 'global', scopeId: '*',
+        granted: false, reason: 'Revoke the temporary synthetic timeline review grant after restart proof' }] },
+    })
+  assert.equal(revokeTimelineGrant.status(), 204)
+  timelineGrantRevoked = true
+  const revokedOperatorSession = await (await operator.get('/api/v1/auth/session', { headers })).json()
+  assert.ok(!revokedOperatorSession.adminGrants?.some(grant => grant.capability === 'orders.timeline.read'),
+    'the temporary timeline grant is revoked after restart verification')
+
   const attemptResponse = await fetch(`http://payments:8080/internal/v1/attempts/${fulfillment.paymentAttemptId}`, {
     headers: { 'X-Service-Key': process.env.PAYMENTS_KEY, 'X-Moda-Request': '1' },
   })
@@ -127,5 +159,12 @@ try {
 
   console.log('Verified the synthetic multi-boutique order, tracking, requested return and settlement snapshot after service restarts:', fulfillment.orderId)
 } finally {
-  await Promise.all([customer, admin].filter(Boolean).map(context => context.dispose()))
+  if (!timelineGrantRevoked && admin && fulfillment.timelineOperatorId) {
+    await admin.put(`/api/v1/admin/accounts/${fulfillment.timelineOperatorId}/grants`, {
+      headers,
+      data: { changes: [{ capability: 'orders.timeline.read', scopeType: 'global', scopeId: '*',
+        granted: false, reason: 'Clean up the temporary synthetic timeline review grant' }] },
+    }).catch(() => {})
+  }
+  await Promise.all([customer, admin, operator].filter(Boolean).map(context => context.dispose()))
 }
