@@ -74,6 +74,8 @@ jobs:
           # admin suspension, and callback replay need a longer-lived reservation.
           MODA_RESERVATION_TTL_SECONDS=300 docker compose up -d --force-recreate --wait inventory
           docker compose run --rm --entrypoint node catalog-test payments.mjs
+      - name: Verify read-only payment exception review
+        run: docker compose run --rm --entrypoint node catalog-test payment-exceptions.mjs
       - name: Verify weekly settlement report simulation
         run: docker compose run --rm --entrypoint node catalog-test settlement-simulation.mjs
       - name: Verify seller fulfillment and return requests

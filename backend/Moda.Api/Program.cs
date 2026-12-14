@@ -1,9 +1,28 @@
 using System.Security.Claims;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
+using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
+const string localPaymentsAdminKey = "local-payments-admin-gateway-key-please-rotate-0001";
+var paymentsAdminKey = builder.Configuration["PaymentsAdminKey"];
+if (string.IsNullOrWhiteSpace(paymentsAdminKey))
+{
+    if (!builder.Environment.IsDevelopment())
+        throw new InvalidOperationException("PaymentsAdminKey must be set outside Development.");
+    paymentsAdminKey = localPaymentsAdminKey;
+}
+if (!builder.Environment.IsDevelopment() && string.Equals(paymentsAdminKey, localPaymentsAdminKey, StringComparison.Ordinal))
+    throw new InvalidOperationException("The local PaymentsAdminKey cannot be used outside Development.");
+if (Encoding.UTF8.GetByteCount(paymentsAdminKey) < 32)
+    throw new InvalidOperationException("PaymentsAdminKey must contain at least 32 UTF-8 bytes.");
+var paymentsServiceKey = builder.Configuration["PaymentsKey"]
+    ?? throw new InvalidOperationException("PaymentsKey is required.");
+if (StringComparer.Ordinal.Equals(paymentsAdminKey, paymentsServiceKey))
+    throw new InvalidOperationException("PaymentsAdminKey must differ from PaymentsKey.");
 builder.Services.AddSingleton(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Store")!));
 builder.Services.AddSingleton<ICatalog, PostgresCatalog>();
 builder.Services.AddSingleton<ISellerCatalogRequests>(services => (PostgresCatalog)services.GetRequiredService<ICatalog>());
@@ -37,12 +56,35 @@ builder.Services.AddHttpClient<SettlementSimulationGateway>(client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["PaymentsUrl"]!);
     client.Timeout = TimeSpan.FromSeconds(20);
-    client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["PaymentsKey"]);
+    client.DefaultRequestHeaders.Add("X-Service-Key", paymentsServiceKey);
+    client.DefaultRequestHeaders.Add("X-Moda-Payments-Admin-Key", paymentsAdminKey);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient<PaymentExceptionsGateway>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["PaymentsUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.Add("X-Service-Key", paymentsServiceKey);
+    client.DefaultRequestHeaders.Add("X-Moda-Payments-Admin-Key", paymentsAdminKey);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
 builder.Services.AddTransient<IActiveSellerDirectory>(services => services.GetRequiredService<IdentityGateway>());
 builder.Services.AddAuthentication("Identity")
     .AddScheme<AuthenticationSchemeOptions, IdentityAuthenticationHandler>("Identity", _ => { });
 builder.Services.AddAuthorization();
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("payment-exceptions-admin", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.User.FindFirstValue(ClaimTypes.NameIdentifier) is { Length: > 0 } actorId
+                ? actorId : "unauthenticated",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            }));
+});
 var app = builder.Build();
 await Migrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
 app.Use(async (context, next) =>
@@ -74,6 +116,7 @@ app.Use(async (context, next) =>
     }
 });
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseAuthorization();
 app.MapHealthChecks("/health");
 app.MapSellerCatalogRequestEndpoints();
@@ -162,6 +205,41 @@ settlementRoutes.MapGet("/runs/{startDate}/{endDate}", async (string startDate, 
         Uri.EscapeDataString(endDate);
     await gateway.Relay(context, user, target);
 });
+app.MapGet("/api/v1/admin/payment-exceptions", async (HttpContext context, ClaimsPrincipal user,
+    PaymentExceptionsGateway gateway, IAdminGrantAuthorization authorization) =>
+{
+    // This endpoint intentionally authenticates without letting the authorization
+    // middleware short-circuit its audited role/grant denials below.
+    if (user.Identity?.IsAuthenticated != true)
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        return;
+    }
+    var validCase = PaymentExceptionsGateway.IsValidCaseReference(
+        context.Request.Headers["X-Moda-Case-Reference"].ToString().Trim());
+    var validReason = PaymentExceptionsGateway.IsValidReason(
+        context.Request.Headers["X-Moda-Case-Reason"].ToString().Trim());
+    var validQuery = context.Request.Query.Keys.All(key => key is "limit" or "cursor");
+    if (!validCase || !validReason || !validQuery)
+    {
+        await gateway.RecordDeniedRead(context, user);
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+    if (context.Request.Headers["X-Moda-Request"] != "1")
+    {
+        await gateway.RecordDeniedRead(context, user);
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return;
+    }
+    if (!user.IsInRole("Admin") || !authorization.HasGlobal(user, "payments.reconciliation.read"))
+    {
+        await gateway.RecordDeniedRead(context, user);
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return;
+    }
+    await gateway.RelayRead(context, user);
+}).RequireRateLimiting("payment-exceptions-admin").RequireAuthorization().AllowAnonymous();
 app.MapPost("/internal/v1/catalog/variants", CheckoutCatalog.ReadVariants);
 
 app.MapPost("/api/v1/admin/products", async (PublishProduct input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
