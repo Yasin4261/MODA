@@ -23,6 +23,7 @@ const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 
 async function newPage() {
   const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
+  page.setDefaultTimeout(15000)
   await page.addInitScript(() => localStorage.setItem('moda.language', 'en'))
   return page
 }
@@ -56,6 +57,29 @@ async function waitForViewResponse(page) {
     response.request().method() === 'POST', { timeout: 15000 })
   assert.equal(response.status(), 200)
   return response.json()
+}
+
+async function waitForProductVariant(page, label, stage) {
+  const radio = page.getByRole('radio', { name: label, exact: true })
+  try {
+    await radio.waitFor({ state: 'visible', timeout: 15000 })
+    const checked = await radio.isChecked({ timeout: 15000 })
+    assert.equal(checked, true, `${stage} opens the linked ${label} variant`)
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      path: location.pathname,
+      readyState: document.readyState,
+      radios: [...document.querySelectorAll('input[type=radio]')].map(input => ({
+        label: input.labels?.[0]?.textContent?.trim(),
+        value: input.value,
+        checked: input.checked,
+      })),
+      productRequests: performance.getEntriesByType('resource')
+        .map(entry => new URL(entry.name).pathname)
+        .filter(path => path.startsWith('/api/catalog/products/')),
+    })).catch(() => ({ path: 'unavailable' }))
+    throw new Error(`${stage} did not show the linked ${label} variant: ${JSON.stringify(state)}`, { cause: error })
+  }
 }
 
 async function waitForCreateEnabled(page, stage) {
@@ -230,8 +254,9 @@ try {
     checkpoint('anonymous campaign product opened')
     const productResponse = await gotoDomContentLoaded(anonymous, sharePagePath, 'Instagram product')
     assert.equal(productResponse?.headers()['referrer-policy'], 'no-referrer', 'the storefront forbids sending share URL referrers to external origins')
-    assert.equal((await anonymous.getByRole('radio', { name: 'M', exact: true }).isChecked()), true,
-      'anonymous product visit opens the linked variant')
+    checkpoint('Instagram product referrer policy verified')
+    await waitForProductVariant(anonymous, 'M', 'Anonymous Instagram product')
+    checkpoint('Instagram linked variant is visible and selected')
     assert.equal((await initialView).counted, true, 'an active exact-target share link records a raw page-load event')
     checkpoint('anonymous product load counted')
     assert.equal(pageViewPosts, 1, 'React StrictMode effect replay sends only one view event for this page load')
@@ -287,7 +312,7 @@ try {
 
     const secondCampaignPage = waitForViewResponse(anonymous)
     await gotoDomContentLoaded(anonymous, tiktok.shareUrl, 'TikTok product')
-    await anonymous.getByRole('radio', { name: 'M', exact: true }).waitFor()
+    await waitForProductVariant(anonymous, 'M', 'TikTok product')
     assert.equal((await secondCampaignPage).counted, true)
     const secondAdd = await anonymous.request.put('/api/v1/cart/items/' + kiyiOffer.id, {
       headers, data: { quantity: 2, campaignCode: tiktokCode },
@@ -344,12 +369,12 @@ try {
     assert.equal((await revokedView.json()).counted, false, 'a revoked code cannot add page-load events')
     const revokedProductView = waitForViewResponse(anonymous)
     await gotoDomContentLoaded(anonymous, tiktok.shareUrl, 'Revoked TikTok product')
-    await anonymous.getByRole('radio', { name: 'M', exact: true }).waitFor()
+    await waitForProductVariant(anonymous, 'M', 'Revoked TikTok product')
     assert.equal((await revokedProductView).counted, false, 'a revoked campaign link still opens its product and variant without counting a load')
     const invalidCode = 'X'.repeat(43)
     const invalidProductView = waitForViewResponse(anonymous)
     await gotoDomContentLoaded(anonymous, `/products/${slug}?variant=${variant.id}#campaign=${invalidCode}`, 'Invalid-link product')
-    await anonymous.getByRole('radio', { name: 'M', exact: true }).waitFor()
+    await waitForProductVariant(anonymous, 'M', 'Invalid-link product')
     assert.equal((await invalidProductView).counted, false, 'an invalid campaign code does not block the product or count a load')
 
     const otherSeller = await newPage()
