@@ -424,7 +424,8 @@ try {
     await recoveryPanel.getByRole('heading', { name: 'Admin MFA recovery', exact: true }).waitFor()
     await recoveryPanel.getByLabel('Independent identity check completed').waitFor()
     await recoveryPanel.getByLabel('Opaque evidence reference').waitFor()
-    const recoveryCaseInput = recoveryPanel.getByLabel('Support case reference')
+    const recoveryCaseInput = recoveryPanel.getByRole('region', { name: 'Admin MFA recovery' })
+      .getByLabel('Support case reference')
     await recoveryCaseInput.fill('ORDER_4111_1111_1111_1111')
     assert.equal(await recoveryCaseInput.evaluate(input => input.validity.valid), false,
       'MFA recovery blocks payment-number-like case references but keeps the evidence reference separate')
