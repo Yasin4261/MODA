@@ -22,9 +22,11 @@ BEGIN
     END IF;
 END $$;
 
+-- Migration 006 only bounded the length, so even a syntactically valid reference
+-- could contain personal or payment data. Historical references are not safe to
+-- retain; replace all of them with one opaque marker before installing the format check.
 UPDATE payment_admin_audit_events
-SET case_reference='legacy-case'
-WHERE case_reference IS NULL OR case_reference !~ '^[A-Za-z0-9][A-Za-z0-9._-]{1,62}[A-Za-z0-9]$';
+SET case_reference='legacy-case';
 
 UPDATE payment_admin_audit_events
 SET reason_code=CASE WHEN outcome='succeeded' THEN 'late_capture_review' ELSE 'invalid_reason_code' END;

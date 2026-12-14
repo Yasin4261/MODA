@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHmac, randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { chromium, request as playwrightRequest } from 'playwright'
 import pg from 'pg'
 import { signInApi, signInPage } from './mfa.mjs'
@@ -118,9 +119,45 @@ async function readAuditCount(correlationId) {
   return result.rows[0].count
 }
 
+async function verifyLegacyAuditMigration() {
+  const schema = `payment_exception_migration_${randomUUID().replaceAll('-', '')}`
+  const migration = await readFile(new URL('./007_payment_exception_reason_codes.sql', import.meta.url), 'utf8')
+  await paymentsDb.query('BEGIN')
+  try {
+    await paymentsDb.query(`CREATE SCHEMA ${schema}`)
+    await paymentsDb.query(`SET LOCAL search_path TO ${schema}`)
+    await paymentsDb.query(`CREATE TABLE payment_admin_audit_events (
+      case_reference varchar(64) NOT NULL,
+      reason varchar(400) NOT NULL,
+      outcome varchar(16) NOT NULL
+    )`)
+    const legacyReference = 'ORDER-4111111111111111'
+    const legacyReason = 'customer@example.com card 4111-1111-1111-1111'
+    await paymentsDb.query(
+      'INSERT INTO payment_admin_audit_events (case_reference,reason,outcome) VALUES ($1,$2,$3)',
+      [legacyReference, legacyReason, 'denied'])
+    await paymentsDb.query(migration)
+    const migrated = await paymentsDb.query(`
+      SELECT case_reference,reason_code,to_jsonb(payment_admin_audit_events)::text AS serialized
+      FROM payment_admin_audit_events
+    `)
+    assert.equal(migrated.rowCount, 1)
+    assert.equal(migrated.rows[0].case_reference, 'legacy-case',
+      'migration 007 removes even valid-looking legacy case references')
+    assert.equal(migrated.rows[0].reason_code, 'invalid_reason_code',
+      'legacy free-text reasons are replaced by a server-selected code')
+    assert.ok(!migrated.rows[0].serialized.includes('customer@example.com'))
+    assert.ok(!migrated.rows[0].serialized.includes('4111-1111-1111-1111'))
+    assert.ok(!migrated.rows[0].serialized.includes('ORDER-4111111111111111'))
+  } finally {
+    await paymentsDb.query('ROLLBACK')
+  }
+}
+
 try {
   await paymentsDb.connect()
   paymentsDbConnected = true
+  await verifyLegacyAuditMigration()
   const auditColumns = await paymentsDb.query(`
     SELECT column_name, data_type, character_maximum_length
     FROM information_schema.columns
