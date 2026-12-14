@@ -622,7 +622,7 @@ try {
     await caseInput.fill(caseReference)
     const pending = ui.getByRole('button', { name: 'Search order timeline', exact: true }).click()
     await emptyRouteStarted
-    await panel.locator('[aria-busy="true"]').waitFor()
+    await ui.locator('.admin-order-timeline[aria-busy="true"]').waitFor()
     await ui.getByRole('status', { name: 'Loading order history…' }).waitFor()
     releaseEmptyTimeline()
     await pending
