@@ -25,7 +25,6 @@ services:
       - MODA_DENIZ_PASSWORD
       - MODA_KIYI_PASSWORD
       - MODA_TEST_MFA_SECRET
-      - CHECKOUT_KEY=${CHECKOUT_KEY:-local-checkout-key}
       - INVENTORY_KEY=${INVENTORY_KEY:-local-inventory-key}
       - PAYMENTS_KEY=${PAYMENTS_KEY:-local-payments-key}
       - PAYMENT_WEBHOOK_SECRET=${PAYMENT_WEBHOOK_SECRET:-local-payments-webhook-secret-please-rotate-0001}

@@ -500,8 +500,9 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             """, connection, transaction))
         {
             command.Parameters.AddWithValue(orderId);
-            command.Parameters.Add(new NpgsqlParameter("seller_id", NpgsqlDbType.Varchar)
+            command.Parameters.Add(new NpgsqlParameter
             {
+                NpgsqlDbType = NpgsqlDbType.Varchar,
                 Value = sellerId is null ? DBNull.Value : sellerId
             });
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
