@@ -122,6 +122,8 @@ async function readAuditCount(correlationId) {
 async function verifyLegacyAuditMigration() {
   const schema = `payment_exception_migration_${randomUUID().replaceAll('-', '')}`
   const migration = await readFile(new URL('./007_payment_exception_reason_codes.sql', import.meta.url), 'utf8')
+  const caseReferenceSafetyMigration = await readFile(
+    new URL('../../backend/Moda.Payments/Migrations/008_payment_exception_case_reference_safety.sql', import.meta.url), 'utf8')
   await paymentsDb.query('BEGIN')
   try {
     await paymentsDb.query(`CREATE SCHEMA ${schema}`)
@@ -137,6 +139,7 @@ async function verifyLegacyAuditMigration() {
       'INSERT INTO payment_admin_audit_events (case_reference,reason,outcome) VALUES ($1,$2,$3)',
       [legacyReference, legacyReason, 'denied'])
     await paymentsDb.query(migration)
+    await paymentsDb.query(caseReferenceSafetyMigration)
     const migrated = await paymentsDb.query(`
       SELECT case_reference,reason_code,to_jsonb(payment_admin_audit_events)::text AS serialized
       FROM payment_admin_audit_events
@@ -149,6 +152,11 @@ async function verifyLegacyAuditMigration() {
     assert.ok(!migrated.rows[0].serialized.includes('customer@example.com'))
     assert.ok(!migrated.rows[0].serialized.includes('4111-1111-1111-1111'))
     assert.ok(!migrated.rows[0].serialized.includes('ORDER-4111111111111111'))
+    await assert.rejects(() => paymentsDb.query(`
+      INSERT INTO payment_admin_audit_events (case_reference,reason_code,outcome)
+      VALUES ('ORDER-4111-1111-1111-1111','late_capture_review','succeeded')
+    `), error => error.code === '23514',
+    'the upgraded Payments schema rejects case references with card-like numeric runs')
   } finally {
     await paymentsDb.query('ROLLBACK')
   }
@@ -172,9 +180,13 @@ try {
     FROM pg_constraint WHERE conrelid='payment_admin_audit_events'::regclass
   `)
   const caseConstraint = auditConstraints.rows.find(row => row.conname === 'payment_admin_audit_events_case_reference_format_check')
+  const noLongDigitsConstraint = auditConstraints.rows.find(row =>
+    row.conname === 'payment_admin_audit_events_case_reference_no_payment_number_check')
   const reasonConstraint = auditConstraints.rows.find(row => row.conname === 'payment_admin_audit_events_reason_code_outcome_check')
   assert.match(caseConstraint?.definition || '', /A-Za-z0-9/,
     'migration 007 installs the opaque ASCII case reference constraint')
+  assert.match(noLongDigitsConstraint?.definition || '', /\[0-9\].*11/,
+    'migration 008 prevents card-like digit sequences in new audit rows')
   assert.match(reasonConstraint?.definition || '', /late_capture_review/,
     'migration 007 installs the reason/outcome allowlist')
   await signInApi(admin, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local', headers)
@@ -395,6 +407,18 @@ try {
   assert.equal(overflowLimitAudit.outcome, 'denied')
   assert.equal(overflowLimitAudit.reason_code, 'invalid_pagination')
 
+  const cardLikeCase = 'ORDER-4111-1111-1111-1111'
+  const rejectedCardLikeCase = await admin.get(route, { headers: {
+    ...headers, 'X-Moda-Case-Reference': cardLikeCase, 'X-Moda-Reason-Code': reasonCode,
+  } })
+  assert.equal(rejectedCardLikeCase.status(), 400,
+    'the API rejects a case reference containing a formatted payment-data-like number')
+  const rejectedCardLikeCaseAudit = await readAudit(rejectedCardLikeCase.headers()['x-correlation-id'])
+  assert.equal(rejectedCardLikeCaseAudit.case_reference, 'missing-case')
+  assert.equal(rejectedCardLikeCaseAudit.reason_code, 'invalid_case_context')
+  assert.ok(!JSON.stringify(rejectedCardLikeCaseAudit).includes('4111-1111-1111-1111'),
+    'a rejected card-like case reference is not persisted in the audit')
+
   const page = await browser.newPage({ baseURL, viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true })
   try {
     await signInPage(page, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local')
@@ -402,9 +426,15 @@ try {
     const workspace = page.locator('.admin-payment-exceptions')
     await workspace.getByRole('heading', { name: 'Payment review queue', exact: true }).waitFor()
     await workspace.getByText('LOCAL SIMULATOR · READ ONLY', { exact: true }).waitFor()
-    await workspace.getByLabel('Support case reference').fill(`CASE-UI-${runId}`)
+    const caseReferenceInput = workspace.getByLabel('Support case reference')
+    await caseReferenceInput.fill('CASE-4111-1111-1111-1111')
+    assert.equal(await caseReferenceInput.evaluate(input => input.validity.valid), false,
+      'the Admin form prevents submission of a formatted payment-data-like number')
+    await caseReferenceInput.fill(`CASE-UI-${runId}`)
     await workspace.getByLabel('Review reason code').selectOption('late_capture_review')
-    await workspace.getByText('Use an opaque case reference; do not include customer or payment data.', { exact: true }).waitFor()
+    await workspace.getByText(
+      'Use an opaque case reference; do not include customer or payment data. Sequences of 12 or more digits are rejected, even with separators.',
+      { exact: true }).waitFor()
     const queueResponsePromise = page.waitForResponse(response =>
       new URL(response.url()).pathname === '/api/v1/admin/payment-exceptions' &&
       response.request().method() === 'GET')
