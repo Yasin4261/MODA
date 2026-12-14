@@ -187,7 +187,7 @@ try {
     await filters.getByRole('status').filter({ hasText: '1 product found' }).waitFor()
     await card.getByText('1 boutique', { exact: true }).waitFor()
     const matchingPrice = new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(795)
-    assert.equal(await card.getByText(matchingPrice, { exact: true }).count(), 1,
+    assert.equal(await card.locator('.summary strong').textContent(), `From ${matchingPrice}`,
       'size, stock, and price filters keep the matching Kıyı offer together')
 
     const sharedFilterSearch = new URL(page.url()).search
