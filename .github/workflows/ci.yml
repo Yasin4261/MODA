@@ -64,13 +64,18 @@ jobs:
           docker compose run --rm --entrypoint node catalog-test admin-customers.mjs
           docker compose run --rm --entrypoint node catalog-test product-details.mjs
           docker compose run --rm -e MODA_TEST_SLUG=catalog-requests-ci --entrypoint node catalog-test catalog-requests.mjs
-      - name: Verify Inventory reservations and customer checkout
+      - name: Verify Inventory reservations
+        run: docker compose run --rm --entrypoint node catalog-test inventory.mjs
+      - name: Verify customer checkout
+        run: docker compose run --rm --entrypoint node catalog-test checkout.mjs
+      - name: Verify payment simulator and callbacks
+        run: docker compose run --rm --entrypoint node catalog-test payments.mjs
+      - name: Verify weekly settlement report simulation
+        run: docker compose run --rm --entrypoint node catalog-test settlement-simulation.mjs
+      - name: Verify seller fulfillment and return requests
+        run: docker compose run --rm --entrypoint node catalog-test fulfillment.mjs
+      - name: Verify payment state survives restart
         run: |
-          docker compose run --rm --entrypoint node catalog-test inventory.mjs
-          docker compose run --rm --entrypoint node catalog-test checkout.mjs
-          docker compose run --rm --entrypoint node catalog-test payments.mjs
-          docker compose run --rm --entrypoint node catalog-test settlement-simulation.mjs
-          docker compose run --rm --entrypoint node catalog-test fulfillment.mjs
           docker compose restart payments
           docker compose up -d --wait
           docker compose run --rm --entrypoint node catalog-test payments-restart.mjs
