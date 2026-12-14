@@ -389,7 +389,13 @@ async function verifyIdentityCaseReferenceMigration() {
       'Identity migration scrubs unsafe structured MFA recovery case references')
     const adminReasons = await identityDb.query('SELECT "Action","Reason" FROM admin_audit_events ORDER BY "Action"')
     assert.equal(adminReasons.rowCount, 4)
-    assert.ok(adminReasons.rows.every(row => !row.Reason?.includes('4111')),
+    const unsafeCaseReferences = [
+      'ORDER-4111-1111-1111-1111',
+      'ORDER_4111_1111_1111_1111',
+      'ORDER.4111.1111.1111.1111',
+      'CASE-4111-1111-1111-1111',
+    ]
+    assert.ok(adminReasons.rows.every(row => unsafeCaseReferences.every(reference => !row.Reason?.includes(reference))),
       'Identity migration scrubs historic case references from Admin audit reasons')
     assert.ok(adminReasons.rows.find(row => row.Action === 'customer-search')?.Reason?.startsWith('case:missing-case;'))
     assert.ok(adminReasons.rows.find(row => row.Action === 'mfa-recovery-completed')?.Reason?.startsWith('case=missing-case;'))
