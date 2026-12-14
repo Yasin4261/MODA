@@ -37,6 +37,7 @@ const catalogDb = new Pool({
 })
 let checkoutDb
 let inventoryDb
+let disabledOfferState
 let capPrefix
 let capRowsInserted = false
 let capRowsPersistForRestart = false
@@ -648,6 +649,9 @@ try {
     })
     assert.equal(escapedReturn.status(), 400, 'Identity rejects protocol-relative return paths')
 
+    const sourceOfferState = await inventoryDb.query('SELECT is_active FROM offers WHERE id=$1', [denizOffer.id])
+    assert.equal(sourceOfferState.rowCount, 1, 'the social source offer exists before the inactive-offer check')
+    disabledOfferState = { id: denizOffer.id, isActive: sourceOfferState.rows[0].is_active }
     await inventoryDb.query('UPDATE offers SET is_active=false WHERE id=$1', [denizOffer.id])
     const removeBeforeInactiveSourceAdd = await anonymous.request.delete('/api/v1/cart/items/' + kiyiOffer.id, { headers })
     assert.equal(removeBeforeInactiveSourceAdd.status(), 200)
@@ -854,6 +858,9 @@ try {
     await seller.close()
   }
 } finally {
+  if (disabledOfferState && inventoryDb)
+    await inventoryDb.query('UPDATE offers SET is_active=$1 WHERE id=$2',
+      [disabledOfferState.isActive, disabledOfferState.id])
   if (syntheticFitVariantIds.length && !fitRowsPersistForRestart)
     await promotionsDb.query('DELETE FROM campaign_fit_aggregates WHERE selected_variant_id=ANY($1::uuid[])',
       [syntheticFitVariantIds])
