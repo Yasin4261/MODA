@@ -121,6 +121,25 @@ async function readAuditCount(correlationId) {
 try {
   await paymentsDb.connect()
   paymentsDbConnected = true
+  const auditColumns = await paymentsDb.query(`
+    SELECT column_name, data_type, character_maximum_length
+    FROM information_schema.columns
+    WHERE table_schema=current_schema() AND table_name='payment_admin_audit_events'
+  `)
+  const auditColumnMap = new Map(auditColumns.rows.map(row => [row.column_name, row]))
+  assert.equal(auditColumnMap.has('reason'), false, 'migration 007 removes persisted free-text reason')
+  assert.equal(auditColumnMap.get('reason_code')?.character_maximum_length, 64,
+    'migration 007 stores a bounded reason code')
+  const auditConstraints = await paymentsDb.query(`
+    SELECT conname, pg_get_constraintdef(oid) AS definition
+    FROM pg_constraint WHERE conrelid='payment_admin_audit_events'::regclass
+  `)
+  const caseConstraint = auditConstraints.rows.find(row => row.conname === 'payment_admin_audit_events_case_reference_format_check')
+  const reasonConstraint = auditConstraints.rows.find(row => row.conname === 'payment_admin_audit_events_reason_code_outcome_check')
+  assert.match(caseConstraint?.definition || '', /A-Za-z0-9/,
+    'migration 007 installs the opaque ASCII case reference constraint')
+  assert.match(reasonConstraint?.definition || '', /late_capture_review/,
+    'migration 007 installs the reason/outcome allowlist')
   await signInApi(admin, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local', headers)
   await signInApi(operator, 'operator', process.env.MODA_OPERATOR_PASSWORD || 'operator-local', headers)
   await signInApi(seller, 'deniz', process.env.MODA_DENIZ_PASSWORD || 'deniz-local', headers)
@@ -188,10 +207,6 @@ try {
     'X-Moda-Case-Reason': piiReason,
   } })
   assert.equal(invalidAdminCase.status(), 400, 'invalid Admin case and reason input are denied')
-  const invalidAdminCaseAudit = await readAudit(invalidAdminCase.headers()['x-correlation-id'])
-  assert.equal(invalidAdminCaseAudit.case_reference, 'missing-case')
-  assert.equal(invalidAdminCaseAudit.reason_code, 'invalid_case_context')
-  assert.ok(!JSON.stringify(invalidAdminCaseAudit).includes(piiReason), 'untrusted case and reason text are not persisted')
 
   const invalidAdminReason = await operator.get(route, { headers: {
     ...headers,
@@ -200,13 +215,35 @@ try {
     'X-Moda-Case-Reason': piiReason,
   } })
   assert.equal(invalidAdminReason.status(), 400, 'unrecognized reason codes are denied')
+
+  const operatorDenied = await operator.get(route, { headers: caseHeaders })
+  assert.equal(operatorDenied.status(), 403, 'an Admin without the global read grant is denied')
+  const operatorDenials = []
+  for (let index = 3; index < 10; index++) {
+    const denied = await operator.get(route, { headers: {
+      ...caseHeaders,
+      'X-Forwarded-For': `198.51.100.${index}`,
+    } })
+    assert.equal(denied.status(), 403, `grantless Admin denial ${index + 1} remains audited below the limit`)
+    operatorDenials.push(denied)
+  }
+  const throttled = await operator.get(route, { headers: {
+    ...caseHeaders, 'X-Forwarded-For': '203.0.113.200',
+  } })
+  assert.equal(throttled.status(), 429,
+    'the eleventh grantless Admin read is limited by verified account ID, despite forged X-Forwarded-For')
+  assert.equal(await readAuditCount(throttled.headers()['x-correlation-id']), 0,
+    'a throttled attempt does not create an additional Payments audit write')
+
+  const invalidAdminCaseAudit = await readAudit(invalidAdminCase.headers()['x-correlation-id'])
+  assert.equal(invalidAdminCaseAudit.case_reference, 'missing-case')
+  assert.equal(invalidAdminCaseAudit.reason_code, 'invalid_case_context')
+  assert.ok(!JSON.stringify(invalidAdminCaseAudit).includes(piiReason), 'untrusted case and reason text are not persisted')
   const invalidAdminReasonAudit = await readAudit(invalidAdminReason.headers()['x-correlation-id'])
   assert.equal(invalidAdminReasonAudit.case_reference, caseReference)
   assert.equal(invalidAdminReasonAudit.reason_code, 'invalid_reason_code')
   assert.ok(!JSON.stringify(invalidAdminReasonAudit).includes(piiReason), 'untrusted reason text is not persisted')
 
-  const operatorDenied = await operator.get(route, { headers: caseHeaders })
-  assert.equal(operatorDenied.status(), 403, 'an Admin without the global read grant is denied')
   const operatorDeniedAudit = await readAudit(operatorDenied.headers()['x-correlation-id'])
   assert.equal(operatorDeniedAudit.actor_id, operatorId)
   assert.equal(operatorDeniedAudit.actor_type, 'admin')
@@ -217,23 +254,11 @@ try {
   assert.equal(operatorDeniedAudit.reason_code, 'denied_role_or_grant')
   assert.equal(operatorDeniedAudit.outcome, 'denied')
   assert.equal(operatorDeniedAudit.result_count, 0)
-  for (let index = 3; index < 10; index++) {
-    const denied = await operator.get(route, { headers: {
-      ...caseHeaders,
-      'X-Forwarded-For': `198.51.100.${index}`,
-    } })
-    assert.equal(denied.status(), 403, `grantless Admin denial ${index + 1} remains audited below the limit`)
-    const audit = await readAudit(denied.headers()['x-correlation-id'])
+  for (let index = 0; index < operatorDenials.length; index++) {
+    const audit = await readAudit(operatorDenials[index].headers()['x-correlation-id'])
     assert.equal(audit.actor_id, operatorId)
     assert.equal(audit.reason_code, 'denied_role_or_grant')
   }
-  const throttled = await operator.get(route, { headers: {
-    ...caseHeaders, 'X-Forwarded-For': '203.0.113.200',
-  } })
-  assert.equal(throttled.status(), 429,
-    'the eleventh grantless Admin read is limited by verified account ID, despite forged X-Forwarded-For')
-  assert.equal(await readAuditCount(throttled.headers()['x-correlation-id']), 0,
-    'a throttled attempt does not create an additional Payments audit write')
 
   const forgedSellerRequest = await seller.get(route, { headers: {
     ...caseHeaders,
