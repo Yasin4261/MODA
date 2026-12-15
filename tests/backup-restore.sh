@@ -92,7 +92,7 @@ verify_fresh_database_volume() {
   local volume_key
   local volume_created_at
   local volume_created_epoch
-  local earliest_allowed_epoch=$((MODA_BACKUP_RESTORE_STARTED_AT_EPOCH - 30))
+  local earliest_allowed_epoch="$MODA_BACKUP_RESTORE_STARTED_AT_EPOCH"
 
   if ! container_id="$(docker compose ps -q "$service" 2>/dev/null)" ||
     [[ -z "$container_id" || "$container_id" == *$'\n'* ]]; then
@@ -226,9 +226,12 @@ probe_restored_application() {
     probe_run_env+=(--env 'DataProtection__KeyPath=/tmp')
     if ! restored_seed_sellers="$(docker compose exec -T "$database_service" sh -ec '
       export PGPASSWORD="${POSTGRES_PASSWORD:?}"
+      deniz_literal="$(printf "\\047%s\\047" "deniz")"
+      kiyi_literal="$(printf "\\047%s\\047" "kiyi")"
+      approved_literal="$(printf "\\047%s\\047" "Approved")"
       psql --no-psqlrc --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 \
         --host=127.0.0.1 --username="$POSTGRES_USER" --dbname="$1" \
-        --command="SELECT count(*) FROM sellers WHERE \"Id\" IN ('deniz','kiyi') AND \"Status\"='Approved'"
+        --command="SELECT count(*) FROM sellers WHERE \"Id\" IN (${deniz_literal},${kiyi_literal}) AND \"Status\"=${approved_literal}"
     ' sh "$restore_database" 2>/dev/null)"; then
       fail "$application" 'restored Identity seed-row preflight'
     fi
@@ -389,9 +392,10 @@ for index in "${!database_services[@]}"; do
 
   if ! schema_exists="$(docker compose exec -T "$service" sh -ec '
     export PGPASSWORD="${POSTGRES_PASSWORD:?}"
+    schema_name_literal="$(printf "\\047%s\\047" "$1")"
     exec psql --no-psqlrc --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 \
       --host=127.0.0.1 --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" \
-      --command="SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = '$1')"
+      --command="SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = ${schema_name_literal})"
   ' sh "$probe_schema" 2>/dev/null)"; then
     fail "$service" 'synthetic marker schema collision preflight'
   fi
@@ -413,9 +417,10 @@ for index in "${!database_services[@]}"; do
 
   if ! restore_database_exists="$(docker compose exec -T "$service" sh -ec '
     export PGPASSWORD="${POSTGRES_PASSWORD:?}"
+    database_name_literal="$(printf "\\047%s\\047" "$1")"
     exec psql --no-psqlrc --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 \
       --host=127.0.0.1 --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" \
-      --command="SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$1')"
+      --command="SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = ${database_name_literal})"
   ' sh "$restore_database" 2>/dev/null)"; then
     fail "$service" 'restore database collision preflight'
   fi
