@@ -87,6 +87,19 @@ The owner's instruction to request offers is recorded. Prepare comparable applic
 | Seller legal forms, onboarding/KYC, required documents, and support | Pending written offers |
 | Hosted checkout, callback signature/replay rules, reconciliation reports, and sandbox access | Pending technical confirmation and credentials |
 
+### Provider fee allocation during the 0% commission period
+
+The owner's 0% MODA commission decision does not determine who bears the payment provider's processing charges. This remains open for the seller agreement and provider quote. Compare these alternatives:
+
+| Alternative | Effect to compare |
+| --- | --- |
+| MODA absorbs processing fees | Simplest seller and buyer price story, but the platform funds the cost during a zero-commission period. Model a monthly cap and total pilot budget. |
+| Deduct provider fees from boutique proceeds | Keeps MODA's platform commission at 0%, but reduces boutique net proceeds. Disclose the exact basis and refund/chargeback treatment in seller terms. |
+| Split, cap, or temporarily subsidize fees | May help early sellers while controlling platform cost; confirm whether each provider can contractually support it and how accounting will report it. |
+| Add a buyer-facing payment fee | Could recover cost at checkout, but creates a new disclosed price component and may reduce conversion. Do not use without legal and customer research. |
+
+Ask each provider to quote both platform-paid and seller-paid cases where available. Keep the buyer-facing fee out of the initial pilot assumption. Do not implement any fee allocation until the owner approves a written provider offer and matching seller terms. Merchant model, payout timing, return/refund authority and post-year-one commission alternatives are already listed in the financial decision table above; they remain proposals, not approved terms.
+
 Sources: [iyzico Marketplace](https://docs.iyzico.com/urunler/pazaryeri), [iyzico marketplace integration](https://docs.iyzico.com/urunler/pazaryeri/pazaryeri-entegrasyonu), [PayTR Marketplace](https://www.paytr.com/pazaryeri-cozumu), [PayTR platform transfer API](https://dev.paytr.com/platform-transfer-talebi), [ZiraatPay Marketplace](https://www.ziraatpay.com.tr/pos/pos-urunleri/pazaryeri-cozumu), and [ZiraatPay POS FAQ](https://www.ziraatpay.com.tr/sss-zp/Sayfalar/pos.aspx). Public product pages are marketing/technical descriptions, not contractual pricing; reconfirm with each provider before selecting or implementing a live adapter.
 
 The consumer-facing return process must accept notices through the platform and account for the applicable legal deadlines. The Ministry's current guide says the withdrawal period is generally 14 days and sets refund timing and return-shipping conditions; have counsel validate the exact policy, exceptions and MODA's role before checkout copy or automation is finalized. See the [Ministry distance-sales guidance](https://tuketici.ticaret.gov.tr/yayinlar/tuketici-bilgi-rehberi/mesafeli-sozlesmeler-hakkinda-bilgilendirme).
