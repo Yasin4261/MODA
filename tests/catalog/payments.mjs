@@ -614,6 +614,8 @@ try {
   await writeFile('/teststate/captured-payment.json', JSON.stringify({
     attemptId: attempt.attemptId,
     orderId: order.orderId,
+    raceAttemptId: raceRetryAttempt.attemptId,
+    raceOrderId: raceOrder.orderId,
     event: successfulEvent,
     signature: signEvent(successfulEvent),
     offerIds: [deniz.id, kiyi.id],

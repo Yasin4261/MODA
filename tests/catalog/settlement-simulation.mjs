@@ -170,11 +170,13 @@ try {
   assert.equal(returnRequest.status(), 201)
   assert.equal((await returnRequest.json()).status, 'requested')
 
-  // Settlement is a window-wide report. It includes the prior payment fixture and the
-  // two-boutique order whose delivered-line return was created by fulfillment.mjs.
+  // Settlement is a window-wide report. It includes both captured payment fixtures and
+  // the two-boutique order whose delivered-line return was created by fulfillment.mjs.
   const previousPayment = JSON.parse(await readFile('/teststate/captured-payment.json', 'utf8'))
-  assert.ok(previousPayment.orderId !== accepted.orderId && fulfillmentFlow.orderId !== accepted.orderId &&
-    fulfillmentFlow.orderId !== previousPayment.orderId)
+  assert.ok(previousPayment.raceOrderId && previousPayment.raceAttemptId,
+    'the payment fixture records the captured callback-race retry for settlement')
+  assert.equal(new Set([previousPayment.orderId, previousPayment.raceOrderId, fulfillmentFlow.orderId,
+    accepted.orderId]).size, 4, 'the settlement report fixtures refer to four distinct orders')
   const previousAttemptResponse = await fetch(`http://payments:8080/internal/v1/attempts/${previousPayment.attemptId}`, {
     headers: { 'X-Service-Key': process.env.PAYMENTS_KEY, 'X-Moda-Request': '1' },
   })
@@ -182,6 +184,14 @@ try {
   const previousAttempt = await previousAttemptResponse.json()
   assert.equal(previousAttempt.status, 'captured')
   assert.equal(previousAttempt.orderId, previousPayment.orderId)
+  const previousRaceAttemptResponse = await fetch(
+    `http://payments:8080/internal/v1/attempts/${previousPayment.raceAttemptId}`, {
+      headers: { 'X-Service-Key': process.env.PAYMENTS_KEY, 'X-Moda-Request': '1' },
+    })
+  assert.equal(previousRaceAttemptResponse.status, 200)
+  const previousRaceAttempt = await previousRaceAttemptResponse.json()
+  assert.equal(previousRaceAttempt.status, 'captured')
+  assert.equal(previousRaceAttempt.orderId, previousPayment.raceOrderId)
   const fulfillmentAttemptResponse = await fetch(
     `http://payments:8080/internal/v1/attempts/${fulfillmentFlow.paymentAttemptId}`, {
       headers: { 'X-Service-Key': process.env.PAYMENTS_KEY, 'X-Moda-Request': '1' },
@@ -218,7 +228,7 @@ try {
   assert.equal(firstRun.window.endDate, window.endDate)
   assert.equal(firstRun.window.timeZone, 'Europe/Istanbul')
   assert.equal(firstRun.currency, 'TRY')
-  const capturedAttempts = [previousAttempt, fulfillmentAttempt, attempt]
+  const capturedAttempts = [previousAttempt, previousRaceAttempt, fulfillmentAttempt, attempt]
   assert.equal(firstRun.grossCapturedMinor,
     capturedAttempts.reduce((total, item) => total + item.amountMinor, 0))
   assert.equal(firstRun.unallocatedDeliveryMinor,
@@ -229,8 +239,9 @@ try {
   assert.equal(firstRun.providerFees.calculated, false)
   assert.equal(firstRun.providerFees.deducted, false)
   assert.equal(firstRun.moneyTransferExecuted, false)
-  assert.equal(firstRun.orders.length, 3)
+  assert.equal(firstRun.orders.length, 4)
   const previousOrderReport = firstRun.orders.find(order => order.orderId === previousPayment.orderId)
+  const previousRaceOrderReport = firstRun.orders.find(order => order.orderId === previousPayment.raceOrderId)
   const fulfillmentOrderReport = firstRun.orders.find(order => order.orderId === fulfillmentFlow.orderId)
   const settlementOrderReport = firstRun.orders.find(order => order.orderId === accepted.orderId)
   assert.ok(previousOrderReport, 'the weekly report includes the prior captured payment in its window')
@@ -238,6 +249,11 @@ try {
   assert.equal(previousOrderReport.unallocatedDeliveryMinor, previousAttempt.nonSellerAmountMinor)
   assert.equal(previousOrderReport.returnReviewRequired, false,
     'the earlier payment with no return remains unflagged')
+  assert.ok(previousRaceOrderReport, 'the weekly report includes the captured callback-race retry in its window')
+  assert.equal(previousRaceOrderReport.grossCapturedMinor, previousRaceAttempt.amountMinor)
+  assert.equal(previousRaceOrderReport.unallocatedDeliveryMinor, previousRaceAttempt.nonSellerAmountMinor)
+  assert.equal(previousRaceOrderReport.returnReviewRequired, false,
+    'the captured callback-race retry with no return remains unflagged')
   assert.equal(fulfillmentOrderReport?.grossCapturedMinor, fulfillmentAttempt.amountMinor)
   assert.equal(fulfillmentOrderReport?.unallocatedDeliveryMinor, fulfillmentAttempt.nonSellerAmountMinor)
   assert.equal(fulfillmentOrderReport?.returnReviewRequired, true,
