@@ -843,14 +843,16 @@ try {
     const acceptedOrderResponsePromise = anonymous.waitForResponse(response =>
       new URL(response.url()).pathname === '/api/v1/orders' && response.request().method() === 'POST',
     { timeout: 15000 })
-    const orderNavigation = anonymous.waitForURL(url => /^\/orders\/[0-9a-f-]+$/i.test(url.pathname), { timeout: 15000 })
     await anonymous.getByRole('button', { name: 'Reserve stock', exact: true }).click()
     const acceptedOrderResponse = await acceptedOrderResponsePromise
     assert.equal(acceptedOrderResponse.status(), 202, 'the checkout UI submits the quote for stock reservation')
     const acceptedOrder = await acceptedOrderResponse.json()
     conversionOrderId = acceptedOrder.orderId
-    assert.ok(conversionOrderId)
-    await orderNavigation
+    assert.ok(conversionOrderId, 'the accepted order response includes its order ID')
+    checkpoint(`order accepted with an ID; response status=${acceptedOrderResponse.status()}`)
+    await anonymous.waitForURL(url => url.pathname === `/orders/${conversionOrderId}`, { timeout: 15000 })
+    assert.equal(new URL(anonymous.url()).pathname, `/orders/${conversionOrderId}`,
+      'the checkout UI navigates to the accepted order page')
     await anonymous.getByRole('heading', { name: 'Stock reserved', exact: true }).waitFor({ timeout: 20000 })
     await anonymous.getByRole('heading', { name: 'Local sandbox payment', exact: true }).waitFor()
     await anonymous.getByText('This is a local test flow. No real money is charged.', { exact: true }).waitFor()
