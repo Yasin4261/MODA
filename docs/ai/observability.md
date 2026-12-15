@@ -14,7 +14,7 @@ The overlay points services at the collector on the internal Compose network and
 
 For another OTLP destination, set `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_PROTOCOL` (usually `grpc` or `http/protobuf`) in the service environment. Use `OTEL_EXPORTER_OTLP_HEADERS` or the provider's secret mechanism for authentication; never put credentials in the endpoint URL, repository, or an issue. A Collector can also receive OTLP and apply routing, filtering, and retry policy before forwarding data. Export to a non-local destination only when an operator configures it.
 
-`MODA_TELEMETRY_TRACE_RATIO` is a finite value from `0` to `1`; the default is `0.05`. The ratio sampler bases decisions on the trace ID and ignores a remote parent's sampled flag. Use `1` only for short local diagnostics. W3C `traceparent` context is propagated over HTTP. Baggage is not propagated.
+`MODA_TELEMETRY_TRACE_RATIO` is a finite value from `0` to `1`; the default is `0.05`. The ratio sampler bases decisions on the trace ID and ignores a remote parent's sampled flag. Use `1` only for short local diagnostics. W3C `traceparent` context is propagated over HTTP. Baggage is not propagated. Inbound `tracestate` is discarded when each Activity starts and again before it ends, so vendor-specific state is neither forwarded downstream nor exported.
 
 ## Signals and privacy
 
@@ -43,4 +43,4 @@ Set numeric thresholds, routing, and an on-call owner after pilot traffic and su
 
 ## Verification
 
-CI runs `tests/telemetry-safety.sh`. It verifies default Compose has no exporter/collector, the opt-in collector has no published port, OTLP metrics reach it, persisted reservation trace context is valid, and synthetic URL/query/header/body sentinels are absent from exported telemetry.
+CI runs `tests/telemetry-safety.sh`. It verifies default Compose has no exporter/collector, the opt-in collector has no published port, OTLP metrics reach it, persisted reservation trace context is valid, and synthetic URL/query/header/body/`tracestate` sentinels are absent from exported telemetry.
