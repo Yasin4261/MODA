@@ -254,7 +254,19 @@ jobs:
           docker compose up -d --wait
           docker compose run --rm --entrypoint node catalog-test payments-restart.mjs
       - name: Run service-level domain and PostgreSQL adapter tests
-        run: docker compose -f compose.yaml -f compose.service-tests.yaml --profile service-tests run --build --rm service-tests
+        id: service_tests
+        run: |
+          log_file="$RUNNER_TEMP/service-tests.log"
+          set -o pipefail
+          docker compose -f compose.yaml -f compose.service-tests.yaml --profile service-tests run --build --rm service-tests 2>&1 | tee "$log_file"
+      - name: Upload service-test failure diagnostics
+        if: failure() && steps.service_tests.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: service-test-failure
+          path: ${{ runner.temp }}/service-tests.log
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Show service logs on failure
         if: failure()
         run: docker compose logs --no-color
