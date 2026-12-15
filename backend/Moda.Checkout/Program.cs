@@ -7,64 +7,45 @@ using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
 const string localCheckoutAdminKey = "local-checkout-admin-gateway-key-please-rotate-0001";
+const string localCheckoutServiceKey = "local-checkout-service-key";
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
-var serviceKey = builder.Configuration["ServiceKey"];
-if (string.IsNullOrWhiteSpace(serviceKey))
-{
-    if (!builder.Environment.IsDevelopment())
-        throw new InvalidOperationException("ServiceKey must be set outside Development.");
-    serviceKey = "local-checkout-service-key";
-}
-var checkoutAdminKey = builder.Configuration["CheckoutAdminKey"];
-if (string.IsNullOrWhiteSpace(checkoutAdminKey))
-{
-    if (!builder.Environment.IsDevelopment())
-        throw new InvalidOperationException("CheckoutAdminKey must be set outside Development.");
-    checkoutAdminKey = localCheckoutAdminKey;
-}
-if (!builder.Environment.IsDevelopment() && string.Equals(checkoutAdminKey, localCheckoutAdminKey, StringComparison.Ordinal))
-    throw new InvalidOperationException("The local CheckoutAdminKey cannot be used outside Development.");
+var isDevelopment = builder.Environment.IsDevelopment();
+var databasePassword = ServiceSecrets.RequireDatabasePassword(connectionString, isDevelopment);
+var serviceKey = ServiceSecrets.RequireWithDevelopmentDefault("ServiceKey", builder.Configuration["ServiceKey"],
+    localCheckoutServiceKey, isDevelopment);
+var checkoutAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("CheckoutAdminKey",
+    builder.Configuration["CheckoutAdminKey"], localCheckoutAdminKey, isDevelopment,
+    requireMinimumLengthInDevelopment: true);
 var checkoutAdminKeyBytes = Encoding.UTF8.GetBytes(checkoutAdminKey);
-if (checkoutAdminKeyBytes.Length < 32)
-    throw new InvalidOperationException("CheckoutAdminKey must contain at least 32 UTF-8 bytes.");
 var serviceKeyBytesForAdminCheck = Encoding.UTF8.GetBytes(serviceKey);
 if (serviceKeyBytesForAdminCheck.Length == checkoutAdminKeyBytes.Length &&
     CryptographicOperations.FixedTimeEquals(serviceKeyBytesForAdminCheck, checkoutAdminKeyBytes))
     throw new InvalidOperationException("CheckoutAdminKey must differ from ServiceKey.");
 var inventoryUrl = builder.Configuration["InventoryUrl"] ?? throw new InvalidOperationException("InventoryUrl is required.");
-var inventoryKey = builder.Configuration["InventoryKey"] ?? throw new InvalidOperationException("InventoryKey is required.");
+var inventoryKey = ServiceSecrets.Require("InventoryKey", builder.Configuration["InventoryKey"], isDevelopment);
 var catalogUrl = builder.Configuration["CatalogUrl"] ?? throw new InvalidOperationException("CatalogUrl is required.");
 var identityUrl = builder.Configuration["IdentityUrl"] ?? throw new InvalidOperationException("IdentityUrl is required.");
-var identityKey = builder.Configuration["IdentityKey"] ?? throw new InvalidOperationException("IdentityKey is required.");
+var identityKey = ServiceSecrets.Require("IdentityKey", builder.Configuration["IdentityKey"], isDevelopment);
 var paymentsUrl = builder.Configuration["PaymentsUrl"] ?? throw new InvalidOperationException("PaymentsUrl is required.");
-var paymentsKey = builder.Configuration["PaymentsKey"] ?? throw new InvalidOperationException("PaymentsKey is required.");
+var paymentsKey = ServiceSecrets.Require("PaymentsKey", builder.Configuration["PaymentsKey"], isDevelopment);
 var promotionsUrl = builder.Configuration["PromotionsUrl"] ?? throw new InvalidOperationException("PromotionsUrl is required.");
-var promotionsKey = builder.Configuration["PromotionsKey"] ?? throw new InvalidOperationException("PromotionsKey is required.");
-const string localPromotionsKey = "local-promotions-key";
-if (!builder.Environment.IsDevelopment() &&
-    (string.Equals(promotionsKey, localPromotionsKey, StringComparison.Ordinal) ||
-     Encoding.UTF8.GetByteCount(promotionsKey) < 32))
-    throw new InvalidOperationException("PromotionsKey must be a non-local secret of at least 32 bytes outside Development.");
+var promotionsKey = ServiceSecrets.Require("PromotionsKey", builder.Configuration["PromotionsKey"], isDevelopment);
 const string localCheckoutPromotionsKey = "local-checkout-promotions-read-key-please-rotate-0001";
-var checkoutPromotionsKey = builder.Configuration["CheckoutPromotionsKey"];
-if (string.IsNullOrWhiteSpace(checkoutPromotionsKey))
-{
-    if (!builder.Environment.IsDevelopment()) throw new InvalidOperationException("CheckoutPromotionsKey must be set outside Development.");
-    checkoutPromotionsKey = localCheckoutPromotionsKey;
-}
+var checkoutPromotionsKey = ServiceSecrets.RequireWithDevelopmentDefault("CheckoutPromotionsKey",
+    builder.Configuration["CheckoutPromotionsKey"], localCheckoutPromotionsKey, isDevelopment,
+    requireMinimumLengthInDevelopment: true);
 var checkoutPromotionsKeyBytes = Encoding.UTF8.GetBytes(checkoutPromotionsKey);
-if (checkoutPromotionsKeyBytes.Length < 32)
-    throw new InvalidOperationException("CheckoutPromotionsKey must contain at least 32 UTF-8 bytes.");
-if (!builder.Environment.IsDevelopment() && string.Equals(checkoutPromotionsKey, localCheckoutPromotionsKey, StringComparison.Ordinal))
-    throw new InvalidOperationException("The local CheckoutPromotionsKey cannot be used outside Development.");
-if (StringComparer.Ordinal.Equals(checkoutPromotionsKey, serviceKey))
-    throw new InvalidOperationException("CheckoutPromotionsKey must differ from ServiceKey.");
+ServiceSecrets.RequireDistinct(isDevelopment,
+    ("StoreDatabasePassword", databasePassword),
+    ("ServiceKey", serviceKey), ("CheckoutAdminKey", checkoutAdminKey),
+    ("InventoryKey", inventoryKey), ("IdentityKey", identityKey), ("PaymentsKey", paymentsKey),
+    ("PromotionsKey", promotionsKey), ("CheckoutPromotionsKey", checkoutPromotionsKey));
 var simulatorEnabled = builder.Configuration.GetValue("PaymentSimulatorEnabled", false);
-if (simulatorEnabled && !builder.Environment.IsDevelopment())
+if (simulatorEnabled && !isDevelopment)
     throw new InvalidOperationException("The local payment simulator may only be enabled in Development.");
 var options = CheckoutOptions.From(builder.Configuration);
-if (options.SyntheticShippingEnabled && !builder.Environment.IsDevelopment())
+if (options.SyntheticShippingEnabled && !isDevelopment)
     throw new InvalidOperationException("Synthetic delivery fees may only be enabled in Development.");
 
 builder.Services.Configure<JsonOptions>(json => json.SerializerOptions.PropertyNameCaseInsensitive = true);

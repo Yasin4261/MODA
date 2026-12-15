@@ -27,6 +27,45 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Generate isolated Staging smoke-test secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          {
+            for name in \
+              POSTGRES_PASSWORD INVENTORY_PASSWORD IDENTITY_PASSWORD CHECKOUT_PASSWORD \
+              PAYMENTS_PASSWORD FULFILLMENT_PASSWORD PROMOTIONS_PASSWORD \
+              INVENTORY_KEY IDENTITY_KEY CHECKOUT_KEY PROMOTIONS_KEY FULFILLMENT_KEY PAYMENTS_KEY \
+              CHECKOUT_ADMIN_KEY FULFILLMENT_ADMIN_KEY PAYMENTS_ADMIN_KEY \
+              CHECKOUT_PROMOTIONS_KEY PAYMENT_WEBHOOK_SECRET; do
+              printf '%s=%s\n' "$name" "$(openssl rand -hex 32)"
+            done
+            printf 'MODA_PUBLIC_BASE_URL=https://staging.example.test\n'
+            printf 'MODA_EMAIL_FROM_ADDRESS=accounts@example.test\n'
+            printf 'MODA_SMTP_HOST=smtp.example.test\n'
+            printf 'MODA_SMTP_PORT=587\n'
+            printf 'MODA_BOOTSTRAP_ADMIN_EMAIL=admin@example.test\n'
+            printf 'MODA_BOOTSTRAP_ADMIN_PASSWORD=MODA-CI-Admin!%s\n' "$(openssl rand -hex 24)"
+          } > "$RUNNER_TEMP/moda-staging.env"
+      - name: Verify Staging hardening
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -a
+          source "$RUNNER_TEMP/moda-staging.env"
+          set +a
+          compose=(docker compose --env-file "$RUNNER_TEMP/moda-staging.env" --project-name moda-staging-hardening -f compose.yaml -f compose.staging.yaml)
+          "${compose[@]}" config --quiet
+          "${compose[@]}" up --build --wait --wait-timeout 120
+          node tests/staging-security.mjs
+      - name: Stop Staging hardening stack
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/moda-staging.env" ]; then
+            docker compose --env-file "$RUNNER_TEMP/moda-staging.env" --project-name moda-staging-hardening -f compose.yaml -f compose.staging.yaml down --volumes || true
+            rm -f "$RUNNER_TEMP/moda-staging.env"
+          fi
       - name: Validate Compose configuration
         run: docker compose config --quiet
       - name: Build and start the stack
@@ -106,8 +145,12 @@ jobs:
             command_status=${PIPESTATUS[0]}
             return "$command_status"
           }
-          run_logged docker compose run --rm --entrypoint node catalog-test social-links.mjs
+          MODA_RESERVATION_TTL_SECONDS=300 docker compose up -d --force-recreate --wait inventory
           test_status=$?
+          if [ "$test_status" -eq 0 ]; then
+            run_logged docker compose run --rm --entrypoint node catalog-test social-links.mjs
+            test_status=$?
+          fi
           if [ "$test_status" -eq 0 ]; then
             run_logged docker compose restart promotions
             test_status=$?

@@ -3,13 +3,19 @@ using System.Text;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.Services.AddSingleton(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Store")!));
+var isDevelopment = builder.Environment.IsDevelopment();
+var connectionString = builder.Configuration.GetConnectionString("Store")
+    ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
+var databasePassword = ServiceSecrets.RequireDatabasePassword(connectionString, isDevelopment);
+var inventoryKey = ServiceSecrets.Require("InventoryKey", builder.Configuration["InventoryKey"], isDevelopment);
+ServiceSecrets.RequireDistinct(isDevelopment, ("StoreDatabasePassword", databasePassword), ("InventoryKey", inventoryKey));
+builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));
 builder.Services.AddSingleton<IOffers, PostgresOffers>();
 builder.Services.AddSingleton(ReservationOptions.From(builder.Configuration));
 builder.Services.AddSingleton<IReservations, PostgresReservations>();
 builder.Services.AddHostedService<ReservationExpiryWorker>();
 builder.Services.AddHealthChecks();
-var secret = Encoding.UTF8.GetBytes(builder.Configuration["InventoryKey"] ?? throw new InvalidOperationException("Missing InventoryKey"));
+var secret = Encoding.UTF8.GetBytes(inventoryKey);
 var app = builder.Build();
 await Migrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
 app.Use(async (context, next) =>
