@@ -332,6 +332,13 @@ export function AdminAccess({ session, initialTargetUserId = '' }: AdminAccessPr
     const services: SearchableAuditService[] = auditService === 'all'
       ? (Object.keys(access) as SearchableAuditService[]).filter(service => access[service])
       : [auditService]
+    // Aborted requests skip their handlers, so inactive feeds must clear stale loading flags here.
+    const activeServices = new Set(services)
+    for (const service of Object.keys(feeds) as SearchableAuditService[]) {
+      if (activeServices.has(service)) continue
+      const setFeed = feeds[service][1]
+      setFeed(current => current.loading ? { ...current, loading: false } : current)
+    }
     const serviceNames: Record<SearchableAuditService, string> = {
       identity: 'Identity', catalog: 'Catalog', payments: 'Payments', fulfillment: 'Fulfillment',
     }
