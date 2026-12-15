@@ -37,6 +37,7 @@ const catalogDb = new Pool({
 })
 let checkoutDb
 let inventoryDb
+let conversionOrderId
 let disabledOfferState
 let capPrefix
 let capRowsInserted = false
@@ -50,6 +51,29 @@ async function newPage() {
   page.setDefaultTimeout(15000)
   await page.addInitScript(() => localStorage.setItem('moda.language', 'en'))
   return page
+}
+
+async function assertCheckoutResponsiveActions(page, stage, actionNames) {
+  for (const width of [320, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    const pageWidth = await page.evaluate(() => ({ viewport: innerWidth, document: document.documentElement.scrollWidth }))
+    assert.ok(pageWidth.document <= pageWidth.viewport,
+      `${stage} has no horizontal overflow at ${width}px (${JSON.stringify(pageWidth)})`)
+    for (const name of actionNames) {
+      const action = page.getByRole('button', { name, exact: true })
+      await action.waitFor({ state: 'visible' })
+      await action.scrollIntoViewIfNeeded()
+      assert.equal(await action.isEnabled(), true, `${stage} keeps “${name}” enabled at ${width}px`)
+      const bounds = await action.evaluate(element => {
+        const rect = element.getBoundingClientRect()
+        return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+          width: rect.width, viewportWidth: innerWidth, viewportHeight: innerHeight }
+      })
+      assert.ok(bounds.width > 0 && bounds.left >= 0 && bounds.right <= bounds.viewportWidth &&
+        bounds.top < bounds.viewportHeight && bounds.bottom > 0,
+      `${stage} keeps “${name}” visible within the ${width}px viewport (${JSON.stringify(bounds)})`)
+    }
+  }
 }
 
 async function gotoDomContentLoaded(page, target, stage) {
@@ -242,7 +266,14 @@ try {
     }
     assert.equal(link.productPageLoads, saved.productPageLoads)
     assert.equal(link.code, null, 'the raw campaign code is never recoverable from the report')
-    assert.equal(link.confirmedOrders, 0)
+    assert.equal(link.successfulCartAdds, saved.successfulCartAdds)
+    assert.equal(link.quotesCreated, saved.quotesCreated)
+    assert.equal(link.paymentAttemptsStarted, saved.paymentAttemptsStarted)
+    assert.equal(link.paymentAttemptsFailed, saved.paymentAttemptsFailed)
+    assert.equal(link.paymentAttemptsCaptured, saved.paymentAttemptsCaptured)
+    assert.equal(link.confirmedOrders, saved.confirmedOrders)
+    assert.deepEqual(link.purchasedBoutiques, saved.purchasedBoutiques,
+      'source and purchased-boutique aggregates survive a Promotions restart')
     assert.equal(link.categoryId, saved.categoryId)
     assert.equal(link.categoryName, saved.categoryName)
     assert.deepEqual(link.fitVariants, saved.fitVariants, 'aggregate fit counts survive a Promotions service restart')
@@ -709,6 +740,151 @@ try {
     await waitForProductVariant(anonymous, 'M', 'Invalid-link product')
     assert.equal((await invalidProductView).counted, false, 'an invalid campaign code does not block the product or count a load')
 
+    const cartBeforeConversion = await (await anonymous.request.get('/api/v1/cart?lang=en', { headers })).json()
+    assert.equal(cartBeforeConversion.lines.length, 1, 'the inactive-source check leaves one synthetic Kiyi line to clear')
+    const clearCart = await anonymous.request.delete('/api/v1/cart/items/' + kiyiOffer.id, { headers })
+    assert.equal(clearCart.status(), 200)
+    assert.equal((await clearCart.json()).lines.length, 0, 'the conversion journey starts with an empty cart')
+
+    const restoreSource = await inventoryDb.query('UPDATE offers SET is_active=$1 WHERE id=$2 RETURNING is_active',
+      [disabledOfferState.isActive, denizOffer.id])
+    assert.equal(restoreSource.rowCount, 1)
+    assert.equal(restoreSource.rows[0].is_active, true, 'the campaign source offer is active for the synthetic conversion')
+    disabledOfferState = null
+
+    const stockDeadline = Date.now() + 20000
+    let availableKiyi
+    while (Date.now() < stockDeadline) {
+      const stock = await inventoryDb.query('SELECT stock,reserved,is_active FROM offers WHERE id=$1', [kiyiOffer.id])
+      availableKiyi = stock.rows[0]
+      if (availableKiyi?.is_active && availableKiyi.stock > availableKiyi.reserved) break
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+    assert.ok(availableKiyi?.is_active && availableKiyi.stock > availableKiyi.reserved,
+      'the synthetic Kiyi M offer has one sellable unit before checkout')
+
+    const beforeConversionResponse = await seller.request.get('/api/v1/seller/share-links', { headers })
+    assert.equal(beforeConversionResponse.status(), 200)
+    const beforeConversion = (await beforeConversionResponse.json()).items.find(item => item.id === instagram.id)
+    assert.ok(beforeConversion)
+    assert.equal(beforeConversion.confirmedOrders, 0, 'a campaign has no paid conversion before checkout capture')
+
+    const conversionView = waitForViewResponse(anonymous, 'Instagram conversion link')
+    await reloadDomContentLoaded(anonymous, instagram.shareUrl, 'Instagram conversion product')
+    await waitForProductVariant(anonymous, 'M', 'Instagram conversion product')
+    assert.equal((await conversionView).counted, true, 'the conversion shopper opens the active synthetic share link')
+    const conversionSellerRow = anonymous.getByRole('listitem').filter({ hasText: 'Kıyı Studio' })
+    const conversionAdd = anonymous.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v1/cart/items/' + kiyiOffer.id && response.request().method() === 'PUT',
+    { timeout: 15000 })
+    await conversionSellerRow.getByRole('button', { name: 'Add to cart', exact: true }).click()
+    assert.equal((await conversionAdd).status(), 200, 'the shopper adds the purchased boutique offer through the product UI')
+    await conversionSellerRow.getByText('Added to cart.', { exact: true }).waitFor()
+
+    const conversionCart = await (await anonymous.request.get('/api/v1/cart?lang=en', { headers })).json()
+    assert.equal(conversionCart.lines.length, 1)
+    assert.equal(conversionCart.lines[0].sellerId, 'kiyi', 'the selected purchase is from the Kiyi boutique')
+    assert.equal(Object.hasOwn(conversionCart, 'campaignId'), false, 'the cart API keeps internal campaign IDs private')
+    checkoutDb = new Pool({
+      host: 'checkout-db', database: 'checkout', user: 'checkout', password: process.env.CHECKOUT_TEST_DB_PASSWORD,
+    })
+    const conversionAttribution = await checkoutDb.query(
+      'SELECT campaign_id FROM carts WHERE id=$1', [conversionCart.id])
+    assert.equal(conversionAttribution.rows[0]?.campaign_id, instagram.id,
+      'the empty basket captures the opened Instagram campaign on its first successful UI add')
+    const sourceLink = await promotionsDb.query('SELECT seller_id,offer_id FROM share_links WHERE id=$1', [instagram.id])
+    assert.equal(sourceLink.rows[0]?.seller_id, 'deniz', 'the social report belongs to the source Deniz boutique')
+    assert.equal(sourceLink.rows[0]?.offer_id, denizOffer.id)
+
+    await anonymous.goto('/cart')
+    await anonymous.getByRole('heading', { name: 'Delivery address', exact: true }).waitFor()
+    await anonymous.getByRole('button', { name: 'Add address', exact: true }).click()
+    await anonymous.getByLabel('Recipient name').fill('Synthetic Social Shopper')
+    await anonymous.getByLabel('Phone number').fill('+905551112233')
+    await anonymous.getByLabel('City').fill('İstanbul')
+    await anonymous.getByLabel('District').fill('Kadıköy')
+    await anonymous.getByLabel('Neighborhood').fill('Moda')
+    await anonymous.getByLabel('Postal code').fill('34710')
+    await anonymous.getByLabel('Street address').fill('Test Sokak 12')
+    await anonymous.getByLabel('Apartment, floor, or unit').fill('Daire 3')
+    await anonymous.getByLabel('Delivery instructions').fill('Synthetic social checkout')
+    const addressSave = anonymous.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v1/customer/addresses' && response.request().method() === 'POST',
+    { timeout: 15000 })
+    await anonymous.getByRole('button', { name: 'Save address', exact: true }).click()
+    assert.equal((await addressSave).status(), 201, 'the customer saves a delivery address through the cart UI')
+    await anonymous.getByText('Address saved.', { exact: true }).waitFor()
+    await assertCheckoutResponsiveActions(anonymous, 'cart quote action', ['Review quote'])
+
+    const quoteResponsePromise = anonymous.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v1/checkout/quote' && response.request().method() === 'POST',
+    { timeout: 15000 })
+    await anonymous.getByRole('button', { name: 'Review quote', exact: true }).click()
+    const quoteResponse = await quoteResponsePromise
+    assert.equal(quoteResponse.status(), 200, 'the shopper requests a checkout quote through the cart UI')
+    await anonymous.getByRole('heading', { name: 'Checkout quote', exact: true }).waitFor()
+    const savedQuote = await anonymous.evaluate(() => {
+      const entry = Object.entries(sessionStorage).find(([key]) => key.startsWith('moda.checkout.'))
+      return entry ? JSON.parse(entry[1]).quote : null
+    })
+    assert.ok(savedQuote?.quoteId, 'the quote is saved by the storefront')
+    assert.equal(savedQuote.syntheticPricing, true, 'the checkout uses synthetic local pricing')
+    assert.equal(savedQuote.sellerGroups.length, 1)
+    assert.equal(savedQuote.sellerGroups[0].sellerId, 'kiyi', 'the quoted purchase remains under Kiyi')
+    await assertCheckoutResponsiveActions(anonymous, 'cart stock-reservation action', ['Reserve stock'])
+    const quotedCampaignResponse = await seller.request.get('/api/v1/seller/share-links', { headers })
+    assert.equal(quotedCampaignResponse.status(), 200)
+    const quoteReport = (await quotedCampaignResponse.json()).items.find(item => item.id === instagram.id)
+    assert.ok(quoteReport)
+    assert.equal(quoteReport.quotesCreated, beforeConversion.quotesCreated + 1,
+      'the seller aggregate records one newly created quote')
+    assert.equal(quoteReport.confirmedOrders, 0, 'a quote alone does not count as a paid conversion')
+
+    const acceptedOrderResponsePromise = anonymous.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v1/orders' && response.request().method() === 'POST',
+    { timeout: 15000 })
+    await anonymous.getByRole('button', { name: 'Reserve stock', exact: true }).click()
+    const acceptedOrderResponse = await acceptedOrderResponsePromise
+    assert.equal(acceptedOrderResponse.status(), 202, 'the checkout UI submits the quote for stock reservation')
+    await anonymous.waitForURL(url => /^\/orders\/[0-9a-f-]+$/i.test(url.pathname), { timeout: 15000 })
+    const orderPath = new URL(anonymous.url()).pathname
+    conversionOrderId = orderPath.split('/').pop()
+    assert.match(conversionOrderId, /^[0-9a-f-]{36}$/i, 'the checkout UI opens the created order by its ID')
+    checkpoint(`order accepted; response status=${acceptedOrderResponse.status()} order URL verified`)
+    await anonymous.getByRole('heading', { name: 'Stock reserved', exact: true }).waitFor({ timeout: 20000 })
+    await anonymous.getByRole('heading', { name: 'Local sandbox payment', exact: true }).waitFor()
+    await anonymous.getByText('This is a local test flow. No real money is charged.', { exact: true }).waitFor()
+    await assertCheckoutResponsiveActions(anonymous, 'pending-payment Order page', ['Start test payment'])
+
+    const attemptResponsePromise = anonymous.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/v1/orders/${conversionOrderId}/payment-attempts` &&
+      response.request().method() === 'POST', { timeout: 15000 })
+    await anonymous.getByRole('button', { name: 'Start test payment', exact: true }).click()
+    const attemptResponse = await attemptResponsePromise
+    assert.equal(attemptResponse.status(), 200, 'the customer starts a local payment from the order UI')
+    const localAttempt = await attemptResponse.json()
+    assert.equal(localAttempt.provider, 'local_simulator')
+    assert.equal(localAttempt.status, 'pending')
+    assert.equal(localAttempt.amountMinor, savedQuote.payableTotalMinor)
+    await assertCheckoutResponsiveActions(anonymous, 'pending local capture action', ['Simulate successful payment'])
+
+    const pendingPaymentReportResponse = await seller.request.get('/api/v1/seller/share-links', { headers })
+    assert.equal(pendingPaymentReportResponse.status(), 200)
+    const pendingPaymentReport = (await pendingPaymentReportResponse.json()).items.find(item => item.id === instagram.id)
+    assert.equal(pendingPaymentReport.paymentAttemptsStarted, beforeConversion.paymentAttemptsStarted + 1)
+    assert.equal(pendingPaymentReport.paymentAttemptsCaptured, beforeConversion.paymentAttemptsCaptured)
+    assert.equal(pendingPaymentReport.confirmedOrders, 0,
+      'a pending local payment attempt is not reported as a conversion')
+
+    const captureResponsePromise = anonymous.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/v1/orders/${conversionOrderId}/payment-attempts/${localAttempt.attemptId}/simulate` &&
+      response.request().method() === 'POST', { timeout: 15000 })
+    await anonymous.getByRole('button', { name: 'Simulate successful payment', exact: true }).click()
+    const captureResponse = await captureResponsePromise
+    assert.equal(captureResponse.status(), 200, 'the customer captures the local payment through the order UI')
+    await anonymous.getByRole('heading', { name: 'Order confirmed', exact: true }).waitFor({ timeout: 20000 })
+    checkpoint('synthetic share-link checkout and local capture completed')
+
     const otherSeller = await newPage()
     checkpoint('second seller sign-in started')
     await signInPage(otherSeller, 'kiyi', process.env.MODA_KIYI_PASSWORD || 'kiyi-local')
@@ -723,8 +899,8 @@ try {
 
     const finalReport = await (await seller.request.get('/api/v1/seller/share-links', { headers })).json()
     const finalLink = finalReport.items.find(item => item.id === instagram.id)
-    assert.equal(finalLink.productPageLoads, 3,
-      'the initial link, selected-size reload and sign-in return count as raw page loads; no visitor profile is created')
+    assert.equal(finalLink.productPageLoads, 4,
+      'the initial link, selected-size reload, sign-in return and conversion visit count as raw page loads')
     assert.equal(finalLink.categoryId, categorySnapshot.categoryId, 'the stable category ID survives a localized category edit')
     assert.equal(finalLink.categoryName, 'Pantolon', 'the report retains the category label captured when the campaign was created')
     const fitBySize = Object.fromEntries(finalLink.fitVariants.map(item => [item.variantLabel, item]))
@@ -732,7 +908,26 @@ try {
     assert.equal(fitBySize.M?.sizeSelections, 3, 'size selection counts are grouped under the selected M variant')
     assert.equal(fitBySize.S?.measurementGuideOpens, 3, 'guide opens are grouped under the selected S variant')
     assert.equal(fitBySize.M?.measurementGuideOpens, 3, 'guide opens are grouped under the selected M variant')
-    assert.equal(finalLink.confirmedOrders, 0, 'page visits before a captured/confirmed order do not become conversions')
+    assert.equal(finalLink.successfulCartAdds, 2, 'the seller aggregate records both first-touch cart additions')
+    assert.equal(finalLink.quotesCreated, 1, 'the seller aggregate records the newly created quote once')
+    assert.equal(finalLink.paymentAttemptsStarted, 1, 'the seller aggregate records the local attempt once')
+    assert.equal(finalLink.paymentAttemptsFailed, 0)
+    assert.equal(finalLink.paymentAttemptsCaptured, 1, 'the local capture is counted once')
+    assert.equal(finalLink.confirmedOrders, 1, 'a captured and confirmed order becomes one seller-report conversion')
+    const purchasedKiyi = finalLink.purchasedBoutiques.find(item => item.sellerId === 'kiyi')
+    assert.equal(purchasedKiyi?.confirmedOrders, 1, 'the report attributes the purchased seller order to Kiyi')
+    assert.equal(finalLink.purchasedBoutiques.length, 1, 'the converted campaign has one purchased boutique aggregate')
+    assert.equal(finalLink.purchasedBoutiques.some(item => item.sellerId === 'deniz'), false,
+      'the source Deniz boutique remains distinct from the purchased Kiyi boutique')
+    const finalReportText = JSON.stringify(finalReport)
+    assert.equal(finalReportText.includes(instagramCode), false, 'the seller report never exposes the raw campaign code')
+    assert.equal(finalReportText.includes(accountEmail), false, 'the seller report never exposes the customer email')
+    assert.equal(finalReportText.includes('Synthetic Social Shopper'), false, 'the seller report never exposes the customer name')
+    assert.equal(finalReportText.includes('+905551112233'), false, 'the seller report never exposes the customer phone')
+    assert.equal(finalReportText.includes('Test Sokak 12'), false, 'the seller report never exposes the customer address')
+    assert.equal(finalReportText.includes(conversionOrderId), false, 'the seller report never exposes the order ID')
+    assert.equal(/customerId|customerName|orderId|orderNumber|@example\.test/i.test(finalReportText), false,
+      'the seller report contains no customer or order identity fields')
     assert.equal(finalLink.fitVariantsHasMore, false)
     assert.equal(finalLink.fitVariantsOmitted, 0)
     const revokedLink = finalReport.items.find(item => item.id === tiktok.id)
@@ -740,6 +935,11 @@ try {
     await writeFile('/teststate/social-links.json', JSON.stringify({
       linkId: instagram.id, productPageLoads: finalLink.productPageLoads, codeDigest,
       categoryId: finalLink.categoryId, categoryName: finalLink.categoryName, fitVariants: finalLink.fitVariants,
+      successfulCartAdds: finalLink.successfulCartAdds, quotesCreated: finalLink.quotesCreated,
+      paymentAttemptsStarted: finalLink.paymentAttemptsStarted,
+      paymentAttemptsFailed: finalLink.paymentAttemptsFailed,
+      paymentAttemptsCaptured: finalLink.paymentAttemptsCaptured,
+      confirmedOrders: finalLink.confirmedOrders, purchasedBoutiques: finalLink.purchasedBoutiques,
     }), 'utf8')
     capPrefix = 'cap-' + runId
     const capRows = await promotionsDb.query(`
