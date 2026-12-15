@@ -72,7 +72,10 @@ jobs:
         run: docker compose config --quiet
       - name: Record isolated database volume start
         shell: bash
-        run: echo "MODA_BACKUP_RESTORE_STARTED_AT_EPOCH=$(date -u +%s)" >> "$GITHUB_ENV"
+        run: |
+          echo "MODA_BACKUP_RESTORE_STARTED_AT_EPOCH=$(date -u +%s)" >> "$GITHUB_ENV"
+          # Volume timestamps are whole-second; keep strict freshness checks deterministic.
+          sleep 2
       - name: Build and start the stack
         run: docker compose up --build --wait --wait-timeout 60
       - name: Verify storefront, catalog, and database

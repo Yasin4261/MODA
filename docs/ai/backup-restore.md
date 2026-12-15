@@ -20,16 +20,17 @@ Each container supplies its own `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PA
 
 ## Run the synthetic rehearsal
 
-Use a fresh, isolated Compose project for each rehearsal. The script requires a unique `COMPOSE_PROJECT_NAME` beginning with `moda-backup-restore-`, `MODA_BACKUP_RESTORE_CONFIRM_SYNTHETIC_ONLY=YES`, and `MODA_BACKUP_RESTORE_STARTED_AT_EPOCH` captured immediately before that project's `docker compose up`. Set the project name to an unused suffix for each run, and set the confirmation only when every source database contains synthetic Development data. The rehearsal verifies all seven source database containers belong to that exact Compose project and each has exactly its expected named volume at `/var/lib/postgresql/data`. It rejects bind mounts, anonymous volumes, extra mounts, mismatched Compose volume labels, and volumes not created strictly after the recorded Compose start time. This also prevents a reused old project volume from being rehearsed when the timestamp is captured correctly. The project name gives the run separate database volumes; choose unused loopback ports if another Compose project is running. The rehearsal requires the shared `/teststate` fixture files produced by the synthetic Compose journeys: `product-details-social.json`, `social-links.json`, and `pilot-restart.json`. A fresh `docker compose up` alone does not create these files. Run the existing journey suite first; in CI, place this rehearsal after `payments-restart.mjs`. The script checks fixture presence before changing any source database and fails closed when a fixture is missing.
+Use a fresh, isolated Compose project for each rehearsal. The script requires a unique `COMPOSE_PROJECT_NAME` beginning with `moda-backup-restore-`, `MODA_BACKUP_RESTORE_CONFIRM_SYNTHETIC_ONLY=YES`, and `MODA_BACKUP_RESTORE_STARTED_AT_EPOCH` captured before that project's `docker compose up`. Since Docker reports volume creation timestamps at whole-second precision, wait at least two seconds after capturing the epoch before starting the project; the script then rejects every volume whose timestamp is not strictly later. Set the project name to an unused suffix for each run, and set the confirmation only when every source database contains synthetic Development data. The rehearsal verifies all seven source database containers belong to that exact Compose project and each has exactly its expected named volume at `/var/lib/postgresql/data`. It rejects bind mounts, anonymous volumes, extra mounts, mismatched Compose volume labels, and volumes not created strictly after the recorded Compose start time. This also prevents a reused old project volume from being rehearsed when the timestamp is captured correctly. The project name gives the run separate database volumes; choose unused loopback ports if another Compose project is running. The rehearsal requires the shared `/teststate` fixture files produced by the synthetic Compose journeys: `product-details-social.json`, `social-links.json`, and `pilot-restart.json`. A fresh `docker compose up` alone does not create these files. Run the existing journey suite first; in CI, place this rehearsal after `payments-restart.mjs`. The script checks fixture presence before changing any source database and fails closed when a fixture is missing.
 
 ```sh
 export COMPOSE_PROJECT_NAME="moda-backup-restore-$(date -u +%Y%m%d%H%M%S)-$$"
 export MODA_BACKUP_RESTORE_CONFIRM_SYNTHETIC_ONLY=YES
 export MODA_BACKUP_RESTORE_STARTED_AT_EPOCH="$(date -u +%s)"
+# Docker volume timestamps are whole-second; preserve a two-second gap for the strict freshness check.
+sleep 2
 export STOREFRONT_PORT=5174
 export CATALOG_PORT=5081
 export MODA_MAIL_PORT=8026
-# Capture the timestamp before starting this fresh project.
 docker compose up --build -d
 docker compose build catalog-test
 # Populate the shared fixtures with the synthetic Compose journey suite.
