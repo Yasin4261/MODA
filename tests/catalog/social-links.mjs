@@ -38,6 +38,7 @@ const catalogDb = new Pool({
 let checkoutDb
 let inventoryDb
 let conversionOrderId
+let conversionPaymentAttemptId
 let disabledOfferState
 let capPrefix
 let capRowsInserted = false
@@ -875,6 +876,7 @@ try {
     assert.equal(localAttempt.provider, 'local_simulator')
     assert.equal(localAttempt.status, 'pending')
     assert.equal(localAttempt.amountMinor, savedQuote.payableTotalMinor)
+    conversionPaymentAttemptId = localAttempt.attemptId
     await assertCheckoutResponsiveActions(anonymous, 'pending local capture action', ['Simulate successful payment'])
 
     const pendingPaymentReportResponse = await seller.request.get('/api/v1/seller/share-links', { headers })
@@ -949,6 +951,7 @@ try {
       paymentAttemptsFailed: finalLink.paymentAttemptsFailed,
       paymentAttemptsCaptured: finalLink.paymentAttemptsCaptured,
       confirmedOrders: finalLink.confirmedOrders, purchasedBoutiques: finalLink.purchasedBoutiques,
+      conversionOrderId, conversionPaymentAttemptId,
     }), 'utf8')
     capPrefix = 'cap-' + runId
     const capRows = await promotionsDb.query(`
