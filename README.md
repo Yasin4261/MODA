@@ -22,7 +22,7 @@ Nginx forwards same-origin API requests to Catalog. Catalog reads matching publi
 
 Browse as a visitor or select **Sign in**. Compose enables development-only staff accounts. Use `admin` with `admin-local` to publish a product with comma-separated sizes. Use `deniz` with `deniz-local` and `kiyi` with `kiyi-local` to list the same size from separate boutiques. Sign out and search by product name to compare both offers. Sellers can update their own prices and stock. A stale version or mismatched owner returns a conflict and preserves the stored offer.
 
-Each service applies numbered SQL migrations at startup. The initial migrations preserve the three starter products. The service databases persist across `docker compose down`. The payment simulator and synthetic shipping are opt-in local test fixtures, disabled by default and blocked outside Development. The TRY 60 per-boutique amount is a synthetic test fee, not a carrier quote or production rate. Delivery amounts are shown separately and remain unallocated in seller settlement until the fee bearer is decided. Neither fixture accepts live money or enables a real pilot.
+Development services apply their numbered SQL migrations automatically at startup. Staging and Production services never apply schema changes during normal startup: run each service once with `--migrate` before starting the applications. Migration history is recorded in the owning database in the same transaction as its SQL. The initial migrations preserve the three starter products. The service databases persist across `docker compose down`. The payment simulator and synthetic shipping are opt-in local test fixtures, disabled by default and blocked outside Development. The TRY 60 per-boutique amount is a synthetic test fee, not a carrier quote or production rate. Delivery amounts are shown separately and remain unallocated in seller settlement until the fee bearer is decided. Neither fixture accepts live money or enables a real pilot.
 
 ### Managed accounts
 
@@ -65,11 +65,17 @@ MODA_BOOTSTRAP_ADMIN_EMAIL=admin@example.com
 MODA_BOOTSTRAP_ADMIN_NAME=MODA Administrator
 EOF
 printf 'MODA_BOOTSTRAP_ADMIN_PASSWORD=!%s\n' "$(openssl rand -base64 48)" >> .env.staging.local
-docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml config --quiet
-docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml up --build -d --wait
+compose=(docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml)
+"${compose[@]}" config --quiet
+"${compose[@]}" build api checkout fulfillment identity inventory payments promotions storefront
+"${compose[@]}" up -d --wait db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db
+for service in api checkout fulfillment identity inventory payments promotions; do
+  "${compose[@]}" run --rm --no-deps "$service" --migrate
+done
+"${compose[@]}" up -d --wait
 ```
 
-The required secret names are the seven database passwords and eleven service/admin/webhook keys shown in the generation loop. `MODA_PUBLIC_BASE_URL`, `MODA_EMAIL_FROM_ADDRESS`, `MODA_SMTP_HOST`, `MODA_SMTP_PORT`, and `MODA_BOOTSTRAP_ADMIN_EMAIL` are also required. Set `MODA_BOOTSTRAP_ADMIN_PASSWORD` for the initial Admin creation, then remove it after confirming access; Staging Compose allows later restarts without it. Configure SMTP credentials when the relay requires them. Put a TLS reverse proxy in front of the loopback-bound storefront and use its HTTPS origin for `MODA_PUBLIC_BASE_URL`. Staging disables payment and shipping simulators, does not start Mailpit or the catalog test fixture, removes development demo passwords and the MFA fixture secret, and requires secure session cookies. Persist the Identity data-protection volume and keep the same Compose project name across deploys.
+The required secret names are the seven database passwords and eleven service/admin/webhook keys shown in the generation loop. The staging command starts only PostgreSQL first, builds service images, applies each service's migrations, then starts the application stack. If a migration fails, stop before application startup; the failing database transaction is rolled back, while earlier service databases may already have advanced. Use a compatible fix-forward migration or restore the approved backup if compatibility cannot be maintained. `MODA_PUBLIC_BASE_URL`, `MODA_EMAIL_FROM_ADDRESS`, `MODA_SMTP_HOST`, `MODA_SMTP_PORT`, and `MODA_BOOTSTRAP_ADMIN_EMAIL` are also required. Set `MODA_BOOTSTRAP_ADMIN_PASSWORD` for the initial Admin creation, then remove it after confirming access; Staging Compose allows later restarts without it. Configure SMTP credentials when the relay requires them. Put a TLS reverse proxy in front of the loopback-bound storefront and use its HTTPS origin for `MODA_PUBLIC_BASE_URL`. Staging disables payment and shipping simulators, does not start Mailpit or the catalog test fixture, removes development demo passwords and the MFA fixture secret, and requires secure session cookies. Persist the Identity data-protection volume and keep the same Compose project name across deploys.
 
 ### Bilingual catalog
 

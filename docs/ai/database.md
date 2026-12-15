@@ -21,7 +21,23 @@ The [entity model in the root README](../../README.md#postgresql-database-plan) 
 
 ## Schema operations
 
-Catalog and Inventory apply numbered SQL migrations through Npgsql and record successful versions inside the same transaction. Test each service migration against a clean PostgreSQL database and an upgrade from the previous release. Prefer additive changes for rolling deployment, then remove obsolete columns in a later release after the application and data are verified. Check backup restoration before releasing order and payment workflows. Define retention and deletion rules for addresses, audit events, and financial records before production.
+All seven services apply numbered SQL migrations through their service-owned Npgsql migration runner and record successful filenames in that database's history table in the same transaction. Development startup keeps automatic migration for the local Compose workflow. Staging and Production startup must be read-only with respect to schema: normal startup verifies that the service history table exists and contains every SQL migration shipped with the running image, then fails closed with a `--migrate` instruction if anything is missing. Extra history entries are allowed so an older application image can continue to run against a newer additive schema.
+
+Run `dotnet <service-assembly>.dll --migrate` or the matching Compose one-off command as a controlled deployment step after the owning PostgreSQL database is healthy and before starting application services. The `--migrate` mode accepts no other command-line arguments, needs only service database configuration, and exits after applying migrations; it does not start HTTP hosting, background workers, or Identity seed logic. Each service keeps its existing transaction and advisory lock:
+
+| Service | Migration history table | Existing advisory lock |
+| --- | --- | --- |
+| Catalog API | `schema_versions` | 781925 |
+| Checkout | `checkout_schema_versions` | 781927 |
+| Fulfillment | `fulfillment_schema_versions` | 781934 |
+| Identity | `identity_schema_versions` | 781926 |
+| Inventory | `schema_versions` | 781925 |
+| Payments | `payments_schema_versions` | 781930 |
+| Promotions | `schema_versions` | 781925 |
+
+Catalog API, Inventory, and Promotions share the runner and table name, but each has an independent database. A failed migration exits nonzero and rolls back that service database's migration transaction. Since the seven databases are independent, a later service failure can leave earlier databases migrated; stop the application rollout, then fix forward with compatible additive migrations or restore the approved backup if compatibility cannot be preserved. Do not add automatic destructive/down migrations.
+
+CI checks every packaged service image with an empty-database install, a non-Development startup that fails with the exact missing-history error and creates no relations, and an upgrade from the exact base commit's SQL migration files. For the upgrade, CI mounts the base revision's SQL files at `/app/Migrations:ro`, applies that exact set with the current packaged migrator, then runs the current packaged migrations and checks exact history filenames. Every SQL migration already present at the base revision is immutable: CI rejects edits, deletions, and renames, allowing only additive migration files. When no SQL migration filename or content differs from base, the upgrade case verifies idempotency against the exact base set; it is not a synthetic prior-release simulation. CI also migrates its isolated Staging databases before starting Staging apps. Prefer additive expand-and-contract changes for rolling deployment, then remove obsolete columns in a later release after the application and data are verified. Check backup restoration before releasing order and payment workflows. Define retention and deletion rules for addresses, audit events, and financial records before production.
 
 The first schema deliverable is a seeded catalog that preserves the current API contract and demonstrates multiple offers for one variant. Verify stable browse pagination, unique seller SKUs, and independent stock and price per seller.
 
