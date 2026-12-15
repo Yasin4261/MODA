@@ -35,6 +35,7 @@ async function newTestPage(options = {}) {
   const page = await browser.newPage({ baseURL, ...options })
   page.setDefaultTimeout(requestTimeoutMs)
   page.setDefaultNavigationTimeout(requestTimeoutMs)
+  page.request.setDefaultTimeout(requestTimeoutMs)
   return page
 }
 
@@ -341,9 +342,12 @@ try {
   }
 
   await customer.goto(`/orders/${order.orderId}`, { waitUntil: 'domcontentloaded' })
+  await checkpoint('customer order page loaded')
   await customer.getByRole('heading', { name: 'Stock reserved', exact: true }).waitFor()
+  await checkpoint('reserved order heading visible')
   const localPaymentPanel = customer.locator('.local-payment')
   await localPaymentPanel.getByText('This is a local test flow. No real money is charged.', { exact: true }).waitFor()
+  await checkpoint('local simulator panel visible')
 
   const firstUiAttempt = await startLocalPaymentFromOrderPage(customer, order.orderId)
   await checkpoint('first local payment attempt started')
@@ -368,18 +372,24 @@ try {
   const createAttempt = () => customer.request.post(`/api/v1/orders/${order.orderId}/payment-attempts`, {
     headers: { ...headers, 'Idempotency-Key': attemptKey },
   })
+  await checkpoint('checking idempotent payment attempt replay')
   const replayResponse = await createAttempt()
+  await checkpoint('idempotent payment attempt replay returned')
   assert.equal(replayResponse.status(), 200)
   assert.equal((await replayResponse.json()).attemptId, firstAttempt.attemptId, 'same-key payment attempt replay returns one attempt')
 
+  await checkpoint('simulating a declined payment attempt')
   const failedSimulation = await simulateLocalPaymentFromOrderPage(
     customer, order.orderId, firstAttempt.attemptId, 'failure')
+  await checkpoint('declined payment simulation returned')
   assert.equal(failedSimulation.status, 'processed', 'a failed sandbox attempt is recorded without changing the order')
   await localPaymentPanel.getByRole('status').filter({
     hasText: 'Simulated payment failed. You can retry the attempt.',
   }).waitFor()
+  await checkpoint('decline confirmation is visible')
   const failedReplay = await customer.request.post(
     `/api/v1/orders/${order.orderId}/payment-attempts/${firstAttempt.attemptId}/simulate-failure`, { headers })
+  await checkpoint('declined payment replay returned')
   assert.equal(failedReplay.status(), 200)
   assert.equal((await failedReplay.json()).eventId, failedSimulation.eventId, 'retrying a lost failure response replays the same local event')
   const stillPayable = await waitForOrder(customer, order.orderId, ['awaiting_payment', 'confirmed'])
