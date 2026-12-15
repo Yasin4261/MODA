@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Moda.Infrastructure;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -90,7 +92,7 @@ builder.Services.AddHttpClient<ICampaignAttributionValidator, CampaignAttributio
     client.Timeout = TimeSpan.FromSeconds(5);
     client.DefaultRequestHeaders.Add("X-Service-Key", promotionsKey);
 });
-builder.Services.AddHealthChecks();
+builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 builder.Services.AddHostedService<ReservationWorker>();
 
 var app = builder.Build();
@@ -99,7 +101,8 @@ var checkoutAdminKeyBytesForAuth = Encoding.UTF8.GetBytes(checkoutAdminKey);
 
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path == "/health" && HttpMethods.IsGet(context.Request.Method))
+    if ((context.Request.Path == "/health" || context.Request.Path == "/ready") &&
+        HttpMethods.IsGet(context.Request.Method))
     {
         await next();
         return;
@@ -159,7 +162,8 @@ app.Use(async (context, next) =>
     }
 });
 
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
+app.MapHealthChecks("/ready");
 
 app.MapGet("/api/v1/cart", async (
     string? lang,
