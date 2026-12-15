@@ -7,6 +7,7 @@ using Moda.Promotions;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+ModaTelemetry.Configure(builder, "moda-promotions");
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
 var isDevelopment = builder.Environment.IsDevelopment();

@@ -7,6 +7,7 @@ using Moda.Payments;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+ModaTelemetry.Configure(builder, "moda-payments");
 const string localPaymentsAdminKey = "local-payments-admin-gateway-key-please-rotate-0001";
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");

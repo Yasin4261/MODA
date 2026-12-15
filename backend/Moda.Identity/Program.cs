@@ -18,6 +18,7 @@ using Npgsql;
 using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
+ModaTelemetry.Configure(builder, "moda-identity");
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
 var isDevelopment = builder.Environment.IsDevelopment();

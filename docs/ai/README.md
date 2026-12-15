@@ -14,6 +14,7 @@ Use the [project brief](project-brief.md) and [open decisions](decisions.md) to 
 | Delivery totals, payment attempts and late confirmations | [Proposed payment contract](payment-milestone.md) |
 | Issues, branching, pull requests and releases | [GitHub workflow](github-workflow.md) |
 | Testing, release and operations | [Delivery and verification](delivery.md) |
+| Metrics, tracing and telemetry safety | [Observability](observability.md) |
 | Implementation order and acceptance | [Roadmap](roadmap.md) |
 | Market position and social-boutique pilot | [Competitive position](competitive-position.md) |
 | Synthetic share-link contract and external pilot gates | [Social campaigns](social-campaigns.md) |

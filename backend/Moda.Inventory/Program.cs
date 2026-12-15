@@ -5,6 +5,7 @@ using System.Text;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+ModaTelemetry.Configure(builder, "moda-inventory");
 var isDevelopment = builder.Environment.IsDevelopment();
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");

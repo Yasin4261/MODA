@@ -8,6 +8,7 @@ using Moda.Checkout;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+ModaTelemetry.Configure(builder, "moda-checkout", includeCheckoutWorker: true);
 const string localCheckoutAdminKey = "local-checkout-admin-gateway-key-please-rotate-0001";
 const string localCheckoutServiceKey = "local-checkout-service-key";
 var connectionString = builder.Configuration.GetConnectionString("Store")
