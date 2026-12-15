@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Moda.Infrastructure;
 using System.Security.Cryptography;
 using System.Text;
 using Npgsql;
@@ -14,13 +16,13 @@ builder.Services.AddSingleton<IOffers, PostgresOffers>();
 builder.Services.AddSingleton(ReservationOptions.From(builder.Configuration));
 builder.Services.AddSingleton<IReservations, PostgresReservations>();
 builder.Services.AddHostedService<ReservationExpiryWorker>();
-builder.Services.AddHealthChecks();
+builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 var secret = Encoding.UTF8.GetBytes(inventoryKey);
 var app = builder.Build();
 await Migrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path != "/health" &&
+    if (context.Request.Path != "/health" && context.Request.Path != "/ready" &&
         !CryptographicOperations.FixedTimeEquals(secret, Encoding.UTF8.GetBytes(context.Request.Headers["X-Service-Key"].ToString())))
     {
         context.Response.StatusCode = 401;
@@ -28,7 +30,8 @@ app.Use(async (context, next) =>
     }
     await next();
 });
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
+app.MapHealthChecks("/ready");
 app.MapPost("/offers/query", (Guid[] variants, IOffers offers) => offers.Read(variants));
 app.MapPost("/internal/v1/offers/lookup", async (OfferLookupRequest input, IReservations reservations) =>
 {
