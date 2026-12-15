@@ -40,6 +40,45 @@ const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 let adminId
 let operatorId
 let ui
+const heldAdminAuditRoutes = []
+const initialAdminAuditServicesPending = new Set()
+let resolveInitialAdminAuditServicesPending
+const initialAdminAuditServicesArePending = new Promise(resolve => {
+  resolveInitialAdminAuditServicesPending = resolve
+})
+
+async function holdInitialAdminAuditRequest(service, route) {
+  let release
+  let finished
+  const gate = new Promise(resolve => { release = resolve })
+  const completed = new Promise(resolve => { finished = resolve })
+  heldAdminAuditRoutes.push({ release, completed })
+  initialAdminAuditServicesPending.add(service)
+  if (initialAdminAuditServicesPending.has('identity') && initialAdminAuditServicesPending.has('catalog'))
+    resolveInitialAdminAuditServicesPending()
+  await gate
+  try { await route.abort('failed') } catch {}
+  finished()
+}
+
+async function releaseHeldAdminAuditRoutes() {
+  const pending = [...heldAdminAuditRoutes]
+  pending.forEach(item => item.release())
+  await Promise.all(pending.map(item => item.completed))
+}
+
+async function waitForInitialAdminAuditServices(timeoutMs = 10_000) {
+  let timeout
+  try {
+    await Promise.race([
+      initialAdminAuditServicesArePending,
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(
+        new Error('Identity and Catalog audit requests did not both enter the pending state')), timeoutMs) }),
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
+}
 
 const paymentFilters = {
   action: 'payment-exception-list-read', targetType: 'payment-exception-list', correlationId: runId,
@@ -388,6 +427,8 @@ try {
 
   const uiContext = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
   ui = uiContext
+  await ui.route('**/api/v1/admin/audit-events*', route => holdInitialAdminAuditRequest('identity', route))
+  await ui.route('**/api/v1/admin/catalog/audit-events*', route => holdInitialAdminAuditRequest('catalog', route))
   await signInPage(ui, 'operator', process.env.MODA_OPERATOR_PASSWORD || 'operator-local')
   const browserSessionResponse = await ui.request.get('/api/v1/auth/session')
   assert.equal(browserSessionResponse.status(), 200, 'the signed-in browser session remains available')
@@ -411,7 +452,11 @@ try {
     }))
     assert.fail(`Admin service filters did not render after the browser session returned both grants: ${JSON.stringify(pageDiagnostics)}`)
   }
-  await serviceSelect.selectOption('payments')
+  assert.equal(await serviceSelect.inputValue(), 'all', 'the audit workspace starts with all permitted services selected')
+  await waitForInitialAdminAuditServices()
+  const searchButton = workspace.getByRole('button', { name: 'Search audit events', exact: true })
+  assert.equal(await searchButton.isDisabled(), true,
+    'pending Identity and Catalog searches keep the All-services search disabled')
   const caseReferenceInput = workspace.getByLabel('Support case reference', { exact: true })
   await caseReferenceInput.fill('ORDER.4111.1111.1111.1111')
   assert.equal(await caseReferenceInput.evaluate(input => input.validity.valid), false,
@@ -423,7 +468,16 @@ try {
   await workspace.getByLabel('Actor user ID', { exact: true }).fill(guidCustomerActor)
   await workspace.getByLabel('Action', { exact: true }).fill('order-timeline-read')
   await workspace.getByLabel('Target type', { exact: true }).fill('order')
-  await workspace.getByRole('button', { name: 'Search audit events', exact: true }).click()
+  await serviceSelect.selectOption('payments')
+  await ui.waitForFunction(() => {
+    const button = Array.from(document.querySelectorAll('button'))
+      .find(element => element.textContent?.trim() === 'Search audit events')
+    return Boolean(button && !button.disabled)
+  }, undefined, { timeout: 10_000 })
+  assert.equal(await searchButton.isDisabled(), false,
+    'switching to Payments clears loading from the canceled Identity and Catalog feeds when required filters are filled')
+  await releaseHeldAdminAuditRoutes()
+  await searchButton.click()
   await workspace.getByRole('heading', { name: 'Payments audit events', exact: true }).waitFor()
   await workspace.locator('.admin-audit-table').waitFor()
   const paymentAuditTable = workspace.locator('.admin-audit-table')
@@ -478,6 +532,7 @@ try {
   console.log(`::error title=Admin service audit search failed::${annotation}`)
   throw error
 } finally {
+  await releaseHeldAdminAuditRoutes()
   await Promise.all([paymentsDb.end(), fulfillmentDb.end()])
   await Promise.all([admin.dispose(), operator.dispose(), customer.dispose(), anonymous.dispose()])
   await ui?.close()
