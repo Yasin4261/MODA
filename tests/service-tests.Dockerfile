@@ -2,6 +2,7 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0
 
 WORKDIR /src
 
+COPY global.json ./
 COPY backend/Infrastructure/ backend/Infrastructure/
 COPY backend/Moda.Checkout/ backend/Moda.Checkout/
 COPY backend/Moda.Inventory/ backend/Moda.Inventory/
