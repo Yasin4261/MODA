@@ -918,7 +918,11 @@ try {
     'Fulfillment copies the Checkout provenance onto each request')
 
   const returnSnapshotBeforeReads = await readReturnSnapshot(accepted.orderId)
-  const caseReference = `CASE-${randomUUID().replaceAll('-', '').slice(0, 24)}`
+  const caseReferenceSuffix = randomUUID().replaceAll('-', '').slice(0, 24)
+    .replace(/\d/g, digit => String.fromCharCode(71 + Number(digit)))
+  const caseReference = `CASE-${caseReferenceSuffix}`
+  assert.match(caseReference, /^CASE-[a-p]{24}$/i,
+    'synthetic case references stay alphabetic and cannot resemble a payment number')
   const caseHeaders = { ...headers, 'X-Moda-Case-Reference': caseReference,
     'X-Moda-Reason-Code': 'synthetic_return_review' }
   const adminPage = await newPage()
