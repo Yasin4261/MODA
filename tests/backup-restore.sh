@@ -22,8 +22,18 @@ cleanup_failed=0
 
 fail() {
   printf 'Backup/restore rehearsal failed for %s at %s.\n' "$1" "$2" >&2
+  printf '::error title=Backup/restore rehearsal failed::Backup/restore rehearsal failed for %s at %s.\n' "$1" "$2" >&2
   exit 1
 }
+
+unexpected_shell_failure() {
+  local original_status=$?
+  trap - ERR
+  printf '::error title=Backup/restore rehearsal failed::Unexpected shell command failure during the backup/restore rehearsal.\n' >&2
+  exit "$original_status"
+}
+
+trap unexpected_shell_failure ERR
 
 probe_container_has_run_identity() {
   local container_id="$1"
