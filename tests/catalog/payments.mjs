@@ -15,8 +15,13 @@ const paymentsKey = process.env.PAYMENTS_KEY
 const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET
 assert.ok(paymentsKey, 'PAYMENTS_KEY is required for internal local payment tests')
 assert.ok(webhookSecret && Buffer.byteLength(webhookSecret) >= 32, 'PAYMENT_WEBHOOK_SECRET must contain at least 32 bytes')
+const requestTimeoutMs = 15000
+async function testFetch(url, options = {}) {
+  return fetch(url, { ...options, signal: options.signal ?? AbortSignal.timeout(requestTimeoutMs) })
+}
 const checkoutDb = new Pool({
   host: 'checkout-db', database: 'checkout', user: 'checkout', password: process.env.CHECKOUT_TEST_DB_PASSWORD,
+  connectionTimeoutMillis: 5000, query_timeout: 10000, statement_timeout: 10000, lock_timeout: 5000,
 })
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 
@@ -29,7 +34,7 @@ async function newEnglishPage() {
 
 async function followMailpitLink(page, email, path) {
   for (let attempt = 0; attempt < 20; attempt++) {
-    const response = await fetch('http://mailpit:8025/api/v1/message/latest')
+    const response = await testFetch('http://mailpit:8025/api/v1/message/latest')
     if (response.ok) {
       const { To, Text } = await response.json()
       const link = Text?.match(/https?:\/\/[^\s<>]+/)?.[0]
@@ -114,7 +119,7 @@ async function readProduct(page) {
 }
 
 async function readInventory(offerIds) {
-  const response = await fetch('http://inventory:8080/internal/v1/offers/lookup', {
+  const response = await testFetch('http://inventory:8080/internal/v1/offers/lookup', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -151,7 +156,7 @@ function signEvent(event) {
 }
 
 async function postEvent(event) {
-  const response = await fetch('http://payments:8080/internal/v1/events', {
+  const response = await testFetch('http://payments:8080/internal/v1/events', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -165,7 +170,7 @@ async function postEvent(event) {
 }
 
 async function createInternalAttempt(orderId, customerId, idempotencyKey, sellerOrderId, amountMinor = 100) {
-  const response = await fetch('http://payments:8080/internal/v1/attempts', {
+  const response = await testFetch('http://payments:8080/internal/v1/attempts', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -183,7 +188,7 @@ async function createInternalAttempt(orderId, customerId, idempotencyKey, seller
 }
 
 async function createAttemptBeforeCheckout(order, customerId, idempotencyKey) {
-  const response = await fetch('http://payments:8080/internal/v1/attempts', {
+  const response = await testFetch('http://payments:8080/internal/v1/attempts', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -213,7 +218,7 @@ async function waitForOrder(page, orderId, statuses) {
   const deadline = Date.now() + 15000
   let order
   while (Date.now() < deadline) {
-    const response = await page.request.get('/api/v1/orders/' + orderId, { headers })
+    const response = await page.request.get('/api/v1/orders/' + orderId, { headers, timeout: requestTimeoutMs })
     assert.equal(response.status(), 200)
     order = await response.json()
     if (statuses.includes(order.status)) return order
@@ -361,7 +366,7 @@ try {
   assert.equal((await failedReplay.json()).eventId, failedSimulation.eventId, 'retrying a lost failure response replays the same local event')
   const stillPayable = await waitForOrder(customer, order.orderId, ['awaiting_payment', 'confirmed'])
   assert.equal(stillPayable.status, 'awaiting_payment')
-  const failedAttemptResponse = await fetch(`http://payments:8080/internal/v1/attempts/${firstAttempt.attemptId}`, {
+  const failedAttemptResponse = await testFetch(`http://payments:8080/internal/v1/attempts/${firstAttempt.attemptId}`, {
     headers: { 'X-Service-Key': paymentsKey },
   })
   assert.equal(failedAttemptResponse.status, 200)
@@ -461,7 +466,7 @@ try {
       assert.equal(current.onHand, before.onHand, 'a suspended-seller order does not consume stock')
     }
 
-    const suspendedAttempt = await fetch(`http://payments:8080/internal/v1/attempts/${attempt.attemptId}`, {
+    const suspendedAttempt = await testFetch(`http://payments:8080/internal/v1/attempts/${attempt.attemptId}`, {
       headers: { 'X-Service-Key': paymentsKey },
     })
     assert.equal(suspendedAttempt.status, 200)
@@ -499,7 +504,7 @@ try {
   assert.equal(uiConfirmedOrder.status, 'confirmed', 'the visible order page confirms after local UI capture')
   assert.equal(uiConfirmedOrder.payableTotalMinor, attempt.amountMinor,
     'the confirmed order total matches the payment amount shown before capture')
-  const capturedAttemptResponse = await fetch(`http://payments:8080/internal/v1/attempts/${attempt.attemptId}`, {
+  const capturedAttemptResponse = await testFetch(`http://payments:8080/internal/v1/attempts/${attempt.attemptId}`, {
     headers: { 'X-Service-Key': paymentsKey },
   })
   assert.equal(capturedAttemptResponse.status, 200)
@@ -527,12 +532,12 @@ try {
     assert.equal(result.body.status, 'processed', 'repeated callback returns the already processed payment event')
   }
 
-  const wrongReportKey = await fetch('http://checkout:8080/internal/v1/campaign-conversions', {
+  const wrongReportKey = await testFetch('http://checkout:8080/internal/v1/campaign-conversions', {
     method: 'POST', headers: { 'content-type': 'application/json', 'X-Service-Key': process.env.CHECKOUT_KEY || 'local-checkout-key', 'X-Moda-Request': '1' },
     body: JSON.stringify({ campaignIds: [firstCampaign.id] }),
   })
   assert.equal(wrongReportKey.status, 401, 'campaign reporting has a key separate from the general Checkout service key')
-  const internalReport = await fetch('http://checkout:8080/internal/v1/campaign-conversions', {
+  const internalReport = await testFetch('http://checkout:8080/internal/v1/campaign-conversions', {
     method: 'POST', headers: {
       'content-type': 'application/json',
       'X-Moda-Checkout-Promotions-Key': process.env.CHECKOUT_PROMOTIONS_KEY || 'local-checkout-promotions-read-key-please-rotate-0001',
@@ -707,6 +712,9 @@ try {
   }), 'utf8')
   console.log('Verified local payment attempt idempotency, two-seller split, signed amount checks, callback replay and consume-after-capture:', order.orderId)
 } finally {
-  await checkoutDb.end()
-  await browser.close()
+  try {
+    await checkoutDb.end()
+  } finally {
+    await browser.close()
+  }
 }

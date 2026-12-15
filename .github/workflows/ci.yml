@@ -132,6 +132,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
       - name: Verify payment simulator and callbacks
+        timeout-minutes: 20
         run: |
           # Checkout expiry is tested above with an 8-second hold. Payment retries,
           # admin suspension, and callback replay need a longer-lived reservation.
