@@ -112,8 +112,15 @@ internal sealed class PrivacyActivityProcessor : BaseProcessor<Activity>
         "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS",
     };
 
+    public override void OnStart(Activity activity)
+    {
+        // TraceState may contain vendor-specific values. Do not export or propagate it.
+        activity.TraceStateString = null;
+    }
+
     public override void OnEnd(Activity activity)
     {
+        activity.TraceStateString = null;
         var methodValue = activity.GetTagItem("http.request.method") ??
                           activity.GetTagItem("http.method");
         var method = NormalizeMethod(methodValue as string);

@@ -59,12 +59,15 @@ path_sentinel=moda-private-path-telemetry-sentinel
 email_sentinel=person-telemetry@example.invalid
 payment_sentinel=payment_identifier_telemetry_sentinel
 campaign_sentinel=campaign_code_telemetry_sentinel
+tracestate_sentinel=tracestate_private_telemetry_sentinel
 header_sentinel=header_token_telemetry_sentinel
 body_sentinel=body_reset_link_telemetry_sentinel
 
 status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
   --request GET \
   --header "X-Moda-Telemetry-Privacy-Test: $header_sentinel" \
+  --header "traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" \
+  --header "tracestate: moda=$tracestate_sentinel" \
   --data-binary "$body_sentinel" \
   "http://127.0.0.1:5080/api/catalog/products/$path_sentinel?email=$email_sentinel&paymentId=$payment_sentinel&campaignCode=$campaign_sentinel")"
 if [ "$status" != "404" ]; then
@@ -85,7 +88,7 @@ if ! grep -Fq 'moda-api' "$collector_log" || ! grep -Fq 'http.server.request.dur
   printf 'The opt-in collector did not receive expected service metrics.\n' >&2
   exit 1
 fi
-for sentinel in "$path_sentinel" "$email_sentinel" "$payment_sentinel" "$campaign_sentinel" "$header_sentinel" "$body_sentinel"; do
+for sentinel in "$path_sentinel" "$email_sentinel" "$payment_sentinel" "$campaign_sentinel" "$tracestate_sentinel" "$header_sentinel" "$body_sentinel"; do
   if grep -Fq "$sentinel" "$collector_log"; then
     printf 'Telemetry export included a synthetic privacy sentinel.\n' >&2
     exit 1

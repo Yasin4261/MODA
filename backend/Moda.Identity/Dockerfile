@@ -3,6 +3,7 @@ WORKDIR /src
 COPY backend/Moda.Identity/Moda.Identity.csproj backend/Moda.Identity/
 COPY backend/Infrastructure/ServiceSecrets.cs backend/Infrastructure/
 COPY backend/Infrastructure/DatabaseReadinessCheck.cs backend/Infrastructure/
+COPY backend/Infrastructure/Observability.cs backend/Infrastructure/
 RUN dotnet restore backend/Moda.Identity/Moda.Identity.csproj
 COPY backend/Moda.Identity/ backend/Moda.Identity/
 RUN dotnet publish backend/Moda.Identity/Moda.Identity.csproj --no-restore -c Release -o /out
