@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Moda.Infrastructure;
 using System.Globalization;
 using System.Data;
 using System.Security.Claims;
@@ -148,7 +150,7 @@ if (!string.IsNullOrWhiteSpace(keyPath))
         .PersistKeysToFileSystem(new DirectoryInfo(keyPath));
 
 builder.Services.AddAuthorization();
-builder.Services.AddHealthChecks();
+builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 builder.Services.AddScoped<IAccountEmailDelivery, AccountEmailDelivery>();
 var authPermitLimit = builder.Configuration.GetValue("AuthRateLimit:PermitLimit", 20);
 if (authPermitLimit is < 1 or > 1000)
@@ -181,7 +183,8 @@ app.Use(async (context, next) =>
     context.Items["moda:correlation-id"] = correlationId;
     context.Response.Headers["X-Correlation-ID"] = correlationId;
 
-    if (context.Request.Path == "/health" && HttpMethods.IsGet(context.Request.Method))
+    if ((context.Request.Path == "/health" || context.Request.Path == "/ready") &&
+        HttpMethods.IsGet(context.Request.Method))
     {
         await next();
         return;
@@ -206,7 +209,8 @@ app.Use(async (context, next) =>
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
+app.MapHealthChecks("/ready");
 app.MapIdentityCustomerAdminEndpoints();
 
 app.MapPost("/api/v1/auth/customers/register", async (
