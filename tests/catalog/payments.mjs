@@ -493,7 +493,9 @@ try {
     customer, order.orderId, attempt.attemptId, 'capture')
   assert.equal(simulated.status, 'processed')
   await customer.getByRole('heading', { name: 'Order confirmed', exact: true }).waitFor({ timeout: 15000 })
-  const uiConfirmedOrder = await readOrder(customer, order.orderId)
+  const uiConfirmedOrderResponse = await customer.request.get(`/api/v1/orders/${order.orderId}`, { headers })
+  assert.equal(uiConfirmedOrderResponse.status(), 200)
+  const uiConfirmedOrder = await uiConfirmedOrderResponse.json()
   assert.equal(uiConfirmedOrder.status, 'confirmed', 'the visible order page confirms after local UI capture')
   assert.equal(uiConfirmedOrder.payableTotalMinor, attempt.amountMinor,
     'the confirmed order total matches the payment amount shown before capture')
