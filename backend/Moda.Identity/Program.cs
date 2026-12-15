@@ -17,11 +17,20 @@ using Moda.Identity;
 using Npgsql;
 using System.Threading.RateLimiting;
 
-var builder = WebApplication.CreateBuilder(args);
+var migrationOnly = args.Contains("--migrate", StringComparer.Ordinal);
+if (migrationOnly && (args.Length != 1 || args[0] != "--migrate"))
+    throw new ArgumentException("--migrate must be the only command-line argument.");
+var builder = WebApplication.CreateBuilder(migrationOnly ? Array.Empty<string>() : args);
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
 var isDevelopment = builder.Environment.IsDevelopment();
 var databasePassword = ServiceSecrets.RequireDatabasePassword(connectionString, isDevelopment);
+if (migrationOnly)
+{
+    await using var migrationDataSource = NpgsqlDataSource.Create(connectionString);
+    await IdentityMigrations.Apply(migrationDataSource);
+    return;
+}
 var serviceKey = ServiceSecrets.RequireWithDevelopmentDefault("ServiceKey", builder.Configuration["ServiceKey"],
     "local-identity-service-key", isDevelopment);
 ServiceSecrets.RequireDistinct(isDevelopment, ("StoreDatabasePassword", databasePassword), ("ServiceKey", serviceKey));
@@ -171,7 +180,10 @@ builder.Services.AddRateLimiter(options =>
 
 var app = builder.Build();
 var databaseSource = app.Services.GetRequiredService<NpgsqlDataSource>();
-await IdentityMigrations.Apply(databaseSource);
+if (isDevelopment)
+    await IdentityMigrations.Apply(databaseSource);
+else
+    await RequireMigrationHistoryAsync(databaseSource, "identity_schema_versions");
 await SeedIdentityAsync(app.Services, app.Configuration, app.Environment);
 
 app.Use(async (context, next) =>
@@ -1617,6 +1629,37 @@ app.MapPost("/internal/sellers/active", async (SellerIdsInput input, ModaIdentit
 
 app.MapCustomerAddressEndpoints();
 app.Run();
+
+static async Task RequireMigrationHistoryAsync(NpgsqlDataSource database, string historyTable)
+{
+    if (string.IsNullOrWhiteSpace(historyTable) || historyTable.Any(character => !(char.IsAsciiLetterOrDigit(character) || character == '_')))
+        throw new ArgumentException("The migration history table name must be a trusted SQL identifier.", nameof(historyTable));
+
+    await using var connection = await database.OpenConnectionAsync();
+    await using var existsCommand = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection);
+    existsCommand.Parameters.AddWithValue(historyTable);
+    if (await existsCommand.ExecuteScalarAsync() is not true)
+        throw new InvalidOperationException($"Migration history table '{historyTable}' is missing. Run this service with --migrate before starting it in Staging or Production.");
+
+    var appliedFiles = new HashSet<string>(StringComparer.Ordinal);
+    await using (var historyCommand = new NpgsqlCommand($"SELECT file FROM {historyTable}", connection))
+    await using (var reader = await historyCommand.ExecuteReaderAsync())
+    {
+        while (await reader.ReadAsync()) appliedFiles.Add(reader.GetString(0));
+    }
+
+    var migrationDirectory = Path.Combine(AppContext.BaseDirectory, "Migrations");
+    var expectedFiles = Directory.GetFiles(migrationDirectory, "*.sql")
+        .Select(path => Path.GetFileName(path)!)
+        .OrderBy(file => file, StringComparer.Ordinal)
+        .ToArray();
+    if (expectedFiles.Length == 0)
+        throw new InvalidOperationException($"No migration files were found in '{migrationDirectory}'.");
+
+    var missingFiles = expectedFiles.Where(file => !appliedFiles.Contains(file)).ToArray();
+    if (missingFiles.Length > 0)
+        throw new InvalidOperationException($"Database migration history is incomplete for this service. Missing: {string.Join(", ", missingFiles)}. Run this service with --migrate before starting it in Staging or Production.");
+}
 
 static async Task<string> CreateMfaChallengeAsync(
     ModaIdentityDbContext database,

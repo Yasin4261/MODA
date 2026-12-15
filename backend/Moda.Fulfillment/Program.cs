@@ -7,11 +7,20 @@ using Microsoft.AspNetCore.Http.Json;
 using Moda.Fulfillment;
 using Npgsql;
 
-var builder = WebApplication.CreateBuilder(args);
+var migrationOnly = args.Contains("--migrate", StringComparer.Ordinal);
+if (migrationOnly && (args.Length != 1 || args[0] != "--migrate"))
+    throw new ArgumentException("--migrate must be the only command-line argument.");
+var builder = WebApplication.CreateBuilder(migrationOnly ? Array.Empty<string>() : args);
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
 var isDevelopment = builder.Environment.IsDevelopment();
 var databasePassword = ServiceSecrets.RequireDatabasePassword(connectionString, isDevelopment);
+if (migrationOnly)
+{
+    await using var migrationDataSource = NpgsqlDataSource.Create(connectionString);
+    await FulfillmentMigrations.Apply(migrationDataSource);
+    return;
+}
 var serviceKey = ServiceSecrets.Require("ServiceKey", builder.Configuration["ServiceKey"], isDevelopment);
 const string localFulfillmentAdminKey = "local-fulfillment-admin-key-please-rotate-0001";
 var fulfillmentAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("FulfillmentAdminKey",
@@ -41,7 +50,11 @@ builder.Services.AddSingleton<FulfillmentApplication>();
 builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 
 var app = builder.Build();
-await FulfillmentMigrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
+var databaseSource = app.Services.GetRequiredService<NpgsqlDataSource>();
+if (isDevelopment)
+    await FulfillmentMigrations.Apply(databaseSource);
+else
+    await RequireMigrationHistoryAsync(databaseSource, "fulfillment_schema_versions");
 var serviceKeyBytes = Encoding.UTF8.GetBytes(serviceKey);
 app.Use(async (context, next) =>
 {
@@ -266,6 +279,37 @@ app.MapGet("/api/v1/orders/{orderId:guid}/returns", async (
 });
 
 app.Run();
+
+static async Task RequireMigrationHistoryAsync(NpgsqlDataSource database, string historyTable)
+{
+    if (string.IsNullOrWhiteSpace(historyTable) || historyTable.Any(character => !(char.IsAsciiLetterOrDigit(character) || character == '_')))
+        throw new ArgumentException("The migration history table name must be a trusted SQL identifier.", nameof(historyTable));
+
+    await using var connection = await database.OpenConnectionAsync();
+    await using var existsCommand = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection);
+    existsCommand.Parameters.AddWithValue(historyTable);
+    if (await existsCommand.ExecuteScalarAsync() is not true)
+        throw new InvalidOperationException($"Migration history table '{historyTable}' is missing. Run this service with --migrate before starting it in Staging or Production.");
+
+    var appliedFiles = new HashSet<string>(StringComparer.Ordinal);
+    await using (var historyCommand = new NpgsqlCommand($"SELECT file FROM {historyTable}", connection))
+    await using (var reader = await historyCommand.ExecuteReaderAsync())
+    {
+        while (await reader.ReadAsync()) appliedFiles.Add(reader.GetString(0));
+    }
+
+    var migrationDirectory = Path.Combine(AppContext.BaseDirectory, "Migrations");
+    var expectedFiles = Directory.GetFiles(migrationDirectory, "*.sql")
+        .Select(path => Path.GetFileName(path)!)
+        .OrderBy(file => file, StringComparer.Ordinal)
+        .ToArray();
+    if (expectedFiles.Length == 0)
+        throw new InvalidOperationException($"No migration files were found in '{migrationDirectory}'.");
+
+    var missingFiles = expectedFiles.Where(file => !appliedFiles.Contains(file)).ToArray();
+    if (missingFiles.Length > 0)
+        throw new InvalidOperationException($"Database migration history is incomplete for this service. Missing: {string.Join(", ", missingFiles)}. Run this service with --migrate before starting it in Staging or Production.");
+}
 
 static AdminOrderTimelineRequestContext ReadAdminTimelineContext(HttpContext context) => new(
     context.Request.Headers["X-Moda-Request"] == "1",

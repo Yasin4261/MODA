@@ -22,7 +22,7 @@ Nginx forwards same-origin API requests to Catalog. Catalog reads matching publi
 
 Browse as a visitor or select **Sign in**. Compose enables development-only staff accounts. Use `admin` with `admin-local` to publish a product with comma-separated sizes. Use `deniz` with `deniz-local` and `kiyi` with `kiyi-local` to list the same size from separate boutiques. Sign out and search by product name to compare both offers. Sellers can update their own prices and stock. A stale version or mismatched owner returns a conflict and preserves the stored offer.
 
-Each service applies numbered SQL migrations at startup. The initial migrations preserve the three starter products. The service databases persist across `docker compose down`. The payment simulator and synthetic shipping are opt-in local test fixtures, disabled by default and blocked outside Development. The TRY 60 per-boutique amount is a synthetic test fee, not a carrier quote or production rate. Delivery amounts are shown separately and remain unallocated in seller settlement until the fee bearer is decided. Neither fixture accepts live money or enables a real pilot.
+In Development, each service applies its numbered SQL migrations at startup. In Staging and Production, run each service with `--migrate` as a release step before starting the application; normal startup checks that every migration shipped with that service is recorded and fails without applying DDL if history is incomplete. The migration command performs no web-host startup, worker startup, or Identity account seeding. The initial migrations preserve the three starter products. The service databases persist across `docker compose down`. The payment simulator and synthetic shipping are opt-in local test fixtures, disabled by default and blocked outside Development. The TRY 60 per-boutique amount is a synthetic test fee, not a carrier quote or production rate. Delivery amounts are shown separately and remain unallocated in seller settlement until the fee bearer is decided. Neither fixture accepts live money or enables a real pilot.
 
 ### Managed accounts
 
@@ -66,6 +66,15 @@ MODA_BOOTSTRAP_ADMIN_NAME=MODA Administrator
 EOF
 printf 'MODA_BOOTSTRAP_ADMIN_PASSWORD=!%s\n' "$(openssl rand -base64 48)" >> .env.staging.local
 docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml config --quiet
+docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml up -d --wait db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db
+docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml build api inventory identity checkout payments fulfillment promotions
+docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml run --rm --no-deps api --migrate
+docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml run --rm --no-deps inventory --migrate
+docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml run --rm --no-deps identity --migrate
+docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml run --rm --no-deps checkout --migrate
+docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml run --rm --no-deps payments --migrate
+docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml run --rm --no-deps fulfillment --migrate
+docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml run --rm --no-deps promotions --migrate
 docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml up --build -d --wait
 ```
 

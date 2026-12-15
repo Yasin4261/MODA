@@ -10,6 +10,8 @@
 
 Deploy an immutable build through staging into production. Apply versioned migrations as a controlled release step. Tag every release candidate and release with a unique annotated SemVer tag on the exact merged commit; publish matching GitHub Release notes and verify the remote tag target. Never retarget a published tag. Run smoke checks after deployment and retain the previous compatible application image. If a migration changes data irreversibly, validate recovery and document the recovery decision before release.
 
+For Staging and Production, start the seven PostgreSQL databases and wait for their healthchecks, build the seven service images, then run each service once with `--migrate`. Start the normal application stack only after every migration command succeeds. Normal service startup verifies the image's complete migration history and applies no DDL. Identity seed logic and background workers run only with normal application startup. If a migration command fails, stop the rollout; its service transaction is rolled back, while databases migrated earlier in the sequence remain at the newer additive schema. Resume with a compatible fix-forward release, or restore from the verified backup when compatibility cannot be preserved. Deploy the previous image only when its schema compatibility has been established.
+
 Monitor API failures and latency, checkout conversion, stock reservation expiry, failed webhook delivery, payment reconciliation discrepancies, and worker backlog. Assign owners for incident response and seller and customer support. Set recovery and capacity targets after launch scope and expected volume are confirmed.
 
 ## December 2026 pilot review
