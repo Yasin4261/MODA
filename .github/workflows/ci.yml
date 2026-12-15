@@ -106,6 +106,8 @@ jobs:
             command_status=${PIPESTATUS[0]}
             return "$command_status"
           }
+          # The cross-seller browser checkout needs a longer local reservation while it completes the UI flow.
+          MODA_RESERVATION_TTL_SECONDS=300 docker compose up -d --force-recreate --wait inventory
           run_logged docker compose run --rm --entrypoint node catalog-test social-links.mjs
           test_status=$?
           if [ "$test_status" -eq 0 ]; then
