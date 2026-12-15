@@ -770,7 +770,7 @@ try {
     assert.equal(beforeConversion.confirmedOrders, 0, 'a campaign has no paid conversion before checkout capture')
 
     const conversionView = waitForViewResponse(anonymous, 'Instagram conversion link')
-    await gotoDomContentLoaded(anonymous, instagram.shareUrl, 'Instagram conversion product')
+    await reloadDomContentLoaded(anonymous, instagram.shareUrl, 'Instagram conversion product')
     await waitForProductVariant(anonymous, 'M', 'Instagram conversion product')
     assert.equal((await conversionView).counted, true, 'the conversion shopper opens the active synthetic share link')
     const conversionSellerRow = anonymous.getByRole('listitem').filter({ hasText: 'Kıyı Studio' })
