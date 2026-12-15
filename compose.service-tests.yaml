@@ -1,0 +1,18 @@
+services:
+  service-tests:
+    profiles: [service-tests]
+    build:
+      context: .
+      dockerfile: tests/service-tests.Dockerfile
+    environment:
+      CI: "true"
+      MODA_TEST_INVENTORY_CONNECTION_STRING: Host=inventory-db;Database=inventory;Username=inventory;Password=${INVENTORY_PASSWORD:-inventory-local};Timeout=10
+      MODA_TEST_CHECKOUT_CONNECTION_STRING: Host=checkout-db;Database=checkout;Username=checkout;Password=${CHECKOUT_PASSWORD:-checkout-local};Timeout=10
+      MODA_TEST_PAYMENTS_CONNECTION_STRING: Host=payments-db;Database=payments;Username=payments;Password=${PAYMENTS_PASSWORD:-payments-local};Timeout=10
+    depends_on:
+      inventory-db:
+        condition: service_healthy
+      checkout-db:
+        condition: service_healthy
+      payments-db:
+        condition: service_healthy

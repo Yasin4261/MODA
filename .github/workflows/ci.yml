@@ -253,6 +253,8 @@ jobs:
           docker compose restart payments
           docker compose up -d --wait
           docker compose run --rm --entrypoint node catalog-test payments-restart.mjs
+      - name: Run service-level domain and PostgreSQL adapter tests
+        run: docker compose -f compose.yaml -f compose.service-tests.yaml --profile service-tests run --build --rm service-tests
       - name: Show service logs on failure
         if: failure()
         run: docker compose logs --no-color
