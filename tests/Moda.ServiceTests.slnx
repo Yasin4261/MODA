@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Moda.Inventory.Tests/Moda.Inventory.Tests.csproj" />
+  <Project Path="Moda.Checkout.Tests/Moda.Checkout.Tests.csproj" />
+  <Project Path="Moda.Payments.Tests/Moda.Payments.Tests.csproj" />
+</Solution>
