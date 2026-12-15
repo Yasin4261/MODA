@@ -18,13 +18,15 @@ using System.Threading.RateLimiting;
 var builder = WebApplication.CreateBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
-var serviceKey = builder.Configuration["ServiceKey"];
-if (string.IsNullOrWhiteSpace(serviceKey))
-{
-    if (!builder.Environment.IsDevelopment())
-        throw new InvalidOperationException("ServiceKey must be set outside Development.");
-    serviceKey = "local-identity-service-key";
-}
+var isDevelopment = builder.Environment.IsDevelopment();
+var databasePassword = ServiceSecrets.RequireDatabasePassword(connectionString, isDevelopment);
+var serviceKey = ServiceSecrets.RequireWithDevelopmentDefault("ServiceKey", builder.Configuration["ServiceKey"],
+    "local-identity-service-key", isDevelopment);
+ServiceSecrets.RequireDistinct(isDevelopment, ("StoreDatabasePassword", databasePassword), ("ServiceKey", serviceKey));
+var developmentDemoPasswordConfigured = new[] { "admin", "operator", "deniz", "kiyi", "adim" }
+    .Any(alias => !string.IsNullOrWhiteSpace(builder.Configuration[$"DemoPasswords:{alias}"]));
+if (!isDevelopment && developmentDemoPasswordConfigured)
+    throw new InvalidOperationException("DemoPasswords are allowed only in Development.");
 
 builder.Services.AddDbContext<ModaIdentityDbContext>(options => options.UseNpgsql(connectionString));
 builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));

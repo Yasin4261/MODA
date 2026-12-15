@@ -8,37 +8,26 @@ var builder = WebApplication.CreateBuilder(args);
 const string localPaymentsAdminKey = "local-payments-admin-gateway-key-please-rotate-0001";
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
-var serviceKey = builder.Configuration["ServiceKey"];
-if (string.IsNullOrWhiteSpace(serviceKey))
-{
-    if (!builder.Environment.IsDevelopment())
-        throw new InvalidOperationException("ServiceKey must be set outside Development.");
-    serviceKey = "local-payments-service-key";
-}
-var paymentsAdminKey = builder.Configuration["PaymentsAdminKey"];
-if (string.IsNullOrWhiteSpace(paymentsAdminKey))
-{
-    if (!builder.Environment.IsDevelopment())
-        throw new InvalidOperationException("PaymentsAdminKey must be set outside Development.");
-    paymentsAdminKey = localPaymentsAdminKey;
-}
-if (!builder.Environment.IsDevelopment() && string.Equals(paymentsAdminKey, localPaymentsAdminKey, StringComparison.Ordinal))
-    throw new InvalidOperationException("The local PaymentsAdminKey cannot be used outside Development.");
-var serviceKeyBytesForAdminCheck = Encoding.UTF8.GetBytes(serviceKey);
-var paymentsAdminKeyBytes = Encoding.UTF8.GetBytes(paymentsAdminKey);
-if (paymentsAdminKeyBytes.Length < 32)
-    throw new InvalidOperationException("PaymentsAdminKey must contain at least 32 UTF-8 bytes.");
-if (serviceKeyBytesForAdminCheck.Length == paymentsAdminKeyBytes.Length &&
-    CryptographicOperations.FixedTimeEquals(serviceKeyBytesForAdminCheck, paymentsAdminKeyBytes))
-    throw new InvalidOperationException("PaymentsAdminKey must differ from ServiceKey.");
+var isDevelopment = builder.Environment.IsDevelopment();
+var databasePassword = ServiceSecrets.RequireDatabasePassword(connectionString, isDevelopment);
+var serviceKey = ServiceSecrets.RequireWithDevelopmentDefault("ServiceKey", builder.Configuration["ServiceKey"],
+    "local-payments-service-key", isDevelopment);
+var paymentsAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("PaymentsAdminKey",
+    builder.Configuration["PaymentsAdminKey"], localPaymentsAdminKey, isDevelopment,
+    requireMinimumLengthInDevelopment: true);
 var webhookSecret = builder.Configuration["PaymentWebhookSecret"]
     ?? throw new InvalidOperationException("PaymentWebhookSecret is required.");
-if (Encoding.UTF8.GetByteCount(webhookSecret) < 32)
-    throw new InvalidOperationException("PaymentWebhookSecret must contain at least 32 UTF-8 bytes.");
+webhookSecret = ServiceSecrets.Require("PaymentWebhookSecret", webhookSecret, isDevelopment,
+    requireMinimumLengthInDevelopment: true);
 var checkoutUrl = builder.Configuration["CheckoutUrl"] ?? throw new InvalidOperationException("CheckoutUrl is required.");
-var checkoutKey = builder.Configuration["CheckoutKey"] ?? throw new InvalidOperationException("CheckoutKey is required.");
+var checkoutKey = ServiceSecrets.Require("CheckoutKey", builder.Configuration["CheckoutKey"], isDevelopment);
+var fulfillmentKey = ServiceSecrets.Require("FulfillmentKey", builder.Configuration["FulfillmentKey"], isDevelopment);
+ServiceSecrets.RequireDistinct(isDevelopment,
+    ("StoreDatabasePassword", databasePassword), ("ServiceKey", serviceKey),
+    ("PaymentsAdminKey", paymentsAdminKey),
+    ("PaymentWebhookSecret", webhookSecret), ("CheckoutKey", checkoutKey), ("FulfillmentKey", fulfillmentKey));
 var simulatorEnabled = builder.Configuration.GetValue("PaymentSimulatorEnabled", false);
-if (simulatorEnabled && !builder.Environment.IsDevelopment())
+if (simulatorEnabled && !isDevelopment)
     throw new InvalidOperationException("The local payment simulator may only be enabled in Development.");
 
 builder.Services.Configure<JsonOptions>(json => json.SerializerOptions.PropertyNameCaseInsensitive = true);

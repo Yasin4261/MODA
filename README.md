@@ -30,7 +30,7 @@ Choose **Create a customer account** or **Apply as a boutique** on the sign-in p
 
 Suspending a boutique hides its offers from browsing, revokes its current sessions, and prevents sign-in and offer writes while suspended. Reactivation restores access through a new sign-in. Password reset revokes existing account sessions. Follow the recovery email link to choose a new password.
 
-Seller and Admin accounts must enroll an authenticator before receiving a privileged session. The first password login starts enrollment; later logins require a time-based code or one of the single-use recovery codes. Keep the Identity data-protection key volume persistent so stored authenticator secrets remain readable after redeploys. For staging, set `MODA_IDENTITY_ENVIRONMENT=Staging`, `MODA_SESSION_SECURE_COOKIE=true`, `MODA_PUBLIC_BASE_URL` to the storefront HTTPS origin, and configure `MODA_EMAIL_FROM_ADDRESS`, `MODA_SMTP_HOST`, `MODA_SMTP_PORT`, `MODA_SMTP_USE_SSL`, and any SMTP credentials. Supply separate values for `POSTGRES_PASSWORD`, `INVENTORY_PASSWORD`, `IDENTITY_PASSWORD`, `CHECKOUT_PASSWORD`, `INVENTORY_KEY`, `IDENTITY_KEY`, and `CHECKOUT_KEY` through deployment secrets. Bring up `storefront` and its dependencies, with the staging SMTP service configured. Use the local Mailpit service for development.
+Seller and Admin accounts must enroll an authenticator before receiving a privileged session. The first password login starts enrollment; later logins require a time-based code or one of the single-use recovery codes. Keep the Identity data-protection key volume persistent so stored authenticator secrets remain readable after redeploys. Use the Staging Compose overlay below for staging; it sets Staging on every ASP.NET service and uses SMTP. Mailpit is for local development.
 
 Set distinct `FULFILLMENT_KEY` and `FULFILLMENT_ADMIN_KEY` deployment secrets. `FULFILLMENT_ADMIN_KEY` must contain at least 32 UTF-8 bytes and is required outside Development.
 
@@ -40,7 +40,36 @@ Promotions uses its own `PROMOTIONS_PASSWORD` database secret and `PROMOTIONS_KE
 
 Support-assisted MFA recovery defaults to enabled in Development and disabled in Staging/Production. In Compose, set `MODA_SUPPORT_MFA_RECOVERY_ENABLED=true` only after the marketplace owner approves the independent identity-check methods and evidence-retention policy in [the security decisions](docs/ai/decisions.md).
 
-Provision the first staging admin with `MODA_BOOTSTRAP_ADMIN_EMAIL` and `MODA_BOOTSTRAP_ADMIN_PASSWORD`. Identity creates the admin on startup if that email is unused. Remove the bootstrap password from the deployment environment after confirming access. Existing administrator passwords are managed through account recovery.
+Provision the first staging admin with `MODA_BOOTSTRAP_ADMIN_EMAIL` and `MODA_BOOTSTRAP_ADMIN_PASSWORD`. Identity creates the admin on startup if that email is unused. Remove the bootstrap password from the deployment environment after confirming access; later restarts do not need it. Existing administrator passwords are managed through account recovery.
+
+### Staging Compose
+
+The staging overlay requires deployment-provided values and rejects missing or weak database and service credentials. Generate each database password, service key, admin key, and webhook secret independently. The example uses the Git-ignored `.env.staging.local`; use a secret manager for deployed environments.
+
+```sh
+umask 077
+for name in \
+  POSTGRES_PASSWORD INVENTORY_PASSWORD IDENTITY_PASSWORD CHECKOUT_PASSWORD \
+  PAYMENTS_PASSWORD FULFILLMENT_PASSWORD PROMOTIONS_PASSWORD \
+  INVENTORY_KEY IDENTITY_KEY CHECKOUT_KEY PROMOTIONS_KEY FULFILLMENT_KEY PAYMENTS_KEY \
+  CHECKOUT_ADMIN_KEY FULFILLMENT_ADMIN_KEY PAYMENTS_ADMIN_KEY \
+  CHECKOUT_PROMOTIONS_KEY PAYMENT_WEBHOOK_SECRET; do
+  printf '%s=%s\n' "$name" "$(openssl rand -hex 32)"
+done > .env.staging.local
+cat >> .env.staging.local <<'EOF'
+MODA_PUBLIC_BASE_URL=https://shop.example.com
+MODA_EMAIL_FROM_ADDRESS=accounts@example.com
+MODA_SMTP_HOST=smtp.example.com
+MODA_SMTP_PORT=587
+MODA_BOOTSTRAP_ADMIN_EMAIL=admin@example.com
+MODA_BOOTSTRAP_ADMIN_NAME=MODA Administrator
+EOF
+printf 'MODA_BOOTSTRAP_ADMIN_PASSWORD=!%s\n' "$(openssl rand -base64 48)" >> .env.staging.local
+docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml config --quiet
+docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml up --build -d --wait
+```
+
+The required secret names are the seven database passwords and eleven service/admin/webhook keys shown in the generation loop. `MODA_PUBLIC_BASE_URL`, `MODA_EMAIL_FROM_ADDRESS`, `MODA_SMTP_HOST`, `MODA_SMTP_PORT`, and `MODA_BOOTSTRAP_ADMIN_EMAIL` are also required. Set `MODA_BOOTSTRAP_ADMIN_PASSWORD` for the initial Admin creation, then remove it after confirming access; Staging Compose allows later restarts without it. Configure SMTP credentials when the relay requires them. Put a TLS reverse proxy in front of the loopback-bound storefront and use its HTTPS origin for `MODA_PUBLIC_BASE_URL`. Staging disables payment and shipping simulators, does not start Mailpit or the catalog test fixture, removes development demo passwords and the MFA fixture secret, and requires secure session cookies. Persist the Identity data-protection volume and keep the same Compose project name across deploys.
 
 ### Bilingual catalog
 

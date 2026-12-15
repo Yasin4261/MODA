@@ -1,6 +1,7 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY backend/Moda.Identity/Moda.Identity.csproj backend/Moda.Identity/
+COPY backend/Infrastructure/ServiceSecrets.cs backend/Infrastructure/
 RUN dotnet restore backend/Moda.Identity/Moda.Identity.csproj
 COPY backend/Moda.Identity/ backend/Moda.Identity/
 RUN dotnet publish backend/Moda.Identity/Moda.Identity.csproj --no-restore -c Release -o /out

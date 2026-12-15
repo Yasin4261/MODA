@@ -10,63 +10,37 @@ var builder = WebApplication.CreateBuilder(args);
 var adminServiceAuditRateLimit = builder.Configuration.GetValue("AdminServiceAuditRateLimit", 10);
 if (adminServiceAuditRateLimit is < 1 or > 100)
     throw new InvalidOperationException("AdminServiceAuditRateLimit must be between 1 and 100.");
-const string localPaymentsAdminKey = "local-payments-admin-gateway-key-please-rotate-0001";
+var isDevelopment = builder.Environment.IsDevelopment();
+var connectionString = builder.Configuration.GetConnectionString("Store")
+    ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
+var databasePassword = ServiceSecrets.RequireDatabasePassword(connectionString, isDevelopment);
+
 const string localCheckoutAdminKey = "local-checkout-admin-gateway-key-please-rotate-0001";
-var checkoutAdminKey = builder.Configuration["CheckoutAdminKey"];
-if (string.IsNullOrWhiteSpace(checkoutAdminKey))
-{
-    if (!builder.Environment.IsDevelopment())
-        throw new InvalidOperationException("CheckoutAdminKey must be set outside Development.");
-    checkoutAdminKey = localCheckoutAdminKey;
-}
-if (!builder.Environment.IsDevelopment() && string.Equals(checkoutAdminKey, localCheckoutAdminKey, StringComparison.Ordinal))
-    throw new InvalidOperationException("The local CheckoutAdminKey cannot be used outside Development.");
-if (Encoding.UTF8.GetByteCount(checkoutAdminKey) < 32)
-    throw new InvalidOperationException("CheckoutAdminKey must contain at least 32 UTF-8 bytes.");
-var checkoutServiceKey = builder.Configuration["CheckoutKey"]
-    ?? throw new InvalidOperationException("CheckoutKey is required.");
-if (StringComparer.Ordinal.Equals(checkoutAdminKey, checkoutServiceKey))
-    throw new InvalidOperationException("CheckoutAdminKey must differ from CheckoutKey.");
-var promotionsServiceKey = builder.Configuration["PromotionsKey"]
-    ?? throw new InvalidOperationException("PromotionsKey is required.");
-const string localPromotionsKey = "local-promotions-key";
-if (!builder.Environment.IsDevelopment() &&
-    (string.Equals(promotionsServiceKey, localPromotionsKey, StringComparison.Ordinal) ||
-     Encoding.UTF8.GetByteCount(promotionsServiceKey) < 32))
-    throw new InvalidOperationException("PromotionsKey must be a non-local secret of at least 32 bytes outside Development.");
-var paymentsAdminKey = builder.Configuration["PaymentsAdminKey"];
-if (string.IsNullOrWhiteSpace(paymentsAdminKey))
-{
-    if (!builder.Environment.IsDevelopment())
-        throw new InvalidOperationException("PaymentsAdminKey must be set outside Development.");
-    paymentsAdminKey = localPaymentsAdminKey;
-}
-if (!builder.Environment.IsDevelopment() && string.Equals(paymentsAdminKey, localPaymentsAdminKey, StringComparison.Ordinal))
-    throw new InvalidOperationException("The local PaymentsAdminKey cannot be used outside Development.");
-if (Encoding.UTF8.GetByteCount(paymentsAdminKey) < 32)
-    throw new InvalidOperationException("PaymentsAdminKey must contain at least 32 UTF-8 bytes.");
-var paymentsServiceKey = builder.Configuration["PaymentsKey"]
-    ?? throw new InvalidOperationException("PaymentsKey is required.");
-if (StringComparer.Ordinal.Equals(paymentsAdminKey, paymentsServiceKey))
-    throw new InvalidOperationException("PaymentsAdminKey must differ from PaymentsKey.");
+const string localPaymentsAdminKey = "local-payments-admin-gateway-key-please-rotate-0001";
 const string localFulfillmentAdminKey = "local-fulfillment-admin-key-please-rotate-0001";
-var fulfillmentServiceKey = builder.Configuration["FulfillmentKey"];
-if (string.IsNullOrWhiteSpace(fulfillmentServiceKey))
-    throw new InvalidOperationException("FulfillmentKey is required.");
-var fulfillmentAdminKey = builder.Configuration["FulfillmentAdminKey"];
-if (string.IsNullOrWhiteSpace(fulfillmentAdminKey))
-{
-    if (!builder.Environment.IsDevelopment())
-        throw new InvalidOperationException("FulfillmentAdminKey must be set outside Development.");
-    fulfillmentAdminKey = localFulfillmentAdminKey;
-}
-if (!builder.Environment.IsDevelopment() && string.Equals(fulfillmentAdminKey, localFulfillmentAdminKey, StringComparison.Ordinal))
-    throw new InvalidOperationException("The local FulfillmentAdminKey cannot be used outside Development.");
-if (Encoding.UTF8.GetByteCount(fulfillmentAdminKey) < 32)
-    throw new InvalidOperationException("FulfillmentAdminKey must contain at least 32 UTF-8 bytes.");
-if (StringComparer.Ordinal.Equals(fulfillmentAdminKey, fulfillmentServiceKey))
-    throw new InvalidOperationException("FulfillmentAdminKey must differ from FulfillmentKey.");
-builder.Services.AddSingleton(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Store")!));
+var checkoutAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("CheckoutAdminKey",
+    builder.Configuration["CheckoutAdminKey"], localCheckoutAdminKey, isDevelopment,
+    requireMinimumLengthInDevelopment: true);
+var checkoutServiceKey = ServiceSecrets.Require("CheckoutKey", builder.Configuration["CheckoutKey"], isDevelopment);
+var promotionsServiceKey = ServiceSecrets.Require("PromotionsKey", builder.Configuration["PromotionsKey"], isDevelopment);
+var paymentsAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("PaymentsAdminKey",
+    builder.Configuration["PaymentsAdminKey"], localPaymentsAdminKey, isDevelopment,
+    requireMinimumLengthInDevelopment: true);
+var paymentsServiceKey = ServiceSecrets.Require("PaymentsKey", builder.Configuration["PaymentsKey"], isDevelopment);
+var fulfillmentServiceKey = ServiceSecrets.Require("FulfillmentKey", builder.Configuration["FulfillmentKey"], isDevelopment);
+var fulfillmentAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("FulfillmentAdminKey",
+    builder.Configuration["FulfillmentAdminKey"], localFulfillmentAdminKey, isDevelopment,
+    requireMinimumLengthInDevelopment: true);
+var inventoryServiceKey = ServiceSecrets.Require("InventoryKey", builder.Configuration["InventoryKey"], isDevelopment);
+var identityServiceKey = ServiceSecrets.Require("IdentityKey", builder.Configuration["IdentityKey"], isDevelopment);
+ServiceSecrets.RequireDistinct(isDevelopment,
+    ("StoreDatabasePassword", databasePassword),
+    ("CheckoutAdminKey", checkoutAdminKey), ("CheckoutKey", checkoutServiceKey),
+    ("PromotionsKey", promotionsServiceKey), ("PaymentsAdminKey", paymentsAdminKey),
+    ("PaymentsKey", paymentsServiceKey), ("FulfillmentKey", fulfillmentServiceKey),
+    ("FulfillmentAdminKey", fulfillmentAdminKey), ("InventoryKey", inventoryServiceKey),
+    ("IdentityKey", identityServiceKey));
+builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));
 builder.Services.AddSingleton<ICatalog, PostgresCatalog>();
 builder.Services.AddSingleton<ISellerCatalogRequests>(services => (PostgresCatalog)services.GetRequiredService<ICatalog>());
 builder.Services.AddSingleton<IAdminGrantAuthorization, ClaimsAdminGrantAuthorization>();
@@ -74,20 +48,20 @@ builder.Services.AddHttpClient<IInventory, InventoryClient>(client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["InventoryUrl"]!);
     client.Timeout = TimeSpan.FromSeconds(5);
-    client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["InventoryKey"]);
+    client.DefaultRequestHeaders.Add("X-Service-Key", inventoryServiceKey);
 });
 builder.Services.AddHealthChecks();
 builder.Services.AddHttpClient<IdentityGateway>(client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["IdentityUrl"]!);
     client.Timeout = TimeSpan.FromSeconds(5);
-    client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["IdentityKey"]);
+    client.DefaultRequestHeaders.Add("X-Service-Key", identityServiceKey);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
 builder.Services.AddHttpClient<CheckoutGateway>(client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["CheckoutUrl"]!);
     client.Timeout = TimeSpan.FromSeconds(10);
-    client.DefaultRequestHeaders.Add("X-Service-Key", builder.Configuration["CheckoutKey"]);
+    client.DefaultRequestHeaders.Add("X-Service-Key", checkoutServiceKey);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
 builder.Services.AddHttpClient<PromotionsGateway>(client =>
 {

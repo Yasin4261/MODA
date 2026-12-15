@@ -8,30 +8,20 @@ using Npgsql;
 var builder = WebApplication.CreateBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
-var serviceKey = builder.Configuration["ServiceKey"]
-    ?? throw new InvalidOperationException("ServiceKey is required.");
+var isDevelopment = builder.Environment.IsDevelopment();
+var databasePassword = ServiceSecrets.RequireDatabasePassword(connectionString, isDevelopment);
+var serviceKey = ServiceSecrets.Require("ServiceKey", builder.Configuration["ServiceKey"], isDevelopment);
 const string localFulfillmentAdminKey = "local-fulfillment-admin-key-please-rotate-0001";
-var fulfillmentAdminKey = builder.Configuration["FulfillmentAdminKey"];
-if (string.IsNullOrWhiteSpace(fulfillmentAdminKey))
-{
-    if (!builder.Environment.IsDevelopment())
-        throw new InvalidOperationException("FulfillmentAdminKey must be set outside Development.");
-    fulfillmentAdminKey = localFulfillmentAdminKey;
-}
-if (!builder.Environment.IsDevelopment() &&
-    string.Equals(fulfillmentAdminKey, localFulfillmentAdminKey, StringComparison.Ordinal))
-    throw new InvalidOperationException("The local FulfillmentAdminKey cannot be used outside Development.");
-var serviceKeyForAdminCheck = Encoding.UTF8.GetBytes(serviceKey);
+var fulfillmentAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("FulfillmentAdminKey",
+    builder.Configuration["FulfillmentAdminKey"], localFulfillmentAdminKey, isDevelopment,
+    requireMinimumLengthInDevelopment: true);
 var fulfillmentAdminKeyBytes = Encoding.UTF8.GetBytes(fulfillmentAdminKey);
-if (fulfillmentAdminKeyBytes.Length < 32)
-    throw new InvalidOperationException("FulfillmentAdminKey must contain at least 32 UTF-8 bytes.");
-if (serviceKeyForAdminCheck.Length == fulfillmentAdminKeyBytes.Length &&
-    CryptographicOperations.FixedTimeEquals(serviceKeyForAdminCheck, fulfillmentAdminKeyBytes))
-    throw new InvalidOperationException("FulfillmentAdminKey must differ from ServiceKey.");
 var checkoutUrl = builder.Configuration["CheckoutUrl"]
     ?? throw new InvalidOperationException("CheckoutUrl is required.");
-var checkoutKey = builder.Configuration["CheckoutKey"]
-    ?? throw new InvalidOperationException("CheckoutKey is required.");
+var checkoutKey = ServiceSecrets.Require("CheckoutKey", builder.Configuration["CheckoutKey"], isDevelopment);
+ServiceSecrets.RequireDistinct(isDevelopment,
+    ("StoreDatabasePassword", databasePassword), ("ServiceKey", serviceKey),
+    ("FulfillmentAdminKey", fulfillmentAdminKey), ("CheckoutKey", checkoutKey));
 
 builder.Services.Configure<JsonOptions>(json => json.SerializerOptions.PropertyNameCaseInsensitive = true);
 builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));

@@ -309,6 +309,7 @@ services:
       context: .
       dockerfile: backend/Moda.Inventory/Dockerfile
     environment:
+      ASPNETCORE_ENVIRONMENT: ${MODA_ASPNETCORE_ENVIRONMENT:-Development}
       ConnectionStrings__Store: Host=inventory-db;Database=inventory;Username=inventory;Password=${INVENTORY_PASSWORD:-inventory-local}
       InventoryKey: ${INVENTORY_KEY:-local-inventory-key}
       ReservationTtlSeconds: ${MODA_RESERVATION_TTL_SECONDS:-900}

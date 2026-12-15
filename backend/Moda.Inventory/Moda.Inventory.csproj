@@ -7,6 +7,7 @@
   <ItemGroup>
     <PackageReference Include="Npgsql" Version="10.0.2" />
     <Compile Include="../Infrastructure/Migrations.cs" />
+    <Compile Include="../Infrastructure/ServiceSecrets.cs" />
     <Content Include="Migrations/*.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
