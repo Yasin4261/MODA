@@ -15,7 +15,7 @@ internal static class ModaTelemetry
     {
         Activity.DefaultIdFormat = ActivityIdFormat.W3C;
         Activity.ForceDefaultIdFormat = true;
-        Sdk.SetDefaultTextMapPropagator(new TraceContextPropagator());
+        Sdk.SetDefaultTextMapPropagator(new TraceParentOnlyPropagator());
 
         var traceRatio = ReadTraceRatio(builder.Configuration["MODA_TELEMETRY_TRACE_RATIO"]);
         var endpoint = builder.Configuration[OtlpEndpointSetting];
@@ -74,7 +74,7 @@ internal static class ModaTelemetry
                 {
                     metrics
                         .AddMeter("Moda.Checkout.Worker")
-                        .AddView("moda.checkout.reservation.work.completed", new MetricStreamConfiguration
+                        .AddView("moda.checkout.reservation.work.count", new MetricStreamConfiguration
                         {
                             TagKeys = new[] { "result" },
                         })
@@ -160,4 +160,45 @@ internal sealed class PrivacyActivityProcessor : BaseProcessor<Activity>
         long code when code is >= 100 and <= 599 => (int)code,
         _ => null,
     };
+}
+
+public sealed class TraceParentOnlyPropagator : TextMapPropagator
+{
+    private static readonly TraceContextPropagator Inner = new();
+    private static readonly ISet<string> PropagationFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "traceparent",
+    };
+
+    public override ISet<string> Fields => PropagationFields;
+
+    public override PropagationContext Extract<T>(
+        PropagationContext context,
+        T carrier,
+        Func<T, string, IEnumerable<string>?> getter)
+    {
+        var extracted = Inner.Extract(context, carrier, (currentCarrier, field) =>
+            string.Equals(field, "tracestate", StringComparison.OrdinalIgnoreCase)
+                ? Array.Empty<string>()
+                : getter(currentCarrier, field));
+
+        return new PropagationContext(WithoutTraceState(extracted.ActivityContext), extracted.Baggage);
+    }
+
+    public override void Inject<T>(
+        PropagationContext context,
+        T carrier,
+        Action<T, string, string> setter)
+    {
+        var activityContext = WithoutTraceState(context.ActivityContext);
+        Inner.Inject(new PropagationContext(activityContext, context.Baggage), carrier,
+            (currentCarrier, field, value) =>
+            {
+                if (string.Equals(field, "traceparent", StringComparison.OrdinalIgnoreCase))
+                    setter(currentCarrier, field, value);
+            });
+    }
+
+    private static ActivityContext WithoutTraceState(ActivityContext context) =>
+        new(context.TraceId, context.SpanId, context.TraceFlags, traceState: null, context.IsRemote);
 }

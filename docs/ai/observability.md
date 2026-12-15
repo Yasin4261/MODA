@@ -14,7 +14,7 @@ The overlay points services at the collector on the internal Compose network and
 
 For another OTLP destination, set `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_PROTOCOL` (usually `grpc` or `http/protobuf`) in the service environment. Use `OTEL_EXPORTER_OTLP_HEADERS` or the provider's secret mechanism for authentication; never put credentials in the endpoint URL, repository, or an issue. A Collector can also receive OTLP and apply routing, filtering, and retry policy before forwarding data. Export to a non-local destination only when an operator configures it.
 
-`MODA_TELEMETRY_TRACE_RATIO` is a finite value from `0` to `1`; the default is `0.05`. The ratio sampler bases decisions on the trace ID and ignores a remote parent's sampled flag. Use `1` only for short local diagnostics. W3C `traceparent` context is propagated over HTTP. Baggage is not propagated. Inbound `tracestate` is discarded when each Activity starts and again before it ends, so vendor-specific state is neither forwarded downstream nor exported.
+`MODA_TELEMETRY_TRACE_RATIO` is a finite value from `0` to `1`; the default is `0.05`. The ratio sampler bases decisions on the trace ID and ignores a remote parent's sampled flag. Use `1` only for short local diagnostics. A dedicated propagator extracts and injects only W3C `traceparent` over HTTP, with `tracestate` filtered out even when sampling is off. Activity `tracestate` is also cleared at start/end as defense in depth; baggage and vendor state are not propagated.
 
 ## Signals and privacy
 
@@ -24,7 +24,7 @@ The emitted signals are limited to:
 
 - HTTP server request duration and active-request metrics. The duration metric retains only the bounded HTTP method and response status; active requests retain only the method.
 - HTTP server and outgoing HTTP client spans. Span names are generic. Instrumentation attributes and status descriptions are removed; only a normalized method and numeric response status remain. Exception recording and log export are disabled.
-- Checkout reservation worker completion counts and durations. Their only dimension is the fixed result set: `completed`, `rejected`, `conflict`, `retry`, or `cancelled`.
+- Checkout reservation worker item counts (`moda.checkout.reservation.work.count`) and durations (`moda.checkout.reservation.work.duration`). Their only dimension is the fixed result set: `completed`, `rejected`, `conflict`, `retry`, or `cancelled`.
 
 MODA does not export application logs, SQL spans, request or response bodies, headers, raw URLs, query strings, route values, exception messages, customer/order/payment identifiers, or campaign codes. Checkout stores only a validated W3C `traceparent` on each durable reservation command. A worker span links to that context; baggage and `tracestate` are not persisted.
 
@@ -43,4 +43,4 @@ Set numeric thresholds, routing, and an on-call owner after pilot traffic and su
 
 ## Verification
 
-CI runs `tests/telemetry-safety.sh`. It verifies default Compose has no exporter/collector, the opt-in collector has no published port, OTLP metrics reach it, persisted reservation trace context is valid, and synthetic URL/query/header/body/`tracestate` sentinels are absent from exported telemetry.
+CI runs `tests/telemetry-safety.sh`. It verifies default Compose has no exporter/collector, the opt-in collector has no published port, OTLP metrics reach it, persisted reservation trace context is valid, and synthetic URL/query/header/body/`tracestate` sentinels are absent from exported telemetry. The Checkout service tests verify that an unsampled outbound context injects only `traceparent`.

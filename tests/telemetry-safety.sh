@@ -84,8 +84,8 @@ fi
 
 sleep 6
 "${telemetry_compose[@]}" logs --no-color otel-collector > "$collector_log"
-if ! grep -Fq 'moda-api' "$collector_log" || ! grep -Fq 'http.server.request.duration' "$collector_log" || ! grep -Fq 'HTTP server request' "$collector_log"; then
-  printf 'The opt-in collector did not receive expected service metrics.\n' >&2
+if ! grep -Fq 'moda-api' "$collector_log" || ! grep -Fq 'http.server.request.duration' "$collector_log" || ! grep -Fq 'HTTP server request' "$collector_log" || ! grep -Fq 'moda.checkout.reservation.work.count' "$collector_log" || ! grep -Fq 'moda.checkout.reservation.work.duration' "$collector_log" || ! grep -Fq 'Background work' "$collector_log"; then
+  printf 'The opt-in collector did not receive expected HTTP or Checkout worker telemetry.\n' >&2
   exit 1
 fi
 for sentinel in "$path_sentinel" "$email_sentinel" "$payment_sentinel" "$campaign_sentinel" "$tracestate_sentinel" "$header_sentinel" "$body_sentinel"; do
