@@ -28,6 +28,14 @@ try {
     await new Promise(resolve => setTimeout(resolve, 1000))
   }
   assert.ok(ready, 'catalog and inventory must both be ready')
+  for (const slug of ['canvas-tote', 'cotton-overshirt']) {
+    const response = await customer.request.get('/api/catalog/products/' + slug)
+    assert.ok(response.ok(), slug + ' starter product is available')
+    const product = await response.json()
+    const image = product.images?.[0]
+    assert.ok(image, slug + ' has a catalog image')
+    assert.match(image.url, /[?&]v=2(?:&|$)/, slug + ' image URL invalidates stale browser caches')
+  }
   async function verifyStorefrontRoutes() {
     const viewports = [
       { name: 'narrow mobile', width: 320, height: 844, isMobile: true, hasTouch: true },
@@ -37,6 +45,7 @@ try {
     const routes = [
       ['/', 'Product catalog'],
       ['/products/canvas-tote', 'Canvas Tote'],
+      ['/products/cotton-overshirt', 'Cotton Overshirt'],
       ['/sign-in', 'Sign in'],
       ['/register', 'Create a customer account'],
       ['/register/boutique', 'Apply as a boutique'],
@@ -50,7 +59,7 @@ try {
       ['/seller', 'Seller offers'],
     ]
     const responsiveRoutes = routes.filter(([path]) =>
-      ['/', '/products/canvas-tote', '/sign-in', '/admin', '/seller'].includes(path))
+      ['/', '/products/canvas-tote', '/products/cotton-overshirt', '/sign-in', '/admin', '/seller'].includes(path))
     for (const viewport of viewports) {
       const page = await browser.newPage({
         baseURL,
@@ -101,7 +110,7 @@ try {
                 assert.ok(await photo.evaluate(image => !getComputedStyle(image).filter.includes('grayscale')),
                   path + ' photos preserve their color at ' + viewport.name)
               }
-              if (path.startsWith('/products/')) {
+              if (path === '/products/canvas-tote') {
                 const offers = page.locator('.product-offer-comparison')
                 await offers.waitFor()
                 const cards = offers.getByRole('listitem')
