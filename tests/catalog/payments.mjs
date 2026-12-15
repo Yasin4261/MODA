@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHmac, randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { Pool } from 'pg'
 import { chromium } from 'playwright'
 import { signInPage } from './mfa.mjs'
@@ -15,13 +15,59 @@ const paymentsKey = process.env.PAYMENTS_KEY
 const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET
 assert.ok(paymentsKey, 'PAYMENTS_KEY is required for internal local payment tests')
 assert.ok(webhookSecret && Buffer.byteLength(webhookSecret) >= 32, 'PAYMENT_WEBHOOK_SECRET must contain at least 32 bytes')
+const requestTimeoutMs = 15000
+const progressPath = '/teststate/payments-progress.log'
+async function testFetch(url, options = {}) {
+  return fetch(url, { ...options, signal: options.signal ?? AbortSignal.timeout(requestTimeoutMs) })
+}
+function timedRequest(page) {
+  const request = page.request
+  return {
+    get: (url, options = {}) => request.get(url, { timeout: requestTimeoutMs, ...options }),
+    post: (url, options = {}) => request.post(url, { timeout: requestTimeoutMs, ...options }),
+    put: (url, options = {}) => request.put(url, { timeout: requestTimeoutMs, ...options }),
+  }
+}
+async function responseJsonWithTimeout(response, label) {
+  let timeout
+  let timedOut = false
+  try {
+    return await Promise.race([
+      response.json(),
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+          timedOut = true
+          reject(new Error('response body timeout'))
+        }, requestTimeoutMs)
+      }),
+    ])
+  } catch {
+    const reason = timedOut ? 'timed out' : 'could not be read'
+    throw new Error(`${label} response body ${reason} after ${requestTimeoutMs} ms (HTTP ${response.status()}).`)
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+async function checkpoint(message) {
+  const line = `[${new Date().toISOString()}] ${message}\n`
+  console.log(`[payments] ${message}`)
+  await appendFile(progressPath, line, 'utf8')
+}
 const checkoutDb = new Pool({
   host: 'checkout-db', database: 'checkout', user: 'checkout', password: process.env.CHECKOUT_TEST_DB_PASSWORD,
+  connectionTimeoutMillis: 5000, query_timeout: 10000, statement_timeout: 10000, lock_timeout: 5000,
 })
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 
+async function newTestPage(options = {}) {
+  const page = await browser.newPage({ baseURL, ...options })
+  page.setDefaultTimeout(requestTimeoutMs)
+  page.setDefaultNavigationTimeout(requestTimeoutMs)
+  return page
+}
+
 async function newEnglishPage() {
-  const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
+  const page = await newTestPage({ viewport: { width: 390, height: 844 } })
   await page.goto('/sign-in')
   await page.getByRole('button', { name: 'English', exact: true }).click()
   return page
@@ -29,7 +75,7 @@ async function newEnglishPage() {
 
 async function followMailpitLink(page, email, path) {
   for (let attempt = 0; attempt < 20; attempt++) {
-    const response = await fetch('http://mailpit:8025/api/v1/message/latest')
+    const response = await testFetch('http://mailpit:8025/api/v1/message/latest')
     if (response.ok) {
       const { To, Text } = await response.json()
       const link = Text?.match(/https?:\/\/[^\s<>]+/)?.[0]
@@ -59,13 +105,61 @@ async function createCustomer() {
   await page.getByRole('button', { name: 'Verify email', exact: true }).click()
   await page.getByText('Email verified. You can now sign in.').waitFor()
   await signInPage(page, email, password)
-  const session = await (await page.request.get('/api/v1/auth/session', { headers })).json()
+  const session = await (await timedRequest(page).get('/api/v1/auth/session', { headers })).json()
   assert.equal(session.role, 'Customer')
   return page
 }
 
+async function startLocalPaymentFromOrderPage(page, orderId) {
+  const path = `/api/v1/orders/${orderId}/payment-attempts`
+  const requestPromise = page.waitForRequest(request =>
+    new URL(request.url()).pathname === path && request.method() === 'POST', { timeout: 15000 })
+  const responsePromise = page.waitForResponse(response =>
+    new URL(response.url()).pathname === path && response.request().method() === 'POST', { timeout: 15000 })
+  await page.getByRole('button', { name: 'Start test payment', exact: true }).click()
+  const [request, response] = await Promise.all([requestPromise, responsePromise])
+  assert.equal(response.status(), 200, 'the order page starts a local payment attempt')
+  return {
+    idempotencyKey: request.headers()['idempotency-key'],
+    attempt: await responseJsonWithTimeout(response, 'Payment attempt start'),
+  }
+}
+
+async function simulateLocalPaymentFromOrderPage(page, orderId, attemptId, outcome) {
+  const action = outcome === 'capture' ? 'simulate' : 'simulate-failure'
+  const path = `/api/v1/orders/${orderId}/payment-attempts/${attemptId}/${action}`
+  const responsePromise = page.waitForResponse(response =>
+    new URL(response.url()).pathname === path && response.request().method() === 'POST', { timeout: requestTimeoutMs })
+    .then(response => ({ response }), () => ({ response: null }))
+  const buttonName = outcome === 'capture' ? 'Simulate successful payment' : 'Simulate a declined payment'
+  if (outcome === 'failure') await checkpoint('decline button click started')
+  await page.getByRole('button', { name: buttonName, exact: true }).click({ timeout: requestTimeoutMs })
+  if (outcome === 'failure') await checkpoint('decline button click returned')
+  const responseResult = await responsePromise
+  const response = responseResult.response
+  if (!response) {
+    if (outcome === 'failure') await checkpoint(`decline response headers timed out after ${requestTimeoutMs} ms`)
+    throw new Error(`Local ${outcome} simulation response headers timed out after ${requestTimeoutMs} ms.`)
+  }
+  if (outcome === 'failure')
+    await checkpoint(`decline response headers received (HTTP ${response.status()})`)
+  assert.equal(response.status(), 200, `the order page submits a local ${outcome} simulation`)
+  // Keep the UI check at the HTTP boundary. The later replay and persisted-state
+  // assertions validate the deterministic local event without reading this body.
+  return {
+    httpStatus: response.status(),
+    eventId: `local-sim-${attemptId.replaceAll('-', '')}-${action === 'simulate' ? 'capture' : 'failure'}`,
+  }
+}
+
+async function formatTryAmount(page, amountMinor) {
+  return page.evaluate(amount => new Intl.NumberFormat('tr-TR', {
+    style: 'currency', currency: 'TRY',
+  }).format(amount / 100), amountMinor)
+}
+
 async function createDeliveryAddress(page) {
-  const response = await page.request.post('/api/v1/customer/addresses', { headers, data: {
+  const response = await timedRequest(page).post('/api/v1/customer/addresses', { headers, data: {
     recipient: 'Payments Fixture', phone: '+905551112233', countryCode: 'TR',
     city: 'İstanbul', district: 'Kadıköy', neighborhood: 'Moda', postalCode: '34710',
     addressLine1: 'Test Sokak 12', addressLine2: 'Daire 3', deliveryInstructions: 'Sentetik test adresi',
@@ -75,13 +169,13 @@ async function createDeliveryAddress(page) {
 }
 
 async function readProduct(page) {
-  const response = await page.request.get('/api/catalog/products/' + slug + '?lang=en', { headers })
+  const response = await timedRequest(page).get('/api/catalog/products/' + slug + '?lang=en', { headers })
   assert.equal(response.status(), 200)
   return response.json()
 }
 
 async function readInventory(offerIds) {
-  const response = await fetch('http://inventory:8080/internal/v1/offers/lookup', {
+  const response = await testFetch('http://inventory:8080/internal/v1/offers/lookup', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -95,7 +189,7 @@ async function readInventory(offerIds) {
 }
 
 async function createCampaign(seller, offerId, channel) {
-  const response = await seller.request.post('/api/v1/seller/share-links', {
+  const response = await timedRequest(seller).post('/api/v1/seller/share-links', {
     headers, data: { offerId, channel },
   })
   assert.equal(response.status(), 201)
@@ -107,7 +201,7 @@ async function createCampaign(seller, offerId, channel) {
 }
 
 async function readCampaignReport(seller) {
-  const response = await seller.request.get('/api/v1/seller/share-links', { headers })
+  const response = await timedRequest(seller).get('/api/v1/seller/share-links', { headers })
   assert.equal(response.status(), 200)
   return response.json()
 }
@@ -118,7 +212,7 @@ function signEvent(event) {
 }
 
 async function postEvent(event) {
-  const response = await fetch('http://payments:8080/internal/v1/events', {
+  const response = await testFetch('http://payments:8080/internal/v1/events', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -132,7 +226,7 @@ async function postEvent(event) {
 }
 
 async function createInternalAttempt(orderId, customerId, idempotencyKey, sellerOrderId, amountMinor = 100) {
-  const response = await fetch('http://payments:8080/internal/v1/attempts', {
+  const response = await testFetch('http://payments:8080/internal/v1/attempts', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -150,7 +244,7 @@ async function createInternalAttempt(orderId, customerId, idempotencyKey, seller
 }
 
 async function createAttemptBeforeCheckout(order, customerId, idempotencyKey) {
-  const response = await fetch('http://payments:8080/internal/v1/attempts', {
+  const response = await testFetch('http://payments:8080/internal/v1/attempts', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -180,7 +274,7 @@ async function waitForOrder(page, orderId, statuses) {
   const deadline = Date.now() + 15000
   let order
   while (Date.now() < deadline) {
-    const response = await page.request.get('/api/v1/orders/' + orderId, { headers })
+    const response = await timedRequest(page).get('/api/v1/orders/' + orderId, { headers })
     assert.equal(response.status(), 200)
     order = await response.json()
     if (statuses.includes(order.status)) return order
@@ -190,7 +284,9 @@ async function waitForOrder(page, orderId, statuses) {
 }
 
 try {
+  await writeFile(progressPath, '', 'utf8')
   const customer = await createCustomer()
+  await checkpoint('customer account verified and signed in')
   const deliveryAddress = await createDeliveryAddress(customer)
   const product = await readProduct(customer)
   const variant = product.variants.find(item => item.label === 'M')
@@ -199,12 +295,12 @@ try {
   const kiyi = variant.offers.find(offer => offer.sellerId === 'kiyi')
   assert.ok(deniz && kiyi, 'the fixture must include offers from both sellers')
 
-  const seller = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
+  const seller = await newTestPage({ viewport: { width: 390, height: 844 } })
   await signInPage(seller, 'deniz', process.env.MODA_DENIZ_PASSWORD || 'deniz-local')
   const firstCampaign = await createCampaign(seller, deniz.id, 'instagram')
   const laterCampaign = await createCampaign(seller, deniz.id, 'tiktok')
   assert.notEqual(firstCampaign.code, laterCampaign.code)
-  const visit = await customer.request.post('/api/v1/share-links/views', {
+  const visit = await timedRequest(customer).post('/api/v1/share-links/views', {
     headers, data: { code: firstCampaign.code, slug, variantId: variant.id },
   })
   assert.equal((await visit.json()).counted, true)
@@ -219,21 +315,22 @@ try {
   }
   assert.equal(startingInventory.length, 2)
   assert.ok(startingInventory.every(offer => offer.available > 0), 'both fixture offers need one sellable unit')
+  await checkpoint('campaigns created and both offers are available')
 
   for (const offer of [deniz, kiyi]) {
-    const added = await customer.request.put('/api/v1/cart/items/' + offer.id, {
+    const added = await timedRequest(customer).put('/api/v1/cart/items/' + offer.id, {
       headers,
       data: { quantity: 1, campaignCode: offer.id === deniz.id ? firstCampaign.code : laterCampaign.code },
     })
     assert.equal(added.status(), 200)
   }
-  const cart = await (await customer.request.get('/api/v1/cart?lang=en', { headers })).json()
+  const cart = await (await timedRequest(customer).get('/api/v1/cart?lang=en', { headers })).json()
   assert.equal(Object.hasOwn(cart, 'campaignId'), false, 'cart responses do not expose internal campaign IDs')
   const cartAttribution = await checkoutDb.query('SELECT campaign_id,campaign_capture_closed FROM carts WHERE id=$1', [cart.id])
   assert.equal(cartAttribution.rows[0]?.campaign_id, firstCampaign.id, 'the first valid code wins even when a later seller offer carries another code')
   assert.equal(cartAttribution.rows[0]?.campaign_capture_closed, true)
   const quoteKey = `payment-quote-${runId}`
-  const createQuote = (cartVersion = cart.version) => customer.request.post('/api/v1/checkout/quote', {
+  const createQuote = (cartVersion = cart.version) => timedRequest(customer).post('/api/v1/checkout/quote', {
     headers: { ...headers, 'Idempotency-Key': quoteKey },
     data: { cartVersion, addressId: deliveryAddress.id },
   })
@@ -254,7 +351,7 @@ try {
     quote.sellerGroups.reduce((sum, seller) => sum + seller.merchandiseSubtotalMinor, 0))
 
   const orderKey = `payment-order-${runId}`
-  const acceptedResponse = await customer.request.post('/api/v1/orders', {
+  const acceptedResponse = await timedRequest(customer).post('/api/v1/orders', {
     headers: { ...headers, 'Idempotency-Key': orderKey },
     data: { quoteId: quote.quoteId },
   })
@@ -266,6 +363,7 @@ try {
   const orderAttribution = await checkoutDb.query('SELECT campaign_id FROM checkout_orders WHERE id=$1', [order.orderId])
   assert.equal(orderAttribution.rows[0]?.campaign_id, firstCampaign.id, 'the order retains the campaign through reservation')
   assert.deepEqual(order.sellerOrders.map(seller => seller.sellerId).sort(), ['deniz', 'kiyi'])
+  await checkpoint('two-seller quote and order reservation completed')
 
   const preCaptureReport = await readCampaignReport(seller)
   const preCaptureCampaign = preCaptureReport.items.find(item => item.id === firstCampaign.id)
@@ -285,49 +383,101 @@ try {
     assert.equal(reserved.reserved, before.reserved + quantity, 'reservation only increments reserved stock')
   }
 
-  const attemptKey = `payment-attempt-${runId}`
-  const createAttempt = () => customer.request.post(`/api/v1/orders/${order.orderId}/payment-attempts`, {
-    headers: { ...headers, 'Idempotency-Key': attemptKey },
-  })
-  const attemptResponse = await createAttempt()
-  assert.equal(attemptResponse.status(), 200)
-  const firstAttempt = await attemptResponse.json()
+  await customer.goto(`/orders/${order.orderId}`, { waitUntil: 'domcontentloaded' })
+  await checkpoint('customer order page loaded')
+  await customer.getByRole('heading', { name: 'Stock reserved', exact: true }).waitFor()
+  await checkpoint('reserved order heading visible')
+  const localPaymentPanel = customer.locator('.local-payment')
+  await localPaymentPanel.getByText('This is a local test flow. No real money is charged.', { exact: true }).waitFor()
+  await checkpoint('local simulator panel visible')
+
+  const firstUiAttempt = await startLocalPaymentFromOrderPage(customer, order.orderId)
+  await checkpoint('first local payment attempt started')
+  const attemptKey = firstUiAttempt.idempotencyKey
+  assert.ok(attemptKey, 'the order page sends an Idempotency-Key for its first payment attempt')
+  const firstAttempt = firstUiAttempt.attempt
   assert.equal(firstAttempt.orderId, order.orderId)
+  assert.equal(firstAttempt.provider, 'local_simulator', 'the browser journey uses only the local payment simulator')
   assert.equal(firstAttempt.status, 'pending')
   assert.equal(firstAttempt.amountMinor, order.payableTotalMinor)
   assert.equal(firstAttempt.nonSellerAmountMinor, order.deliverySubtotalMinor)
   assert.equal(firstAttempt.sellerSplits.length, 2)
   assert.equal(firstAttempt.sellerSplits.reduce((sum, split) => sum + split.grossAmountMinor, 0), order.merchandiseSubtotalMinor)
   assert.ok(firstAttempt.sellerSplits.every(split => split.commissionAmountMinor === 0 && split.sellerAmountMinor === split.grossAmountMinor))
+  const visiblePaymentDue = await localPaymentPanel.locator('.local-payment-actions p strong').textContent()
+  const visibleOrderTotal = await customer.locator('.checkout-grand-total strong').textContent()
+  assert.equal(visiblePaymentDue?.trim(), await formatTryAmount(customer, firstAttempt.amountMinor),
+    'the order page shows the exact TRY amount due for the local payment')
+  assert.equal(visiblePaymentDue?.trim(), visibleOrderTotal?.trim(),
+    'the local payment amount matches the customer-visible payable total')
+
+  const createAttempt = () => timedRequest(customer).post(`/api/v1/orders/${order.orderId}/payment-attempts`, {
+    headers: { ...headers, 'Idempotency-Key': attemptKey },
+  })
+  await checkpoint('checking idempotent payment attempt replay')
   const replayResponse = await createAttempt()
+  await checkpoint('idempotent payment attempt replay returned')
   assert.equal(replayResponse.status(), 200)
   assert.equal((await replayResponse.json()).attemptId, firstAttempt.attemptId, 'same-key payment attempt replay returns one attempt')
 
-  const failedResponse = await customer.request.post(
+  await checkpoint('simulating a declined payment attempt')
+  const failedSimulation = await simulateLocalPaymentFromOrderPage(
+    customer, order.orderId, firstAttempt.attemptId, 'failure')
+  await checkpoint('declined payment simulation returned')
+  assert.equal(failedSimulation.httpStatus, 200, 'the browser received the accepted local failure response')
+  await localPaymentPanel.getByRole('status').filter({
+    hasText: 'Simulated payment failed. You can retry the attempt.',
+  }).waitFor()
+  await checkpoint('decline confirmation is visible')
+  const failedReplay = await timedRequest(customer).post(
     `/api/v1/orders/${order.orderId}/payment-attempts/${firstAttempt.attemptId}/simulate-failure`, { headers })
-  assert.equal(failedResponse.status(), 200)
-  const failedSimulation = await failedResponse.json()
-  assert.equal(failedSimulation.status, 'processed', 'a failed sandbox attempt is recorded without changing the order')
-  const failedReplay = await customer.request.post(
-    `/api/v1/orders/${order.orderId}/payment-attempts/${firstAttempt.attemptId}/simulate-failure`, { headers })
+  await checkpoint('declined payment replay returned')
   assert.equal(failedReplay.status(), 200)
   assert.equal((await failedReplay.json()).eventId, failedSimulation.eventId, 'retrying a lost failure response replays the same local event')
   const stillPayable = await waitForOrder(customer, order.orderId, ['awaiting_payment', 'confirmed'])
   assert.equal(stillPayable.status, 'awaiting_payment')
-  const failedAttemptResponse = await fetch(`http://payments:8080/internal/v1/attempts/${firstAttempt.attemptId}`, {
+  const failedAttemptResponse = await testFetch(`http://payments:8080/internal/v1/attempts/${firstAttempt.attemptId}`, {
     headers: { 'X-Service-Key': paymentsKey },
   })
   assert.equal(failedAttemptResponse.status, 200)
   assert.equal((await failedAttemptResponse.json()).status, 'failed')
+  await checkpoint('declined attempt was recorded')
 
-  const retryKey = `payment-attempt-retry-${runId}`
-  const retryResponse = await customer.request.post(`/api/v1/orders/${order.orderId}/payment-attempts`, {
-    headers: { ...headers, 'Idempotency-Key': retryKey },
-  })
-  assert.equal(retryResponse.status(), 200)
-  const attempt = await retryResponse.json()
+  await customer.getByRole('button', { name: 'Try another test attempt', exact: true }).click()
+  const retryStartButton = customer.getByRole('button', { name: 'Start test payment', exact: true })
+  await retryStartButton.waitFor({ state: 'visible' })
+  const retryUiAttempt = await startLocalPaymentFromOrderPage(customer, order.orderId)
+  const retryKey = retryUiAttempt.idempotencyKey
+  const attempt = retryUiAttempt.attempt
+  assert.ok(retryKey && retryKey !== attemptKey,
+    'the order page uses a new idempotency key after a declined attempt')
   assert.notEqual(attempt.attemptId, firstAttempt.attemptId, 'a failed attempt can be retried with a new idempotency key while stock is held')
+  assert.equal(attempt.provider, 'local_simulator', 'the retry also stays on the local simulator')
   assert.equal(attempt.status, 'pending')
+  assert.equal(attempt.amountMinor, order.payableTotalMinor)
+  const retryPaymentDue = await localPaymentPanel.locator('.local-payment-actions p strong').textContent()
+  assert.equal(retryPaymentDue?.trim(), await formatTryAmount(customer, attempt.amountMinor),
+    'the retry shows the same payable amount before capture')
+  for (const width of [390, 1280]) {
+    await customer.setViewportSize({ width, height: 900 })
+    assert.equal(await localPaymentPanel.isVisible(), true,
+      `the pending payment panel is visible at ${width}px`)
+    const captureButton = localPaymentPanel.getByRole('button', { name: 'Simulate successful payment', exact: true })
+    assert.equal(await captureButton.isVisible(), true,
+      `the capture action is visible at ${width}px`)
+    const dueAtWidth = await localPaymentPanel.locator('.local-payment-actions p strong').textContent()
+    const payableAtWidth = await customer.locator('.checkout-grand-total strong').textContent()
+    assert.equal(dueAtWidth?.trim(), await formatTryAmount(customer, attempt.amountMinor),
+      `the displayed payment amount is correct at ${width}px`)
+    assert.equal(dueAtWidth?.trim(), payableAtWidth?.trim(),
+      `the displayed payment amount matches the payable total at ${width}px`)
+    assert.equal(await captureButton.evaluate(button => {
+      const rect = button.getBoundingClientRect()
+      return rect.width > 0 && rect.left >= -1 && rect.right <= window.innerWidth + 1
+    }), true, `the capture action fits within the ${width}px viewport`)
+    assert.equal(await customer.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true,
+      `the order page has no horizontal overflow at ${width}px`)
+  }
   const failedCampaign = (await readCampaignReport(seller)).items.find(item => item.id === firstCampaign.id)
   assert.equal(failedCampaign?.paymentAttemptsStarted, 2, 'a replayed attempt does not inflate starts; a new attempt is counted')
   assert.equal(failedCampaign?.paymentAttemptsFailed, 1, 'a replayed failure outcome is counted once')
@@ -351,31 +501,31 @@ try {
     assert.equal(current.onHand, before.onHand, 'invalid and pending payment events do not consume stock')
   }
 
-  const anonymous = await browser.newPage({ baseURL })
-  const unauthorizedCapture = await anonymous.request.post(
+  const anonymous = await newTestPage()
+  const unauthorizedCapture = await timedRequest(anonymous).post(
     `/api/v1/orders/${order.orderId}/payment-attempts/${attempt.attemptId}/simulate`, { headers })
   assert.ok([401, 403].includes(unauthorizedCapture.status()), 'the simulator cannot be invoked without the owning customer session')
   await anonymous.close()
 
-  const admin = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
+  const admin = await newTestPage({ viewport: { width: 390, height: 844 } })
   let sellerSuspended = false
   let paymentTestError
   try {
     await signInPage(admin, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local')
-    const suspension = await admin.request.post('/api/v1/admin/sellers/kiyi/suspension', {
+    const suspension = await timedRequest(admin).post('/api/v1/admin/sellers/kiyi/suspension', {
       headers, data: { reason: 'Pause a boutique during the synthetic checkout test' },
     })
     sellerSuspended = suspension.status() === 204
     assert.equal(suspension.status(), 204, 'the fixture boutique can be suspended during a held order')
 
-    const blockedAttemptResponse = await customer.request.post(`/api/v1/orders/${order.orderId}/payment-attempts`, {
+    const blockedAttemptResponse = await timedRequest(customer).post(`/api/v1/orders/${order.orderId}/payment-attempts`, {
       headers: { ...headers, 'Idempotency-Key': retryKey },
     })
     assert.equal(blockedAttemptResponse.status(), 409)
     assert.equal((await blockedAttemptResponse.json()).code, 'seller_unavailable',
       'a suspended boutique cannot start or replay a payment attempt')
 
-    const blockedCapture = await customer.request.post(
+    const blockedCapture = await timedRequest(customer).post(
       `/api/v1/orders/${order.orderId}/payment-attempts/${attempt.attemptId}/simulate`, { headers })
     assert.equal(blockedCapture.status(), 409)
     assert.equal((await blockedCapture.json()).code, 'seller_unavailable',
@@ -387,7 +537,7 @@ try {
       assert.equal(current.onHand, before.onHand, 'a suspended-seller order does not consume stock')
     }
 
-    const suspendedAttempt = await fetch(`http://payments:8080/internal/v1/attempts/${attempt.attemptId}`, {
+    const suspendedAttempt = await testFetch(`http://payments:8080/internal/v1/attempts/${attempt.attemptId}`, {
       headers: { 'X-Service-Key': paymentsKey },
     })
     assert.equal(suspendedAttempt.status, 200)
@@ -400,7 +550,7 @@ try {
     try {
       if (sellerSuspended) {
         try {
-          const reactivation = await admin.request.post('/api/v1/admin/sellers/kiyi/reactivation', {
+          const reactivation = await timedRequest(admin).post('/api/v1/admin/sellers/kiyi/reactivation', {
             headers, data: { reason: 'Resume the synthetic checkout fixture after test cleanup' },
           })
           if (reactivation.status() !== 204)
@@ -415,12 +565,24 @@ try {
     }
   }
 
-  const simulateResponse = await customer.request.post(
-    `/api/v1/orders/${order.orderId}/payment-attempts/${attempt.attemptId}/simulate`, { headers })
-  assert.equal(simulateResponse.status(), 200)
-  const simulated = await simulateResponse.json()
-  assert.equal(simulated.status, 'processed')
-  const simulateReplay = await customer.request.post(
+  const simulated = await simulateLocalPaymentFromOrderPage(
+    customer, order.orderId, attempt.attemptId, 'capture')
+  assert.equal(simulated.httpStatus, 200, 'the browser received the accepted local capture response')
+  await customer.getByRole('heading', { name: 'Order confirmed', exact: true }).waitFor({ timeout: 15000 })
+  const uiConfirmedOrderResponse = await timedRequest(customer).get(`/api/v1/orders/${order.orderId}`, { headers })
+  assert.equal(uiConfirmedOrderResponse.status(), 200)
+  const uiConfirmedOrder = await uiConfirmedOrderResponse.json()
+  await checkpoint('retry captured and customer order confirmed')
+  assert.equal(uiConfirmedOrder.status, 'confirmed', 'the visible order page confirms after local UI capture')
+  assert.equal(uiConfirmedOrder.payableTotalMinor, attempt.amountMinor,
+    'the confirmed order total matches the payment amount shown before capture')
+  const capturedAttemptResponse = await testFetch(`http://payments:8080/internal/v1/attempts/${attempt.attemptId}`, {
+    headers: { 'X-Service-Key': paymentsKey },
+  })
+  assert.equal(capturedAttemptResponse.status, 200)
+  assert.equal((await capturedAttemptResponse.json()).status, 'captured',
+    'Payments records the order-page UI capture as captured')
+  const simulateReplay = await timedRequest(customer).post(
     `/api/v1/orders/${order.orderId}/payment-attempts/${attempt.attemptId}/simulate`, { headers })
   assert.equal(simulateReplay.status(), 200)
   const replayedCapture = await simulateReplay.json()
@@ -442,12 +604,12 @@ try {
     assert.equal(result.body.status, 'processed', 'repeated callback returns the already processed payment event')
   }
 
-  const wrongReportKey = await fetch('http://checkout:8080/internal/v1/campaign-conversions', {
+  const wrongReportKey = await testFetch('http://checkout:8080/internal/v1/campaign-conversions', {
     method: 'POST', headers: { 'content-type': 'application/json', 'X-Service-Key': process.env.CHECKOUT_KEY || 'local-checkout-key', 'X-Moda-Request': '1' },
     body: JSON.stringify({ campaignIds: [firstCampaign.id] }),
   })
   assert.equal(wrongReportKey.status, 401, 'campaign reporting has a key separate from the general Checkout service key')
-  const internalReport = await fetch('http://checkout:8080/internal/v1/campaign-conversions', {
+  const internalReport = await testFetch('http://checkout:8080/internal/v1/campaign-conversions', {
     method: 'POST', headers: {
       'content-type': 'application/json',
       'X-Moda-Checkout-Promotions-Key': process.env.CHECKOUT_PROMOTIONS_KEY || 'local-checkout-promotions-read-key-please-rotate-0001',
@@ -488,19 +650,19 @@ try {
   }
 
   const raceCampaign = await createCampaign(seller, deniz.id, 'instagram')
-  const raceAdd = await customer.request.put('/api/v1/cart/items/' + deniz.id, {
+  const raceAdd = await timedRequest(customer).put('/api/v1/cart/items/' + deniz.id, {
     headers, data: { quantity: 1, campaignCode: raceCampaign.code },
   })
   assert.equal(raceAdd.status(), 200)
-  const raceCart = await (await customer.request.get('/api/v1/cart?lang=en', { headers })).json()
+  const raceCart = await (await timedRequest(customer).get('/api/v1/cart?lang=en', { headers })).json()
   const raceQuoteKey = `receipt-race-quote-${runId}`
-  const raceQuoteResponse = await customer.request.post('/api/v1/checkout/quote', {
+  const raceQuoteResponse = await timedRequest(customer).post('/api/v1/checkout/quote', {
     headers: { ...headers, 'Idempotency-Key': raceQuoteKey },
     data: { cartVersion: raceCart.version, addressId: deliveryAddress.id },
   })
   assert.equal(raceQuoteResponse.status(), 200)
   const raceQuote = await raceQuoteResponse.json()
-  const raceOrderResponse = await customer.request.post('/api/v1/orders', {
+  const raceOrderResponse = await timedRequest(customer).post('/api/v1/orders', {
     headers: { ...headers, 'Idempotency-Key': `receipt-race-order-${runId}` },
     data: { quoteId: raceQuote.quoteId },
   })
@@ -522,7 +684,7 @@ try {
   assert.equal(beforeRaceOutcome?.paymentAttemptsStarted, 0)
   assert.equal(beforeRaceOutcome?.paymentAttemptsFailed, 0)
 
-  const failureBeforeStartReceipt = await customer.request.post(
+  const failureBeforeStartReceipt = await timedRequest(customer).post(
     `/api/v1/orders/${raceOrder.orderId}/payment-attempts/${raceAttempt.attemptId}/simulate-failure`, { headers })
   assert.equal(failureBeforeStartReceipt.status(), 200,
     'a terminal failed outcome can arrive before the attempt-start receipt is written')
@@ -532,7 +694,7 @@ try {
   assert.equal(afterRaceOutcome?.paymentAttemptsFailed, 1,
     'the outcome-first failure increments its terminal aggregate once')
 
-  const checkoutStartReplay = await customer.request.post(
+  const checkoutStartReplay = await timedRequest(customer).post(
     `/api/v1/orders/${raceOrder.orderId}/payment-attempts`, {
       headers: { ...headers, 'Idempotency-Key': raceAttemptKey },
     })
@@ -540,7 +702,7 @@ try {
   const replayedRaceAttempt = await checkoutStartReplay.json()
   assert.equal(replayedRaceAttempt.attemptId, raceAttempt.attemptId)
   assert.equal(replayedRaceAttempt.status, 'failed', 'Checkout can replay the already failed payment attempt')
-  const duplicateCheckoutStartReplay = await customer.request.post(
+  const duplicateCheckoutStartReplay = await timedRequest(customer).post(
     `/api/v1/orders/${raceOrder.orderId}/payment-attempts`, {
       headers: { ...headers, 'Idempotency-Key': raceAttemptKey },
     })
@@ -551,13 +713,13 @@ try {
     'later Checkout start and idempotent replays do not recount the outcome-first attempt')
   assert.equal(afterRaceStartReplay?.paymentAttemptsFailed, 1)
 
-  const raceRetry = await customer.request.post(`/api/v1/orders/${raceOrder.orderId}/payment-attempts`, {
+  const raceRetry = await timedRequest(customer).post(`/api/v1/orders/${raceOrder.orderId}/payment-attempts`, {
     headers: { ...headers, 'Idempotency-Key': `receipt-race-retry-${runId}` },
   })
   assert.equal(raceRetry.status(), 200)
   const raceRetryAttempt = await raceRetry.json()
   assert.equal(raceRetryAttempt.status, 'pending')
-  const raceCapture = await customer.request.post(
+  const raceCapture = await timedRequest(customer).post(
     `/api/v1/orders/${raceOrder.orderId}/payment-attempts/${raceRetryAttempt.attemptId}/simulate`, { headers })
   assert.equal(raceCapture.status(), 200)
   assert.equal((await waitForOrder(customer, raceOrder.orderId, ['confirmed'])).status, 'confirmed')
@@ -568,6 +730,7 @@ try {
   assert.equal(finalRaceMetrics?.paymentAttemptsCaptured, 1)
   assert.equal(finalRaceMetrics?.confirmedOrders, 1,
     'the retried callback confirms one campaign order after the failed attempt')
+  await checkpoint('outcome-first callback and retry race completed')
 
   const idempotencyCustomer = `idempotency-${runId}`
   const idempotencyKey = `same-customer-key-${runId}`
@@ -620,8 +783,12 @@ try {
     signature: signEvent(successfulEvent),
     offerIds: [deniz.id, kiyi.id],
   }), 'utf8')
+  await checkpoint('payment simulator and callback journey completed')
   console.log('Verified local payment attempt idempotency, two-seller split, signed amount checks, callback replay and consume-after-capture:', order.orderId)
 } finally {
-  await checkoutDb.end()
-  await browser.close()
+  try {
+    await checkoutDb.end()
+  } finally {
+    await browser.close()
+  }
 }

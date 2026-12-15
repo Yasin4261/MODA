@@ -11,6 +11,9 @@ const runId = slug + '-settlement-' + Date.now().toString(36) + '-' + randomUUID
 const fulfillmentFlow = JSON.parse(await readFile('/teststate/fulfillment-flow.json', 'utf8'))
 assert.ok(fulfillmentFlow.orderId && fulfillmentFlow.paymentAttemptId && fulfillmentFlow.returnRequestId,
   'the preceding two-boutique fulfillment journey stores its synthetic order, payment and return IDs')
+const socialLinks = JSON.parse(await readFile('/teststate/social-links.json', 'utf8'))
+assert.ok(socialLinks.conversionOrderId && socialLinks.conversionPaymentAttemptId,
+  'the preceding social conversion journey stores its captured order and payment attempt IDs')
 const headers = { 'X-Moda-Request': '1' }
 const customerPassword = 'Local-settlement-customer-1!'
 const customer = await playwrightRequest.newContext({ baseURL })
@@ -176,7 +179,8 @@ try {
   assert.ok(previousPayment.raceOrderId && previousPayment.raceAttemptId,
     'the payment fixture records the captured callback-race retry for settlement')
   assert.equal(new Set([previousPayment.orderId, previousPayment.raceOrderId, fulfillmentFlow.orderId,
-    accepted.orderId]).size, 4, 'the settlement report fixtures refer to four distinct orders')
+    accepted.orderId, socialLinks.conversionOrderId]).size, 5,
+    'the settlement report fixtures refer to five distinct orders')
   const previousAttemptResponse = await fetch(`http://payments:8080/internal/v1/attempts/${previousPayment.attemptId}`, {
     headers: { 'X-Service-Key': process.env.PAYMENTS_KEY, 'X-Moda-Request': '1' },
   })
@@ -203,6 +207,16 @@ try {
   assert.deepEqual(new Set(fulfillmentAttempt.sellerSplits.map(split => split.sellerOrderId)),
     new Set(Object.values(fulfillmentFlow.sellerOrderIds)),
     'the captured two-boutique attempt retains both of the returned order\'s seller splits')
+  const socialAttemptResponse = await fetch(
+    `http://payments:8080/internal/v1/attempts/${socialLinks.conversionPaymentAttemptId}`, {
+      headers: { 'X-Service-Key': process.env.PAYMENTS_KEY, 'X-Moda-Request': '1' },
+    })
+  assert.equal(socialAttemptResponse.status, 200)
+  const socialAttempt = await socialAttemptResponse.json()
+  assert.equal(socialAttempt.status, 'captured')
+  assert.equal(socialAttempt.orderId, socialLinks.conversionOrderId)
+  assert.deepEqual(new Set(socialAttempt.sellerSplits.map(split => split.sellerId)), new Set(['kiyi']),
+    'the captured social conversion attempt retains the purchased Kiyi boutique seller split')
 
   const settlementRoute = '/api/v1/admin/settlement-simulation/runs'
   const window = currentIstanbulWeek()
@@ -228,7 +242,7 @@ try {
   assert.equal(firstRun.window.endDate, window.endDate)
   assert.equal(firstRun.window.timeZone, 'Europe/Istanbul')
   assert.equal(firstRun.currency, 'TRY')
-  const capturedAttempts = [previousAttempt, previousRaceAttempt, fulfillmentAttempt, attempt]
+  const capturedAttempts = [previousAttempt, previousRaceAttempt, fulfillmentAttempt, attempt, socialAttempt]
   assert.equal(firstRun.grossCapturedMinor,
     capturedAttempts.reduce((total, item) => total + item.amountMinor, 0))
   assert.equal(firstRun.unallocatedDeliveryMinor,
@@ -239,11 +253,14 @@ try {
   assert.equal(firstRun.providerFees.calculated, false)
   assert.equal(firstRun.providerFees.deducted, false)
   assert.equal(firstRun.moneyTransferExecuted, false)
-  assert.equal(firstRun.orders.length, 4)
+  assert.equal(firstRun.orders.length, 5)
+  assert.equal(new Set(firstRun.orders.map(order => order.orderId)).size, 5,
+    'the weekly report contains five distinct captured orders')
   const previousOrderReport = firstRun.orders.find(order => order.orderId === previousPayment.orderId)
   const previousRaceOrderReport = firstRun.orders.find(order => order.orderId === previousPayment.raceOrderId)
   const fulfillmentOrderReport = firstRun.orders.find(order => order.orderId === fulfillmentFlow.orderId)
   const settlementOrderReport = firstRun.orders.find(order => order.orderId === accepted.orderId)
+  const socialOrderReport = firstRun.orders.find(order => order.orderId === socialLinks.conversionOrderId)
   assert.ok(previousOrderReport, 'the weekly report includes the prior captured payment in its window')
   assert.equal(previousOrderReport.grossCapturedMinor, previousAttempt.amountMinor)
   assert.equal(previousOrderReport.unallocatedDeliveryMinor, previousAttempt.nonSellerAmountMinor)
@@ -262,6 +279,11 @@ try {
   assert.equal(settlementOrderReport?.unallocatedDeliveryMinor, 6000)
   assert.equal(settlementOrderReport?.returnReviewRequired, true,
     'any recorded return request flags the captured order for human review')
+  assert.ok(socialOrderReport, 'the weekly report includes the captured social conversion order')
+  assert.equal(socialOrderReport.grossCapturedMinor, socialAttempt.amountMinor)
+  assert.equal(socialOrderReport.unallocatedDeliveryMinor, socialAttempt.nonSellerAmountMinor)
+  assert.equal(socialOrderReport.returnReviewRequired, false,
+    'the captured social conversion with no return remains unflagged')
   assert.equal(firstRun.sellers.length, 2)
   const expectedSellers = new Map()
   for (const capturedAttempt of capturedAttempts) {
