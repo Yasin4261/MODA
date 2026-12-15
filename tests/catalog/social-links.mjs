@@ -104,13 +104,22 @@ async function reloadDomContentLoaded(page, target, stage) {
 }
 
 async function waitForMail(email) {
-  for (let attempt = 0; attempt < 30; attempt++) {
-    const response = await fetch('http://mailpit:8025/api/v1/message/latest')
-    if (response.ok) {
-      const message = await response.json()
-      if (message.To?.some(recipient => recipient.Address === email) && message.Text?.includes('/verify-email')) return message
+  const deadline = Date.now() + 15000
+  while (Date.now() < deadline) {
+    try {
+      const timeout = Math.max(1, Math.min(2000, deadline - Date.now()))
+      const response = await fetch('http://mailpit:8025/api/v1/message/latest', {
+        signal: AbortSignal.timeout(timeout),
+      })
+      if (response.ok) {
+        const message = await response.json()
+        if (message.To?.some(recipient => recipient.Address === email) && message.Text?.includes('/verify-email')) return message
+      }
+    } catch {
+      // Mailpit can be briefly unavailable during the Compose restart smoke suite.
     }
-    await new Promise(resolve => setTimeout(resolve, 300))
+    const remaining = deadline - Date.now()
+    if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.min(300, remaining)))
   }
   assert.fail('No synthetic customer verification email arrived')
 }

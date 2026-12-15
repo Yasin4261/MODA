@@ -28,6 +28,26 @@ function timedRequest(page) {
     put: (url, options = {}) => request.put(url, { timeout: requestTimeoutMs, ...options }),
   }
 }
+async function responseJsonWithTimeout(response, label) {
+  let timeout
+  let timedOut = false
+  try {
+    return await Promise.race([
+      response.json(),
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+          timedOut = true
+          reject(new Error('response body timeout'))
+        }, requestTimeoutMs)
+      }),
+    ])
+  } catch {
+    const reason = timedOut ? 'timed out' : 'could not be read'
+    throw new Error(`${label} response body ${reason} after ${requestTimeoutMs} ms (HTTP ${response.status()}).`)
+  } finally {
+    clearTimeout(timeout)
+  }
+}
 async function checkpoint(message) {
   const line = `[${new Date().toISOString()}] ${message}\n`
   console.log(`[payments] ${message}`)
@@ -101,7 +121,7 @@ async function startLocalPaymentFromOrderPage(page, orderId) {
   assert.equal(response.status(), 200, 'the order page starts a local payment attempt')
   return {
     idempotencyKey: request.headers()['idempotency-key'],
-    attempt: await response.json(),
+    attempt: await responseJsonWithTimeout(response, 'Payment attempt start'),
   }
 }
 
@@ -109,12 +129,24 @@ async function simulateLocalPaymentFromOrderPage(page, orderId, attemptId, outco
   const action = outcome === 'capture' ? 'simulate' : 'simulate-failure'
   const path = `/api/v1/orders/${orderId}/payment-attempts/${attemptId}/${action}`
   const responsePromise = page.waitForResponse(response =>
-    new URL(response.url()).pathname === path && response.request().method() === 'POST', { timeout: 15000 })
+    new URL(response.url()).pathname === path && response.request().method() === 'POST', { timeout: requestTimeoutMs })
+    .then(response => ({ response }), () => ({ response: null }))
   const buttonName = outcome === 'capture' ? 'Simulate successful payment' : 'Simulate a declined payment'
-  await page.getByRole('button', { name: buttonName, exact: true }).click()
-  const response = await responsePromise
+  if (outcome === 'failure') await checkpoint('decline button click started')
+  await page.getByRole('button', { name: buttonName, exact: true }).click({ timeout: requestTimeoutMs })
+  if (outcome === 'failure') await checkpoint('decline button click returned')
+  const responseResult = await responsePromise
+  const response = responseResult.response
+  if (!response) {
+    if (outcome === 'failure') await checkpoint(`decline response headers timed out after ${requestTimeoutMs} ms`)
+    throw new Error(`Local ${outcome} simulation response headers timed out after ${requestTimeoutMs} ms.`)
+  }
+  if (outcome === 'failure')
+    await checkpoint(`decline response headers received (HTTP ${response.status()})`)
   assert.equal(response.status(), 200, `the order page submits a local ${outcome} simulation`)
-  return response.json()
+  const result = await responseJsonWithTimeout(response, `Local ${outcome} simulation`)
+  if (outcome === 'failure') await checkpoint('decline response body parsed')
+  return result
 }
 
 async function formatTryAmount(page, amountMinor) {
