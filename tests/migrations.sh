@@ -233,7 +233,7 @@ assert_exact_history() {
   local actual
   local expected
   actual="$("${compose[@]}" exec -T "${db_service[$service]}" psql -X -q -At -U "${db_user[$service]}" \
-    -d "$name" -v ON_ERROR_STOP=1 -c "SELECT file FROM public.${history_table[$service]} ORDER BY file")"
+    -d "$name" -v ON_ERROR_STOP=1 -c "SELECT file FROM public.${history_table[$service]} ORDER BY file COLLATE \"C\"")"
   expected="$(cat "$expected_file")"
   if [[ "$actual" != "$expected" ]]; then
     echo "Migration history mismatch for $service database $name." >&2
@@ -285,7 +285,65 @@ assert_normal_startup_fails_closed() {
   echo "$service rejected normal Staging startup with the expected missing-history error and no database relations."
 }
 
-echo "Checking fail-closed Staging startup, clean installs, and exact-base SQL upgrades."
+database_relation_signature() {
+  local service="$1"
+  local name="$2"
+  "${compose[@]}" exec -T "${db_service[$service]}" psql -X -q -At -U "${db_user[$service]}" \
+    -d "$name" -v ON_ERROR_STOP=1 -c "SELECT COALESCE(string_agg(n.nspname || '.' || c.relname || ':' || c.relkind::text, chr(10) ORDER BY n.nspname, c.relname), '') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast' AND c.relkind <> 't'"
+}
+
+assert_unknown_history_fails_closed() {
+  local service="$1"
+  local name="$2"
+  local container_name="$project_name-mg-$nonce-$service-unknown-guard"
+  local log_file="$scratch_dir/$service.unknown-history.log"
+  local sentinel="__unknown_ci_stale_migration__.sql"
+  local connection
+  local expected_error
+  local expected_history
+  local actual_history
+  local before_relations
+  local after_relations
+  local status
+  connection="$(database_connection "$service" "$name")"
+  expected_error="Unexpected: $sentinel."
+  before_relations="$(database_relation_signature "$service" "$name")"
+  "${compose[@]}" exec -T "${db_service[$service]}" psql -X -q -U "${db_user[$service]}" \
+    -d "$name" -v ON_ERROR_STOP=1 -c "INSERT INTO public.${history_table[$service]} (file) VALUES ('$sentinel')" >/dev/null
+  expected_history="$(cat "$scratch_dir/$service.current-history")"
+  expected_history="$(printf '%s\n%s\n' "$expected_history" "$sentinel" | sort)"
+  containers+=("$container_name")
+  if timeout --signal=TERM --kill-after=10s 90s "${compose[@]}" run --rm --no-deps -T --name "$container_name" \
+    -e "ConnectionStrings__Store=$connection" "$service" >"$log_file" 2>&1; then
+    status=0
+  else
+    status=$?
+  fi
+  if [[ "$status" -eq 0 || "$status" -eq 124 || "$status" -eq 137 || "$status" -eq 143 ]]; then
+    echo "Normal Staging startup did not reject stale migration history for $service (exit $status)." >&2
+    tail -n 25 "$log_file" >&2 || true
+    return 1
+  fi
+  if ! grep -Fq "$expected_error" "$log_file"; then
+    echo "Normal Staging startup failed without the exact stale-history error for $service (exit $status)." >&2
+    tail -n 25 "$log_file" >&2 || true
+    return 1
+  fi
+  actual_history="$("${compose[@]}" exec -T "${db_service[$service]}" psql -X -q -At -U "${db_user[$service]}" \
+    -d "$name" -v ON_ERROR_STOP=1 -c "SELECT file FROM public.${history_table[$service]} ORDER BY file COLLATE \"C\"")"
+  if [[ "$actual_history" != "$expected_history" ]]; then
+    echo "Stale-history guard changed the recorded history for $service." >&2
+    return 1
+  fi
+  after_relations="$(database_relation_signature "$service" "$name")"
+  if [[ "$before_relations" != "$after_relations" ]]; then
+    echo "Stale-history guard changed database relations for $service." >&2
+    return 1
+  fi
+  echo "$service rejected an unknown history filename without changing recorded history or relations."
+}
+
+echo "Checking fail-closed Staging startup, clean installs, unknown history, and exact-base SQL upgrades."
 for service in "${services[@]}"; do
   create_temp_database "$service" guard
   guard_db="$created_database"
@@ -296,6 +354,7 @@ for service in "${services[@]}"; do
   clean_db="$created_database"
   run_migrator "$service" "$clean_db" clean
   assert_exact_history "$service" "$clean_db" "$scratch_dir/$service.current-history"
+  assert_unknown_history_fails_closed "$service" "$clean_db"
   drop_temp_database "$service" "$clean_db"
 
   create_temp_database "$service" upgrade

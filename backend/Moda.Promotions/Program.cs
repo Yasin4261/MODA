@@ -151,9 +151,23 @@ static async Task RequireMigrationHistoryAsync(NpgsqlDataSource database, string
     if (expectedFiles.Length == 0)
         throw new InvalidOperationException($"No migration files were found in '{migrationDirectory}'.");
 
+    var expectedFileSet = new HashSet<string>(expectedFiles, StringComparer.Ordinal);
     var missingFiles = expectedFiles.Where(file => !appliedFiles.Contains(file)).ToArray();
-    if (missingFiles.Length > 0)
-        throw new InvalidOperationException($"Database migration history is incomplete for this service. Missing: {string.Join(", ", missingFiles)}. Run this service with --migrate before starting it in Staging or Production.");
+    var unexpectedFiles = appliedFiles.Where(file => !expectedFileSet.Contains(file))
+        .OrderBy(file => file, StringComparer.Ordinal)
+        .ToArray();
+    if (missingFiles.Length > 0 || unexpectedFiles.Length > 0)
+    {
+        var differences = new List<string>();
+        if (missingFiles.Length > 0)
+            differences.Add($"Missing: {string.Join(", ", missingFiles)}");
+        if (unexpectedFiles.Length > 0)
+            differences.Add($"Unexpected: {string.Join(", ", unexpectedFiles)}");
+        var guidance = unexpectedFiles.Length > 0
+            ? "Review the database schema and migration history before starting this service in Staging or Production."
+            : "Run this service with --migrate before starting it in Staging or Production.";
+        throw new InvalidOperationException($"Database migration history does not exactly match the migration files shipped with this service. {string.Join(". ", differences)}. {guidance}");
+    }
 }
 
 app.Run();
