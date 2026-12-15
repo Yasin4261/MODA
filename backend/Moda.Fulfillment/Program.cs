@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Moda.Infrastructure;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -36,14 +38,15 @@ builder.Services.AddHttpClient<ICheckoutOrderReader, HttpCheckoutOrderReader>(cl
     client.DefaultRequestHeaders.Add("X-Service-Key", checkoutKey);
 });
 builder.Services.AddSingleton<FulfillmentApplication>();
-builder.Services.AddHealthChecks();
+builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 
 var app = builder.Build();
 await FulfillmentMigrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
 var serviceKeyBytes = Encoding.UTF8.GetBytes(serviceKey);
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path == "/health" && HttpMethods.IsGet(context.Request.Method))
+    if ((context.Request.Path == "/health" || context.Request.Path == "/ready") &&
+        HttpMethods.IsGet(context.Request.Method))
     {
         await next();
         return;
@@ -120,7 +123,8 @@ app.Use(async (context, next) =>
     }
 });
 
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
+app.MapHealthChecks("/ready");
 app.MapAdminAuditSearchEndpoints();
 
 app.MapGet("/internal/v1/admin/return-requests", async (

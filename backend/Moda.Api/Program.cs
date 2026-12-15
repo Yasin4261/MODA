@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Moda.Infrastructure;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
@@ -50,7 +52,7 @@ builder.Services.AddHttpClient<IInventory, InventoryClient>(client =>
     client.Timeout = TimeSpan.FromSeconds(5);
     client.DefaultRequestHeaders.Add("X-Service-Key", inventoryServiceKey);
 });
-builder.Services.AddHealthChecks();
+builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 builder.Services.AddHttpClient<IdentityGateway>(client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["IdentityUrl"]!);
@@ -251,7 +253,8 @@ app.Use(async (context, next) =>
 app.UseAuthentication();
 app.UseRateLimiter();
 app.UseAuthorization();
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
+app.MapHealthChecks("/ready");
 app.MapSellerCatalogRequestEndpoints();
 app.MapGet("/api/v1/admin/orders/{orderId:guid}/timeline", (Guid orderId, HttpContext context,
     ClaimsPrincipal user, AdminOrderTimelineGateway gateway, IAdminGrantAuthorization authorization) =>

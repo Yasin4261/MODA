@@ -85,6 +85,32 @@ jobs:
         run: |
           docker compose build catalog-test
           docker compose run --rm catalog-test
+      - name: Verify service liveness and database readiness
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          services=(
+            'api db'
+            'checkout checkout-db'
+            'identity identity-db'
+            'inventory inventory-db'
+            'payments payments-db'
+            'fulfillment fulfillment-db'
+            'promotions promotions-db'
+          )
+          for mapping in "${services[@]}"; do
+            read -r service database <<< "$mapping"
+            echo "Checking $service with $database"
+            docker compose run --rm --entrypoint node catalog-test readiness.mjs "$service" healthy
+            docker compose stop "$database"
+            docker compose run --rm --entrypoint node catalog-test readiness.mjs "$service" down
+            docker compose up -d --wait "$database"
+            docker compose run --rm --entrypoint node catalog-test readiness.mjs "$service" recovered
+          done
+      - name: Restore Compose services after readiness failure injection
+        if: always()
+        run: docker compose up -d --wait --wait-timeout 120
       - name: Repeat the storefront route matrix
         run: |
           docker compose run --rm -e MODA_TEST_SLUG=route-stability-1 --entrypoint node catalog-test journey.mjs routes-only

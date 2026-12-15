@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Moda.Infrastructure;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Http.Json;
@@ -46,13 +48,14 @@ builder.Services.AddHttpClient<ICheckoutCampaignReader, CheckoutCampaignReader>(
     client.Timeout = TimeSpan.FromSeconds(8);
     client.DefaultRequestHeaders.Add("X-Moda-Checkout-Promotions-Key", checkoutPromotionsKey);
 });
-builder.Services.AddHealthChecks();
+builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 var serviceKeyBytes = Encoding.UTF8.GetBytes(serviceKey);
 var app = builder.Build();
 await Migrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path == "/health" && HttpMethods.IsGet(context.Request.Method))
+    if ((context.Request.Path == "/health" || context.Request.Path == "/ready") &&
+        HttpMethods.IsGet(context.Request.Method))
     {
         await next();
         return;
@@ -79,7 +82,8 @@ app.Use(async (context, next) =>
         context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
     }
 });
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
+app.MapHealthChecks("/ready");
 app.MapPost("/internal/v1/sellers/{sellerId}/share-links", async (string sellerId, ShareLinkCreateRequest input,
     PromotionApplication promotions, CancellationToken cancellationToken) =>
 {

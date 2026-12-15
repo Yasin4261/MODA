@@ -19,3 +19,19 @@ Host Chrome against an isolated Compose build of the reviewed milestone passed t
 CI keeps reservation expiry short (8 seconds) while running checkout-expiry coverage. Before the longer payment retry, seller-suspension and callback-replay journey, it recreates only Inventory with a 300-second reservation TTL. Keep this separation: setting the longer value on the browser-test container does not change the already-running Inventory service, and lengthening the initial hold would weaken the fast expiry test. The settlement journey runs after the payment journey and reports every captured attempt in the weekly window, so its assertions include both synthetic payment fixtures rather than treating the report as order-scoped.
 
 For the changed product detail, the production frontend build passed. The default Nginx route returned two boutique offers at 320, 768 and 1440 pixels. Separate browser fixtures covered multi-photo navigation, missing images, size selection and sold-out offers. The full checkout pass used the baseline frontend image. Run the updated catalog and checkout journey scripts together on a clean CI stack when integrating the UI changes.
+
+## Liveness and database readiness
+
+`/health` reports whether an ASP.NET Core service process can respond. `/ready` runs a bounded `SELECT 1` through that service's `NpgsqlDataSource`; a database outage makes readiness fail while liveness remains healthy. The probe is cancellation-aware and must not wait on downstream HTTP services. Compose app healthchecks use `/ready`.
+
+The Compose service-to-database mapping is `api` → `db`, `checkout` → `checkout-db`, `identity` → `identity-db`, `inventory` → `inventory-db`, `payments` → `payments-db`, `fulfillment` → `fulfillment-db`, and `promotions` → `promotions-db`. The focused browser-container check is:
+
+```sh
+docker compose run --rm --entrypoint node catalog-test readiness.mjs checkout healthy
+docker compose stop checkout-db
+docker compose run --rm --entrypoint node catalog-test readiness.mjs checkout down
+docker compose up -d --wait checkout-db
+docker compose run --rm --entrypoint node catalog-test readiness.mjs checkout recovered
+```
+
+Replace `checkout` and `checkout-db` with a matching service/database pair from the mapping. Keep this failure-injection check isolated to one service database at a time; it does not require provider credentials.

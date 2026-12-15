@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Moda.Infrastructure;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Http.Json;
@@ -48,7 +50,7 @@ builder.Services.AddHttpClient<ICheckoutPaymentsClient, CheckoutPaymentsClient>(
 builder.Services.AddSingleton(serviceProvider => new PaymentsApplication(
     serviceProvider.GetRequiredService<PaymentsStore>(),
     serviceProvider.GetRequiredService<ICheckoutPaymentsClient>(), webhookSecret));
-builder.Services.AddHealthChecks();
+builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 
 var app = builder.Build();
 await PaymentsMigrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
@@ -56,7 +58,8 @@ var serviceKeyBytes = Encoding.UTF8.GetBytes(serviceKey);
 var paymentsAdminKeyBytesForAuth = Encoding.UTF8.GetBytes(paymentsAdminKey);
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path == "/health" && HttpMethods.IsGet(context.Request.Method))
+    if ((context.Request.Path == "/health" || context.Request.Path == "/ready") &&
+        HttpMethods.IsGet(context.Request.Method))
     {
         await next();
         return;
@@ -112,7 +115,8 @@ app.Use(async (context, next) =>
     }
 });
 
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
+app.MapHealthChecks("/ready");
 app.MapSettlementSimulationEndpoints();
 app.MapPaymentExceptionEndpoints();
 app.MapAdminOrderTimelineEndpoints();
