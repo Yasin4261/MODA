@@ -14,6 +14,7 @@ application_services=(api inventory identity checkout payments fulfillment promo
 restore_services=()
 restore_databases=()
 probe_containers=()
+probe_applications=()
 probe_services=()
 probe_databases=()
 probe_schemas=()
@@ -22,6 +23,18 @@ cleanup_failed=0
 fail() {
   printf 'Backup/restore rehearsal failed for %s at %s.\n' "$1" "$2" >&2
   exit 1
+}
+
+probe_container_has_run_identity() {
+  local container_id="$1"
+  local application="$2"
+  local labels
+
+  if ! labels="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.moda.backup-restore.run"}}|{{index .Config.Labels "com.moda.backup-restore.application"}}' \
+    "$container_id" 2>/dev/null)"; then
+    return 1
+  fi
+  [[ "$labels" == "$COMPOSE_PROJECT_NAME|$application|$run_token|$application" ]]
 }
 
 docker_timestamp_to_epoch() {
@@ -115,15 +128,24 @@ cleanup() {
   local original_status=$?
   local index
   local running_state
+  local application
+  local container_id
   trap - EXIT INT TERM HUP
 
   for ((index=${#probe_containers[@]} - 1; index >= 0; index--)); do
-    if docker container inspect "${probe_containers[$index]}" >/dev/null 2>&1; then
-      if ! docker stop --time=10 "${probe_containers[$index]}" >/dev/null 2>&1; then
-        running_state="$(docker inspect --format '{{.State.Running}}' "${probe_containers[$index]}" 2>/dev/null || true)"
+    container_id="${probe_containers[$index]}"
+    application="${probe_applications[$index]}"
+    if docker container inspect "$container_id" >/dev/null 2>&1; then
+      if ! probe_container_has_run_identity "$container_id" "$application"; then
+        cleanup_failed=1
+        printf 'Skipping cleanup for a probe container without verified Compose and MODA ownership.\n' >&2
+        continue
+      fi
+      if ! docker stop --time=10 "$container_id" >/dev/null 2>&1; then
+        running_state="$(docker inspect --format '{{.State.Running}}' "$container_id" 2>/dev/null || true)"
         if [[ "$running_state" == 'true' ]]; then cleanup_failed=1; fi
       fi
-      if ! docker rm "${probe_containers[$index]}" >/dev/null 2>&1; then
+      if ! docker rm "$container_id" >/dev/null 2>&1; then
         cleanup_failed=1
       fi
     fi
@@ -184,7 +206,9 @@ probe_restored_application() {
 
   connection_string="Host=${database_service};Database=${restore_database};Username=${database_owner};Password=${database_password}"
   probe_name="moda-restore-probe-${run_token}-${application}"
-  probe_containers+=("$probe_name")
+  if docker container inspect "$probe_name" >/dev/null 2>&1; then
+    fail "$application" 'temporary application container name collision'
+  fi
   probe_run_env=(--env ConnectionStrings__Store)
 
   if [[ "$application" == 'identity' ]]; then
@@ -208,10 +232,17 @@ probe_restored_application() {
   fi
 
   if ! container_id="$(ConnectionStrings__Store="$connection_string" docker compose run \
-    --no-deps --detach --name "$probe_name" --publish '127.0.0.1::8080' \
-    "${probe_run_env[@]}" "$application" 2>/dev/null)" ||
+    --no-deps --detach --name "$probe_name" \
+    --label "com.moda.backup-restore.run=$run_token" \
+    --label "com.moda.backup-restore.application=$application" \
+    --publish '127.0.0.1::8080' "${probe_run_env[@]}" "$application" 2>/dev/null)" ||
     [[ -z "$container_id" ]]; then
     fail "$application" 'temporary restored-database application start'
+  fi
+  probe_containers+=("$container_id")
+  probe_applications+=("$application")
+  if ! probe_container_has_run_identity "$container_id" "$application"; then
+    fail "$application" 'temporary application Compose and MODA run identity'
   fi
 
   if ! published_address="$(docker port "$container_id" 8080/tcp 2>/dev/null)"; then
@@ -249,6 +280,9 @@ probe_restored_application() {
     fail "$application" 'restored representative-record read'
   fi
 
+  if ! probe_container_has_run_identity "$container_id" "$application"; then
+    fail "$application" 'temporary application Compose and MODA run identity before cleanup'
+  fi
   if ! docker stop --time=10 "$container_id" >/dev/null 2>&1; then
     running_state="$(docker inspect --format '{{.State.Running}}' "$container_id" 2>/dev/null || true)"
     [[ "$running_state" != 'true' ]] || fail "$application" 'temporary application graceful stop'
@@ -343,12 +377,19 @@ for index in "${!database_services[@]}"; do
   [[ "$probe_schema" =~ ^[A-Za-z0-9_]+$ && "$marker" =~ ^[A-Za-z0-9_]+$ ]] ||
     fail "$service" 'synthetic marker identifier validation'
 
-  probe_services+=("$service")
-  probe_databases+=("$database")
-  probe_schemas+=("$probe_schema")
+  if ! schema_exists="$(docker compose exec -T "$service" sh -ec '
+    export PGPASSWORD="${POSTGRES_PASSWORD:?}"
+    exec psql --no-psqlrc --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 \
+      --host=127.0.0.1 --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" \
+      --command="SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = '$1')"
+  ' sh "$probe_schema" 2>/dev/null)"; then
+    fail "$service" 'synthetic marker schema collision preflight'
+  fi
+  [[ "$schema_exists" == 'f' ]] || fail "$service" 'synthetic marker schema collision'
+
   if ! docker compose exec -T "$service" sh -ec '
     export PGPASSWORD="${POSTGRES_PASSWORD:?}"
-    marker_sql=$(printf "CREATE SCHEMA \"%s\"; CREATE TABLE \"%s\".backup_restore_probe (marker text PRIMARY KEY); INSERT INTO \"%s\".backup_restore_probe (marker) VALUES (\047%s\047);" "$1" "$1" "$1" "$2")
+    marker_sql=$(printf "BEGIN; CREATE SCHEMA \"%s\"; CREATE TABLE \"%s\".backup_restore_probe (marker text PRIMARY KEY); INSERT INTO \"%s\".backup_restore_probe (marker) VALUES (\047%s\047); COMMIT;" "$1" "$1" "$1" "$2")
     psql --no-psqlrc --quiet --set=ON_ERROR_STOP=1 \
       --host=127.0.0.1 --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" \
       --command="$marker_sql" \
@@ -356,9 +397,20 @@ for index in "${!database_services[@]}"; do
   ' sh "$probe_schema" "$marker" >/dev/null 2>&1; then
     fail "$service" 'synthetic marker creation'
   fi
+  probe_services+=("$service")
+  probe_databases+=("$database")
+  probe_schemas+=("$probe_schema")
 
-  restore_services+=("$service")
-  restore_databases+=("$restore_database")
+  if ! restore_database_exists="$(docker compose exec -T "$service" sh -ec '
+    export PGPASSWORD="${POSTGRES_PASSWORD:?}"
+    exec psql --no-psqlrc --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 \
+      --host=127.0.0.1 --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" \
+      --command="SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$1')"
+  ' sh "$restore_database" 2>/dev/null)"; then
+    fail "$service" 'restore database collision preflight'
+  fi
+  [[ "$restore_database_exists" == 'f' ]] || fail "$service" 'restore database name collision'
+
   if ! docker compose exec -T "$service" sh -ec '
     export PGPASSWORD="${POSTGRES_PASSWORD:?}"
     exec createdb --host=127.0.0.1 --username="$POSTGRES_USER" \
@@ -366,6 +418,8 @@ for index in "${!database_services[@]}"; do
   ' sh "$restore_database" >/dev/null 2>&1; then
     fail "$service" 'isolated restore database creation'
   fi
+  restore_services+=("$service")
+  restore_databases+=("$restore_database")
 
   if ! dump_and_restore "$service" "$restore_database" >/dev/null 2>&1; then
     fail "$service" 'streamed pg_dump/pg_restore'
