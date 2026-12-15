@@ -654,6 +654,10 @@ app.MapPost("/api/v1/seller/share-links/{id:guid}/revoke", (Guid id, HttpContext
     .RequireAuthorization(p => p.RequireRole("Seller"));
 app.MapPost("/api/v1/share-links/views", (ShareLinkViewRequest input, HttpContext context, PromotionsGateway promotions) =>
     promotions.RelayView(context, input)).AllowAnonymous();
+app.MapPost("/api/v1/share-links/interactions/size-selection", (CampaignInteractionRequest input,
+    HttpContext context, PromotionsGateway promotions) => promotions.RelayInteraction(context, input, "size-selection")).AllowAnonymous();
+app.MapPost("/api/v1/share-links/interactions/measurement-guide-open", (CampaignInteractionRequest input,
+    HttpContext context, PromotionsGateway promotions) => promotions.RelayInteraction(context, input, "measurement-guide-open")).AllowAnonymous();
 
 app.MapGet("/api/v1/products", async (string? q, string? lang, ICatalog catalog, IInventory inventory,
     IActiveSellerDirectory sellers, CancellationToken cancellationToken) =>

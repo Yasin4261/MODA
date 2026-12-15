@@ -137,6 +137,20 @@
   margin: .75rem 0 1rem;
 }
 
+.variant-measurements-display[hidden] { display: none; }
+.variant-measurement-guide > button {
+  min-height: 44px;
+  padding: .55rem .8rem;
+  border: 1px solid #c8c3bb;
+  border-radius: .65rem;
+  background: #f8f6f2;
+  color: #302e2a;
+  font: inherit;
+  font-size: .88rem;
+  text-align: left;
+}
+.variant-measurement-guide > button:hover { background: #efede8; }
+
 .detail-page .product-details section[aria-label] {
   margin-top: .25rem;
 }

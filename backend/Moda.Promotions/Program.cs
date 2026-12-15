@@ -90,9 +90,11 @@ app.MapPost("/internal/v1/sellers/{sellerId}/share-links", async (string sellerI
     var created = await promotions.CreateAsync(sellerId, input, cancellationToken);
     return created is null ? Results.NotFound(new { code = "share_offer_unavailable" }) : Results.Created($"/internal/v1/sellers/{sellerId}/share-links/{created.Id:D}", created);
 });
-app.MapGet("/internal/v1/sellers/{sellerId}/share-links", async (string sellerId,
+app.MapGet("/internal/v1/sellers/{sellerId}/share-links", async (string sellerId, string? cursor,
     PromotionApplication promotions, CancellationToken cancellationToken) =>
-    Results.Ok(new ShareLinkListResponse(await promotions.ReadSellerAsync(sellerId, cancellationToken))));
+    !PromotionStore.IsValidCursor(cursor)
+        ? Results.BadRequest(new { code = "invalid_cursor" })
+        : Results.Ok(await promotions.ReadSellerAsync(sellerId, cursor, cancellationToken)));
 app.MapPost("/internal/v1/sellers/{sellerId}/share-links/{id:guid}/revoke", async (string sellerId, Guid id,
     PromotionApplication promotions, CancellationToken cancellationToken) =>
     await promotions.RevokeAsync(sellerId, id, cancellationToken) ? Results.NoContent() : Results.NotFound());
@@ -102,4 +104,10 @@ app.MapPost("/internal/v1/share-links/views", async (ShareLinkViewRequest input,
 app.MapPost("/internal/v1/share-links/resolve", async (ShareLinkResolveRequest input,
     PromotionApplication promotions, CancellationToken cancellationToken) =>
     Results.Ok(await promotions.ResolveAsync(input, cancellationToken)));
+app.MapPost("/internal/v1/share-links/interactions/size-selection", async (CampaignInteractionRequest input,
+    PromotionApplication promotions, CancellationToken cancellationToken) =>
+    Results.Ok(new { counted = await promotions.RecordInteractionAsync(input, "size-selection", cancellationToken) }));
+app.MapPost("/internal/v1/share-links/interactions/measurement-guide-open", async (CampaignInteractionRequest input,
+    PromotionApplication promotions, CancellationToken cancellationToken) =>
+    Results.Ok(new { counted = await promotions.RecordInteractionAsync(input, "measurement-guide-open", cancellationToken) }));
 app.Run();

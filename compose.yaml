@@ -36,6 +36,8 @@ services:
       - FULFILLMENT_KEY=${FULFILLMENT_KEY:-local-fulfillment-key}
       - FULFILLMENT_ADMIN_KEY=${FULFILLMENT_ADMIN_KEY:-local-fulfillment-admin-key-please-rotate-0001}
       - CHECKOUT_TEST_DB_PASSWORD=${CHECKOUT_PASSWORD:-checkout-local}
+      - CATALOG_TEST_DB_PASSWORD=${POSTGRES_PASSWORD:-moda-local}
+      - INVENTORY_TEST_DB_PASSWORD=${INVENTORY_PASSWORD:-inventory-local}
       - PROMOTIONS_TEST_DB_PASSWORD=${PROMOTIONS_PASSWORD:-promotions-local}
       - FULFILLMENT_TEST_DB_PASSWORD=${FULFILLMENT_PASSWORD:-fulfillment-local}
       - PAYMENTS_TEST_DB_PASSWORD=${PAYMENTS_PASSWORD:-payments-local}

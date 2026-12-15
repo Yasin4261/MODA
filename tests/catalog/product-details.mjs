@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { chromium } from 'playwright'
+import { Pool } from 'pg'
 import { signInPage } from './mfa.mjs'
 
 const baseURL = 'http://storefront'
@@ -11,6 +13,9 @@ const headers = { 'X-Moda-Request': '1' }
 const apiPath = '/api/v1/admin/products'
 const publicPath = '/api/catalog/products/' + slug
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
+const catalogDb = new Pool({
+  host: 'db', database: 'moda', user: 'moda', password: process.env.CATALOG_TEST_DB_PASSWORD,
+})
 
 async function login(account) {
   const page = await browser.newPage({ baseURL, viewport: { width: 1280, height: 900 } })
@@ -44,6 +49,36 @@ try {
   const creation = await admin.request.post(apiPath + '/drafts', { headers, data: draft })
   assert.equal(creation.status(), 201)
   const { id } = await creation.json()
+
+  const caseVariantDrafts = []
+  for (const [suffix, category] of [['a', 'İç Giyim'], ['b', '  İÇ   GİYİM  ']]) {
+    const categoryDraftResponse = await admin.request.post(apiPath + '/drafts', {
+      headers,
+      data: {
+        slug: slug + '-category-' + suffix,
+        translations: {
+          tr: { name: 'Kategori normalizasyon fixture ' + suffix, category },
+          en: { name: 'Category normalization fixture ' + suffix, category: 'Underwear' },
+        },
+        variants: [{ label: 'One size', active: true }], images: [],
+        reason: 'Verify PostgreSQL category normalization across Turkish casing and whitespace',
+      },
+    })
+    assert.equal(categoryDraftResponse.status(), 201)
+    caseVariantDrafts.push((await categoryDraftResponse.json()).id)
+  }
+  const categoryIds = await catalogDb.query('SELECT id,category_id FROM products WHERE id=ANY($1::uuid[])', [[...caseVariantDrafts]])
+  assert.equal(categoryIds.rows.length, 2)
+  assert.equal(categoryIds.rows[0].category_id, categoryIds.rows[1].category_id,
+    'runtime category creation applies the same PostgreSQL normalization to Turkish case and whitespace variants')
+  const invalidBackfill = await catalogDb.query(`
+    SELECT p.id FROM products p
+    JOIN catalog_categories c ON c.id=p.category_id
+    LEFT JOIN product_translations t ON t.product_id=p.id AND t.language='tr'
+    WHERE c.category_key<>lower(regexp_replace(btrim(COALESCE(t.category,p.category)), '\\s+', ' ', 'g'))
+    LIMIT 1
+  `)
+  assert.equal(invalidBackfill.rows.length, 0, 'migration backfill category keys match the runtime PostgreSQL normalization')
   const editPath = apiPath + '/' + id
   const storedProducts = await admin.request.get(apiPath, { headers })
   assert.equal(storedProducts.status(), 200)
@@ -203,9 +238,21 @@ try {
   const medium = customer.getByRole('radio', { name: 'M', exact: true })
   await medium.click()
   const mediumRegion = customer.getByRole('region', { name: 'M', exact: true })
+  const turkishGuideButton = mediumRegion.getByRole('button', { name: 'Beden ölçülerini göster', exact: true })
+  assert.equal(await turkishGuideButton.getAttribute('aria-expanded'), 'false', 'the measurement guide starts collapsed')
+  assert.equal(await mediumRegion.locator('.variant-measurements-display').isVisible(), false,
+    'measurement values stay hidden until the customer opens the guide')
+  await turkishGuideButton.focus()
+  await customer.keyboard.press('Enter')
+  const openTurkishGuideButton = mediumRegion.getByRole('button', { name: 'Beden ölçülerini gizle', exact: true })
+  assert.equal(await openTurkishGuideButton.getAttribute('aria-expanded'), 'true', 'the keyboard opens the accessible measurement guide')
   await mediumRegion.getByText('Bel çevresi', { exact: true }).waitFor()
   await mediumRegion.getByText('76,5 cm', { exact: true }).waitFor()
   assert.deepEqual(await mediumRegion.locator('.variant-measurements-display dt').allTextContents(), ['Bel çevresi', 'Basen çevresi'])
+  await openTurkishGuideButton.focus()
+  await customer.keyboard.press('Space')
+  assert.equal(await mediumRegion.getByRole('button', { name: 'Beden ölçülerini göster', exact: true }).getAttribute('aria-expanded'), 'false',
+    'Space closes the keyboard-operable measurement guide')
   const productPhoto = customer.locator('.detail-photo-gallery .gallery-stage img')
   await productPhoto.evaluate(image => image.decode())
   assert.equal(await productPhoto.evaluate(image => getComputedStyle(image).filter), 'none', 'product photos preserve their supplied colors')
@@ -216,8 +263,12 @@ try {
   await customer.getByText('Cotton denim', { exact: true }).waitFor()
   await customer.getByText('Straight-leg trousers in soft denim.', { exact: true }).waitFor()
   await customer.locator('.measurement-method').getByText(/Measure around your waist/).waitFor()
-  await customer.getByText('Waist', { exact: true }).waitFor()
-  await customer.getByText('76.5 cm', { exact: true }).waitFor()
+  const englishGuideButton = mediumRegion.getByRole('button', { name: 'Show size guide', exact: true })
+  assert.equal(await englishGuideButton.getAttribute('aria-expanded'), 'false')
+  await englishGuideButton.focus()
+  await customer.keyboard.press('Enter')
+  await mediumRegion.getByText('Waist', { exact: true }).waitFor()
+  await mediumRegion.getByText('76.5 cm', { exact: true }).waitFor()
   for (const width of [320, 768, 1440]) {
     await customer.setViewportSize({ width, height: 844 })
     await customer.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())))
@@ -225,7 +276,34 @@ try {
       'product details fit without horizontal overflow at ' + width + 'px')
   }
 
+  const publishedVariants = englishProduct.variants
+  const denizSeller = await login('deniz')
+  const kiyiSeller = await login('kiyi')
+  const socialVariants = {}
+  for (const variant of publishedVariants) {
+    const offers = {}
+    for (const [sellerName, sellerPage] of [['deniz', denizSeller], ['kiyi', kiyiSeller]]) {
+      const offerResponse = await sellerPage.request.post('/api/v1/seller/offers', {
+        headers,
+        data: { variantId: variant.id, terms: { priceMinor: sellerName === 'deniz' ? 76000 : 79000, stock: 8 } },
+      })
+      assert.equal(offerResponse.status(), 200, `${sellerName} can publish a synthetic offer for ${variant.label}`)
+      offers[sellerName] = await offerResponse.json()
+    }
+    socialVariants[variant.label] = { variantId: variant.id, denizOfferId: offers.deniz, kiyiOfferId: offers.kiyi }
+  }
+  await writeFile('/teststate/product-details-social.json', JSON.stringify({
+    slug, productId: id, variants: socialVariants,
+    translations: {
+      tr: { ...draft.translations.tr, category: 'Pantolon güncellendi' },
+      en: { ...draft.translations.en, category: 'Updated trousers' },
+    },
+  }), 'utf8')
+  await denizSeller.close()
+  await kiyiSeller.close()
+
   console.log('Verified bilingual product details, per-size centimeter measurements, draft preview/publication and responsive storefront:', slug)
 } finally {
+  await catalogDb.end()
   await browser.close()
 }

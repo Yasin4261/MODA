@@ -1,4 +1,5 @@
 using System.Data;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Npgsql;
 using NpgsqlTypes;
@@ -7,6 +8,7 @@ namespace Moda.Checkout;
 
 public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
 {
+    private const int MaximumPurchasedBoutiquesPerCampaign = 100;
     private const int MaximumCartLines = 100;
 
     public async Task<CartSnapshot> GetCartAsync(string customerId, CancellationToken cancellationToken)
@@ -80,6 +82,8 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             bump.Parameters.AddWithValue(campaignId is Guid capturedCampaign ? capturedCampaign : DBNull.Value);
             await bump.ExecuteNonQueryAsync(cancellationToken);
         }
+        if (!cart.CampaignCaptureClosed && cart.CampaignId is null && campaignId is Guid newlyCapturedCampaign)
+            await IncrementCampaignMetricAsync(connection, transaction, newlyCapturedCampaign, "successful_cart_adds", cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -113,6 +117,18 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         if (input.Lines.Count == 0) throw new CheckoutFailure(409, "cart_empty", "Add an offer before requesting a quote.");
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var keyLock = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", connection, transaction))
+        {
+            keyLock.Parameters.AddWithValue($"quote\n{input.CustomerId}\n{input.IdempotencyKey}");
+            await keyLock.ExecuteNonQueryAsync(cancellationToken);
+        }
+        var replay = await ReadQuoteByIdempotencyKeyAsync(connection, transaction, input.CustomerId,
+            input.IdempotencyKey, input.RequestFingerprint, cancellationToken);
+        if (replay is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return replay;
+        }
         var cart = await LockActiveCartAsync(connection, transaction, input.CustomerId, cancellationToken);
         if (cart.Id != input.CartId || cart.LockedOrderId is not null)
             throw new CheckoutFailure(409, cart.LockedOrderId is null ? "cart_changed" : "cart_locked", "The cart changed while the quote was prepared.");
@@ -126,9 +142,10 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
                 (id,customer_id,cart_id,cart_version,currency,merchandise_subtotal_minor,delivery_subtotal_minor,
                  payable_total_minor,test_delivery_fee_minor,synthetic_pricing,delivery_address_id,delivery_address_version,delivery_recipient,
                  delivery_phone,delivery_country_code,delivery_city,delivery_district,delivery_neighborhood,
-                 delivery_postal_code,delivery_address_line1,delivery_address_line2,delivery_instructions,issued_at,expires_at,campaign_id)
+                 delivery_postal_code,delivery_address_line1,delivery_address_line2,delivery_instructions,issued_at,expires_at,campaign_id,
+                 idempotency_key,request_fingerprint)
             VALUES($1,$2,$3,$4,'TRY',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
-                clock_timestamp(),clock_timestamp()+make_interval(secs=>$22),$23)
+                clock_timestamp(),clock_timestamp()+make_interval(secs=>$22),$23,$24,$25)
             RETURNING issued_at,expires_at
             """, connection, transaction))
         {
@@ -158,6 +175,8 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
                 ? input.DeliveryAddress.DeliveryInstructions : DBNull.Value);
             insert.Parameters.AddWithValue(input.TtlSeconds);
             insert.Parameters.AddWithValue(cart.CampaignId is Guid capturedCampaign ? capturedCampaign : DBNull.Value);
+            insert.Parameters.AddWithValue(input.IdempotencyKey);
+            insert.Parameters.AddWithValue(input.RequestFingerprint);
             await using var reader = await insert.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) throw new InvalidOperationException("Quote insert returned no timestamp.");
             issuedAt = ReadInstant(reader, 0);
@@ -185,10 +204,157 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             insertLine.Parameters.AddWithValue(line.LineSubtotalMinor);
             await insertLine.ExecuteNonQueryAsync(cancellationToken);
         }
+        if (cart.CampaignId is Guid attributedCampaign)
+            await IncrementCampaignMetricAsync(connection, transaction, attributedCampaign, "quotes_created", cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new QuoteCreated(input.Id, input.CartVersion, issuedAt, expiresAt, input.MerchandiseSubtotalMinor,
             input.DeliverySubtotalMinor, input.PayableTotalMinor, input.DeliveryAddress,
             input.TestDeliveryFeeMinor, input.SyntheticPricing, input.Lines);
+    }
+
+    public async Task<QuoteCreated?> ReadQuoteByIdempotencyKeyAsync(string customerId, string idempotencyKey,
+        string requestFingerprint, CancellationToken cancellationToken)
+    {
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        var quote = await ReadQuoteByIdempotencyKeyAsync(connection, transaction, customerId, idempotencyKey,
+            requestFingerprint, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return quote;
+    }
+
+    private static async Task<QuoteCreated?> ReadQuoteByIdempotencyKeyAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, string customerId, string idempotencyKey, string requestFingerprint,
+        CancellationToken cancellationToken)
+    {
+        Guid quoteId;
+        string storedFingerprint;
+        await using (var readKey = new NpgsqlCommand("""
+            SELECT id,request_fingerprint FROM checkout_quotes WHERE customer_id=$1 AND idempotency_key=$2
+            """, connection, transaction))
+        {
+            readKey.Parameters.AddWithValue(customerId);
+            readKey.Parameters.AddWithValue(idempotencyKey);
+            await using var reader = await readKey.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken)) return null;
+            quoteId = reader.GetGuid(0);
+            storedFingerprint = reader.GetString(1);
+        }
+        if (!string.Equals(storedFingerprint, requestFingerprint, StringComparison.Ordinal))
+            throw new CheckoutFailure(409, "idempotency_key_reused", "This idempotency key was already used for a different quote request.");
+        var header = await ReadQuoteForOrderAsync(connection, transaction, customerId, quoteId, cancellationToken);
+        if (header is null || header.Value.DeliveryAddress is null)
+            throw new InvalidOperationException("A quote idempotency record references an incomplete quote.");
+        var lines = await ReadQuoteLinesAsync(connection, transaction, quoteId, cancellationToken);
+        return new QuoteCreated(header.Value.Id, header.Value.CartVersion, header.Value.IssuedAt,
+            header.Value.ExpiresAt, header.Value.SubtotalMinor, header.Value.DeliverySubtotalMinor,
+            header.Value.PayableTotalMinor, header.Value.DeliveryAddress, header.Value.TestDeliveryFeeMinor,
+            header.Value.SyntheticPricing, lines);
+    }
+
+    public async Task RecordCampaignPaymentAttemptStartedAsync(Guid orderId, Guid attemptId,
+        CancellationToken cancellationToken)
+    {
+        if (orderId == Guid.Empty || attemptId == Guid.Empty) return;
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        Guid? campaignId;
+        await using (var read = new NpgsqlCommand("SELECT campaign_id FROM checkout_orders WHERE id=$1", connection, transaction))
+        {
+            read.Parameters.AddWithValue(orderId);
+            var value = await read.ExecuteScalarAsync(cancellationToken);
+            campaignId = value is Guid id ? id : null;
+        }
+        if (campaignId is not Guid attributedCampaign)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+        var hash = SHA256.HashData(attemptId.ToByteArray());
+        await using var insert = new NpgsqlCommand("""
+            INSERT INTO checkout_campaign_payment_receipts(attempt_hash,campaign_id,outcome)
+            VALUES($1,$2,'started') ON CONFLICT(attempt_hash) DO NOTHING RETURNING attempt_hash
+            """, connection, transaction);
+        insert.Parameters.AddWithValue(hash);
+        insert.Parameters.AddWithValue(attributedCampaign);
+        if (await insert.ExecuteScalarAsync(cancellationToken) is not null)
+            await IncrementCampaignMetricAsync(connection, transaction, attributedCampaign,
+                "payment_attempts_started", cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task RecordCampaignPaymentOutcomeAsync(Guid orderId, Guid attemptId, string outcome,
+        CancellationToken cancellationToken)
+    {
+        if (orderId == Guid.Empty || attemptId == Guid.Empty || outcome is not ("failed" or "captured")) return;
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        Guid? campaignId;
+        await using (var read = new NpgsqlCommand("SELECT campaign_id FROM checkout_orders WHERE id=$1", connection, transaction))
+        {
+            read.Parameters.AddWithValue(orderId);
+            var value = await read.ExecuteScalarAsync(cancellationToken);
+            campaignId = value is Guid id ? id : null;
+        }
+        if (campaignId is Guid attributedCampaign)
+            await RecordPaymentOutcomeInTransactionAsync(connection, transaction, attributedCampaign,
+                attemptId, outcome, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static async Task RecordPaymentOutcomeInTransactionAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, Guid campaignId, Guid attemptId, string outcome,
+        CancellationToken cancellationToken)
+    {
+        var hash = SHA256.HashData(attemptId.ToByteArray());
+        await using (var insertReceipt = new NpgsqlCommand("""
+            INSERT INTO checkout_campaign_payment_receipts(attempt_hash,campaign_id,outcome)
+            VALUES($1,$2,$3) ON CONFLICT(attempt_hash) DO NOTHING RETURNING attempt_hash
+            """, connection, transaction))
+        {
+            insertReceipt.Parameters.AddWithValue(hash);
+            insertReceipt.Parameters.AddWithValue(campaignId);
+            insertReceipt.Parameters.AddWithValue(outcome);
+            if (await insertReceipt.ExecuteScalarAsync(cancellationToken) is not null)
+            {
+                // A terminal payment callback can race the post-create receipt write.
+                // Its first arrival proves that one attempt started, so persist both
+                // aggregate facts in the same transaction. A later start/replay sees
+                // the terminal receipt and cannot count this attempt again.
+                await IncrementCampaignMetricAsync(connection, transaction, campaignId,
+                    "payment_attempts_started", cancellationToken);
+                await IncrementCampaignMetricAsync(connection, transaction, campaignId,
+                    outcome == "failed" ? "payment_attempts_failed" : "payment_attempts_captured", cancellationToken);
+                return;
+            }
+        }
+
+        await using var updateReceipt = new NpgsqlCommand("""
+            UPDATE checkout_campaign_payment_receipts SET outcome=$1,updated_at=clock_timestamp()
+            WHERE attempt_hash=$2 AND campaign_id=$3 AND outcome='started'
+            RETURNING attempt_hash
+            """, connection, transaction);
+        updateReceipt.Parameters.AddWithValue(outcome);
+        updateReceipt.Parameters.AddWithValue(hash);
+        updateReceipt.Parameters.AddWithValue(campaignId);
+        if (await updateReceipt.ExecuteScalarAsync(cancellationToken) is not null)
+            await IncrementCampaignMetricAsync(connection, transaction, campaignId,
+                outcome == "failed" ? "payment_attempts_failed" : "payment_attempts_captured", cancellationToken);
+    }
+
+    private static async Task IncrementCampaignMetricAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid campaignId, string column, CancellationToken cancellationToken)
+    {
+        if (column is not ("successful_cart_adds" or "quotes_created" or "payment_attempts_started" or
+            "payment_attempts_failed" or "payment_attempts_captured"))
+            throw new ArgumentOutOfRangeException(nameof(column));
+        await using var command = new NpgsqlCommand($"""
+            INSERT INTO checkout_campaign_aggregates(campaign_id,{column}) VALUES($1,1)
+            ON CONFLICT(campaign_id) DO UPDATE SET {column}=checkout_campaign_aggregates.{column}+1,
+                updated_at=clock_timestamp()
+            """, connection, transaction);
+        command.Parameters.AddWithValue(campaignId);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<OrderIdempotencyResult?> GetOrderForIdempotencyKeyAsync(string customerId,
@@ -227,6 +393,7 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         var totals = new Dictionary<Guid, long>();
+        var metrics = new Dictionary<Guid, CampaignInteractionMetrics>();
         await using (var command = new NpgsqlCommand("""
             SELECT campaign_id,count(*)::bigint
             FROM checkout_orders
@@ -240,29 +407,63 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             while (await reader.ReadAsync(cancellationToken)) totals.Add(reader.GetGuid(0), reader.GetInt64(1));
         }
 
-        var purchasedBoutiques = new Dictionary<Guid, List<CampaignPurchasedBoutiqueCount>>();
         await using (var command = new NpgsqlCommand("""
-            SELECT co.campaign_id,so.seller_id,min(so.seller_name),count(DISTINCT co.id)::bigint
-            FROM checkout_orders co
-            JOIN seller_orders so ON so.order_id=co.id
-            WHERE co.campaign_id=ANY($1) AND co.status='confirmed' AND co.paid_at IS NOT NULL
-              AND so.status='confirmed'
-            GROUP BY co.campaign_id,so.seller_id
-            ORDER BY co.campaign_id,so.seller_id
+            SELECT campaign_id,successful_cart_adds,quotes_created,payment_attempts_started,
+                payment_attempts_failed,payment_attempts_captured
+            FROM checkout_campaign_aggregates WHERE campaign_id=ANY($1)
             """, connection, transaction))
         {
             command.Parameters.AddWithValue(campaignIds);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                metrics[reader.GetGuid(0)] = new CampaignInteractionMetrics(reader.GetInt64(1), reader.GetInt64(2),
+                    reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5));
+        }
+
+        var purchasedBoutiques = new Dictionary<Guid, List<CampaignPurchasedBoutiqueCount>>();
+        var purchasedBoutiquesOmitted = new Dictionary<Guid, int>();
+        await using (var command = new NpgsqlCommand("""
+            WITH boutique_totals AS (
+                SELECT co.campaign_id,so.seller_id,min(so.seller_name) AS seller_name,
+                    count(DISTINCT co.id)::bigint AS confirmed_orders
+                FROM checkout_orders co
+                JOIN seller_orders so ON so.order_id=co.id
+                WHERE co.campaign_id=ANY($1) AND co.status='confirmed' AND co.paid_at IS NOT NULL
+                  AND so.status='confirmed'
+                GROUP BY co.campaign_id,so.seller_id
+            ), ranked AS (
+                SELECT campaign_id,seller_id,seller_name,confirmed_orders,
+                    row_number() OVER (PARTITION BY campaign_id ORDER BY confirmed_orders DESC,seller_id) AS position,
+                    count(*) OVER (PARTITION BY campaign_id)::integer AS boutique_count
+                FROM boutique_totals
+            )
+            SELECT campaign_id,seller_id,seller_name,confirmed_orders,boutique_count
+            FROM ranked WHERE position<=$2
+            ORDER BY campaign_id,position
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue(campaignIds);
+            command.Parameters.AddWithValue(MaximumPurchasedBoutiquesPerCampaign);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
                 var campaignId = reader.GetGuid(0);
                 if (!purchasedBoutiques.TryGetValue(campaignId, out var boutiques))
                     purchasedBoutiques[campaignId] = boutiques = [];
+                purchasedBoutiquesOmitted[campaignId] = Math.Max(0, reader.GetInt32(4) - MaximumPurchasedBoutiquesPerCampaign);
                 boutiques.Add(new CampaignPurchasedBoutiqueCount(reader.GetString(1), reader.GetString(2), reader.GetInt64(3)));
             }
         }
-        var result = totals.Select(item => new CampaignConversionCount(item.Key, item.Value,
-            purchasedBoutiques.GetValueOrDefault(item.Key, []))).ToArray();
+        var result = campaignIds.Select(campaignId =>
+        {
+            var value = metrics.GetValueOrDefault(campaignId) ?? new CampaignInteractionMetrics(0, 0, 0, 0, 0);
+            return new CampaignConversionCount(campaignId, totals.GetValueOrDefault(campaignId),
+                value.SuccessfulCartAdds, value.QuotesCreated, value.PaymentAttemptsStarted,
+                value.PaymentAttemptsFailed, value.PaymentAttemptsCaptured,
+                purchasedBoutiques.GetValueOrDefault(campaignId, []),
+                purchasedBoutiquesOmitted.GetValueOrDefault(campaignId),
+                purchasedBoutiquesOmitted.GetValueOrDefault(campaignId) > 0);
+        }).ToArray();
         await transaction.CommitAsync(cancellationToken);
         return result;
     }
@@ -731,10 +932,10 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         return customerId is null ? null : await GetOrderAsync(customerId, orderId, cancellationToken);
     }
 
-    public async Task ConfirmPaymentAsync(Guid orderId, string eventId, long amountMinor, string currency,
+    public async Task ConfirmPaymentAsync(Guid orderId, Guid attemptId, string eventId, long amountMinor, string currency,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(eventId) || eventId.Length > 160 || eventId.Any(char.IsControl))
+        if (attemptId == Guid.Empty || string.IsNullOrWhiteSpace(eventId) || eventId.Length > 160 || eventId.Any(char.IsControl))
             throw new CheckoutFailure(400, "invalid_payment_event", "A valid payment event ID is required.");
 
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
@@ -743,9 +944,10 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         string orderCurrency;
         long orderAmount;
         Guid? reservationId;
+        Guid? campaignId;
         string? existingEvent;
         await using (var read = new NpgsqlCommand("""
-            SELECT status,currency,payable_total_minor,reservation_id,payment_event_id
+            SELECT status,currency,payable_total_minor,reservation_id,payment_event_id,campaign_id
             FROM checkout_orders WHERE id=$1 FOR UPDATE
             """, connection, transaction))
         {
@@ -758,6 +960,7 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             orderAmount = row.GetInt64(2);
             reservationId = row.IsDBNull(3) ? null : row.GetGuid(3);
             existingEvent = row.IsDBNull(4) ? null : row.GetString(4);
+            campaignId = row.IsDBNull(5) ? null : row.GetGuid(5);
         }
 
         if (orderAmount != amountMinor || !string.Equals(orderCurrency, currency, StringComparison.Ordinal))
@@ -787,6 +990,9 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             updateSellers.Parameters.AddWithValue(orderId);
             await updateSellers.ExecuteNonQueryAsync(cancellationToken);
         }
+        if (campaignId is Guid attributedCampaign)
+            await RecordPaymentOutcomeInTransactionAsync(connection, transaction, attributedCampaign,
+                attemptId, "captured", cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -1110,7 +1316,8 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             SELECT id,cart_id,cart_version,merchandise_subtotal_minor,delivery_subtotal_minor,payable_total_minor,
                    test_delivery_fee_minor,synthetic_pricing,delivery_address_id,delivery_address_version,delivery_recipient,delivery_phone,
                    delivery_country_code,delivery_city,delivery_district,delivery_neighborhood,delivery_postal_code,
-                   delivery_address_line1,delivery_address_line2,delivery_instructions,expires_at<=clock_timestamp(),campaign_id
+                   delivery_address_line1,delivery_address_line2,delivery_instructions,expires_at<=clock_timestamp(),campaign_id,
+                   issued_at,expires_at
             FROM checkout_quotes WHERE id=$1 AND customer_id=$2 FOR UPDATE
             """, connection, transaction);
         command.Parameters.AddWithValue(quoteId);
@@ -1125,7 +1332,8 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             reader.IsDBNull(19) ? null : reader.GetString(19));
         return new QuoteHeader(reader.GetGuid(0), reader.GetGuid(1), reader.GetInt64(2), reader.GetInt64(3),
             reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6), reader.GetBoolean(7), deliveryAddress,
-            reader.GetBoolean(20), reader.IsDBNull(21) ? null : reader.GetGuid(21));
+            reader.GetBoolean(20), reader.IsDBNull(21) ? null : reader.GetGuid(21),
+            ReadInstant(reader, 22), ReadInstant(reader, 23));
     }
 
     private static async Task<Guid?> FindOrderByQuoteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
@@ -1196,7 +1404,8 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         Guid? CampaignId, bool CampaignCaptureClosed);
     private readonly record struct QuoteHeader(Guid Id, Guid CartId, long CartVersion, long SubtotalMinor,
         long DeliverySubtotalMinor, long PayableTotalMinor, long TestDeliveryFeeMinor, bool SyntheticPricing,
-        DeliveryAddressSnapshot? DeliveryAddress, bool Expired, Guid? CampaignId)
+        DeliveryAddressSnapshot? DeliveryAddress, bool Expired, Guid? CampaignId,
+        DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt)
     {
         public Guid AddressId => DeliveryAddress?.AddressId ?? Guid.Empty;
         public long AddressVersion => DeliveryAddress?.AddressVersion ?? 0;

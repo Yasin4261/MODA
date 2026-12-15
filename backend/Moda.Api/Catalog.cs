@@ -141,11 +141,13 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
     {
         await using var connection = await db.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        using var command = new NpgsqlCommand("INSERT INTO products(slug,name,category,status) VALUES($1,$2,$3,'published') RETURNING id", connection, transaction);
-        command.Parameters.AddWithValue(product.Slug!);
         var fallback = CatalogRules.FallbackText(product);
+        var categoryId = await CatalogCategories.GetOrCreateIdAsync(connection, transaction, fallback.Category);
+        using var command = new NpgsqlCommand("INSERT INTO products(slug,name,category,status,category_id) VALUES($1,$2,$3,'published',$4) RETURNING id", connection, transaction);
+        command.Parameters.AddWithValue(product.Slug!);
         command.Parameters.AddWithValue(fallback.Name);
         command.Parameters.AddWithValue(fallback.Category);
+        command.Parameters.AddWithValue(categoryId);
         var id = (Guid)(await command.ExecuteScalarAsync())!;
         if (product.Translations is not null)
         {
@@ -184,6 +186,15 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
         exists.Parameters.AddWithValue(id);
         if (await exists.ExecuteScalarAsync() is not true) return false;
 
+        if (translations.TryGetValue("tr", out var turkish) && turkish is not null)
+        {
+            var categoryId = await CatalogCategories.GetOrCreateIdAsync(connection, transaction, turkish.Category!);
+            using var updateCategory = new NpgsqlCommand("UPDATE products SET category_id=$1 WHERE id=$2", connection, transaction);
+            updateCategory.Parameters.AddWithValue(categoryId);
+            updateCategory.Parameters.AddWithValue(id);
+            await updateCategory.ExecuteNonQueryAsync();
+        }
+
         foreach (var (language, text) in translations)
         {
             using var command = new NpgsqlCommand("""
@@ -215,7 +226,7 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
 }
 
 record CatalogTargetRequest(Guid[]? VariantIds);
-record CatalogShareTarget(Guid VariantId, string ProductSlug);
+record CatalogShareTarget(Guid VariantId, Guid ProductId, string ProductSlug, Guid CategoryId, string CategoryName, string VariantLabel);
 record CatalogTargetResponse(CatalogShareTarget[] Items);
 
 static class CatalogShareTargets
@@ -226,15 +237,17 @@ static class CatalogShareTargets
         if (input.VariantIds is not { Length: > 0 and <= 100 } || input.VariantIds.Any(id => id == Guid.Empty))
             return Results.BadRequest(new { code = "invalid_variant_ids" });
         await using var command = database.CreateCommand("""
-            SELECT v.id,p.slug
+            SELECT v.id,p.id,p.slug,p.category_id,COALESCE(t.category,p.category),v.label
             FROM variants v JOIN products p ON p.id=v.product_id
+            LEFT JOIN product_translations t ON t.product_id=p.id AND t.language='tr'
             WHERE v.id=ANY($1) AND v.active AND p.status='published'
             ORDER BY v.id
             """);
         command.Parameters.AddWithValue(input.VariantIds);
         var items = new List<CatalogShareTarget>();
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
-        while (await rows.ReadAsync(cancellationToken)) items.Add(new(rows.GetGuid(0), rows.GetString(1)));
+        while (await rows.ReadAsync(cancellationToken))
+            items.Add(new(rows.GetGuid(0), rows.GetGuid(1), rows.GetString(2), rows.GetGuid(3), rows.GetString(4), rows.GetString(5)));
         return Results.Ok(new CatalogTargetResponse(items.ToArray()));
     }
 }

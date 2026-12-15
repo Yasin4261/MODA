@@ -9,16 +9,40 @@ const baseURL = 'http://storefront'
 const slug = process.env.MODA_TEST_SLUG
 assert.ok(slug && /^[a-z0-9-]+$/.test(slug), 'Set MODA_TEST_SLUG to the product fixture from journey.mjs')
 const runId = slug + '-social-' + Date.now().toString(36) + '-' + randomUUID().slice(0, 6)
+const productFixture = JSON.parse(await readFile('/teststate/product-details-social.json', 'utf8'))
+const campaignSlug = productFixture.slug
+const campaignVariants = productFixture.variants
 const headers = { 'X-Moda-Request': '1' }
 const password = 'Local-social-customer-1!'
 
 function checkpoint(stage) {
   console.log(`[social-e2e] ${new Date().toISOString()} ${stage}`)
 }
+async function withinDeadline(promise, stage, timeout = 15000) {
+  let timer
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${stage} did not finish within ${timeout}ms`)), timeout) }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 const promotionsDb = new Pool({
   host: 'promotions-db', database: 'promotions', user: 'promotions', password: process.env.PROMOTIONS_TEST_DB_PASSWORD,
 })
+const catalogDb = new Pool({
+  host: 'db', database: 'moda', user: 'moda', password: process.env.CATALOG_TEST_DB_PASSWORD,
+})
 let checkoutDb
+let inventoryDb
+let disabledOfferState
+let capPrefix
+let capRowsInserted = false
+let capRowsPersistForRestart = false
+let syntheticFitVariantIds = []
+let fitRowsPersistForRestart = false
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 
 async function newPage() {
@@ -108,6 +132,26 @@ async function waitForProductVariant(page, label, stage) {
   }
 }
 
+async function recordInteractionThroughUi(page, kind, action, stage) {
+  const path = '/api/v1/share-links/interactions/' + kind
+  checkpoint(`${stage} interaction started`)
+  const responsePromise = page.waitForResponse(response => {
+    try { return new URL(response.url()).pathname === path && response.request().method() === 'POST' }
+    catch { return false }
+  }, { timeout: 15000 })
+  await withinDeadline(action(), `${stage} UI action`)
+  checkpoint(`${stage} UI action completed`)
+  const response = await withinDeadline(responsePromise, `${stage} response headers`)
+  checkpoint(`${stage} response headers received status=${response.status()}`)
+  assert.equal(response.status(), 200, `${stage} interaction is accepted`)
+  const responseText = await withinDeadline(response.text(), `${stage} response body`)
+  let result
+  try { result = JSON.parse(responseText) }
+  catch { assert.fail(`${stage} interaction returned a non-JSON response (${responseText.length} bytes)`) }
+  assert.equal(result.counted, true, `${stage} interaction is counted for the active campaign`)
+  checkpoint(`${stage} interaction completed`)
+}
+
 async function waitForCreateEnabled(page, stage) {
   try {
     await page.waitForFunction(() => {
@@ -165,20 +209,67 @@ async function createLink(page, offerId, channel) {
 try {
   if (process.argv[2] === 'verify-restart') {
     const saved = JSON.parse(await readFile('/teststate/social-links.json', 'utf8'))
+    syntheticFitVariantIds = saved.syntheticFitVariantIds ?? []
+    capPrefix = saved.capPrefix
+    capRowsInserted = Boolean(capPrefix)
     const seller = await newPage()
     checkpoint('seller sign-in started')
     await signInPage(seller, 'deniz', process.env.MODA_DENIZ_PASSWORD || 'deniz-local')
     checkpoint('seller sign-in completed')
-    const response = await seller.request.get('/api/v1/seller/share-links', { headers })
-    assert.equal(response.status(), 200)
-    const report = await response.json()
-    const link = report.items.find(item => item.id === saved.linkId)
+    let cursor = null
+    let link
+    let pagesVisited = 0
+    for (let pageIndex = 0; pageIndex < 20 && !link; pageIndex++) {
+      const path = '/api/v1/seller/share-links' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '')
+      const response = await seller.request.get(path, { headers })
+      assert.equal(response.status(), 200)
+      const report = await response.json()
+      pagesVisited++
+      link = report.items.find(item => item.id === saved.linkId)
+      if (link || !report.hasMore) break
+      assert.ok(report.nextCursor, 'restart verification can continue to an older seller report page')
+      cursor = report.nextCursor
+    }
     assert.ok(link, 'the Promotions link survives a service restart')
+    if (saved.capPrefix) {
+      const verifyCapCount = await promotionsDb.query('SELECT count(*)::int AS count FROM share_links WHERE seller_id=$1 AND product_slug LIKE $2',
+        ['deniz', saved.capPrefix + '-%'])
+      assert.equal(verifyCapCount.rows[0]?.count, 501, 'the 501 synthetic cursor rows are still present after Promotions restart')
+      assert.ok(pagesVisited > 1,
+        `restart verification traverses older cursor pages before finding the saved campaign (pages=${pagesVisited})`)
+      assert.equal(pagesVisited, saved.campaignPage,
+        'restart verification finds the campaign on the same bounded cursor page as before restart')
+    }
     assert.equal(link.productPageLoads, saved.productPageLoads)
     assert.equal(link.code, null, 'the raw campaign code is never recoverable from the report')
     assert.equal(link.confirmedOrders, 0)
+    assert.equal(link.categoryId, saved.categoryId)
+    assert.equal(link.categoryName, saved.categoryName)
+    assert.deepEqual(link.fitVariants, saved.fitVariants, 'aggregate fit counts survive a Promotions service restart')
+    assert.equal(link.fitVariantsHasMore, saved.fitVariantsHasMore)
+    assert.equal(link.fitVariantsOmitted, saved.fitVariantsOmitted)
     const stored = await promotionsDb.query('SELECT encode(campaign_code_hash, \'hex\') AS digest FROM share_links WHERE id=$1', [saved.linkId])
     assert.equal(stored.rows[0]?.digest, saved.codeDigest)
+    const fitColumns = await promotionsDb.query(`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_schema='public' AND table_name='campaign_fit_aggregates'
+    `)
+    assert.ok(fitColumns.rows.length > 0, 'the aggregate fit table exists after restart')
+    assert.equal(fitColumns.rows.some(({ column_name }) => /customer|visitor|session|cart|order|ip|device|interaction|code/i.test(column_name)), false,
+      'fit aggregates persist without person, visit, commerce, device or raw-code identifiers')
+    if (saved.syntheticFitVariantIds?.length) {
+      await promotionsDb.query('DELETE FROM campaign_fit_aggregates WHERE campaign_id=$1 AND selected_variant_id=ANY($2::uuid[])',
+        [saved.linkId, saved.syntheticFitVariantIds])
+      syntheticFitVariantIds = []
+    }
+    if (saved.capPrefix) {
+      const capCount = await promotionsDb.query('SELECT count(*)::int AS count FROM share_links WHERE seller_id=$1 AND product_slug LIKE $2',
+        ['deniz', saved.capPrefix + '-%'])
+      assert.equal(capCount.rows[0]?.count, 501, 'the bounded cursor fixture remains persisted through the Promotions restart')
+      await promotionsDb.query('DELETE FROM share_links WHERE seller_id=$1 AND product_slug LIKE $2',
+        ['deniz', saved.capPrefix + '-%'])
+      capRowsInserted = false
+    }
     await seller.close()
     console.log('Verified Promotions seller report and aggregate counts survive service restart:', saved.linkId)
     process.exitCode = 0
@@ -191,11 +282,15 @@ try {
     await seller.getByRole('button', { name: 'Social links', exact: true }).click()
     await seller.getByRole('heading', { name: 'Social links', exact: true }).waitFor()
     checkpoint('seller social-links view opened')
-    const product = await (await seller.request.get('/api/catalog/products/' + slug + '?lang=en', { headers })).json()
-    const variant = product.variants.find(item => item.label === 'M')
+    const product = await (await seller.request.get('/api/catalog/products/' + campaignSlug + '?lang=en', { headers })).json()
+    const initialCategory = await catalogDb.query('SELECT category_id FROM products WHERE id=$1', [productFixture.productId])
+    assert.ok(initialCategory.rows[0]?.category_id)
+    const variant = product.variants.find(item => item.id === campaignVariants.M.variantId)
     assert.ok(variant, 'the synthetic product has a stable M variant')
     const denizOffer = variant.offers.find(offer => offer.sellerId === 'deniz')
     const kiyiOffer = variant.offers.find(offer => offer.sellerId === 'kiyi')
+    assert.equal(denizOffer?.id, campaignVariants.M.denizOfferId)
+    assert.equal(kiyiOffer?.id, campaignVariants.M.kiyiOfferId)
     assert.ok(denizOffer && kiyiOffer, 'the social journey has seller-owned offers from two boutiques')
 
     const createForm = seller.locator('.social-link-create')
@@ -235,6 +330,27 @@ try {
     const instagram = await createLink(seller, denizOffer.id, 'instagram')
     const tiktok = await createLink(seller, denizOffer.id, 'tiktok')
     checkpoint('both channels created; checking report language')
+
+    const admin = await newPage()
+    await signInPage(admin, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local')
+    const categoryEdit = await admin.request.put('/api/v1/admin/products/' + productFixture.productId, {
+      headers,
+      data: { translations: productFixture.translations, reason: 'Verify that active campaign category labels remain snapshotted' },
+    })
+    assert.equal(categoryEdit.status(), 204, 'the Catalog Admin can update localized category presentation')
+    const updatedCategory = await catalogDb.query('SELECT category_id FROM products WHERE id=$1', [productFixture.productId])
+    assert.ok(updatedCategory.rows[0]?.category_id)
+    assert.notEqual(updatedCategory.rows[0].category_id, initialCategory.rows[0].category_id,
+      'Catalog changes the stable product category ID with the published Turkish category reclassification')
+    await admin.close()
+
+    const createdReport = await (await seller.request.get('/api/v1/seller/share-links', { headers })).json()
+    const categorySnapshot = createdReport.items.find(item => item.id === instagram.id)
+    assert.ok(categorySnapshot.categoryId, 'campaigns snapshot the stable Catalog category ID')
+    assert.equal(categorySnapshot.categoryId, initialCategory.rows[0].category_id,
+      'the campaign keeps the stable source category identity captured at link creation')
+    assert.equal(categorySnapshot.categoryName, 'Pantolon', 'campaigns snapshot the Turkish category label at creation')
+
     for (const width of [320, 768, 1440]) {
       await seller.setViewportSize({ width, height: 900 })
       assert.equal(await seller.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
@@ -268,6 +384,9 @@ try {
     const persistedHash = await promotionsDb.query('SELECT encode(campaign_code_hash, \'hex\') AS digest FROM share_links WHERE id=$1', [instagram.id])
     const codeDigest = createHash('sha256').update(instagramCode, 'utf8').digest('hex')
     assert.equal(persistedHash.rows[0]?.digest, codeDigest, 'Promotions stores only the SHA-256 code digest')
+    const productSnapshot = await promotionsDb.query('SELECT product_id FROM share_links WHERE id=$1', [instagram.id])
+    assert.equal(productSnapshot.rows[0]?.product_id, productFixture.productId,
+      'a share link keeps the stable Catalog product identity for other sizes')
     assert.equal(JSON.stringify((await promotionsDb.query('SELECT to_jsonb(l) AS row FROM share_links l WHERE id=$1', [instagram.id])).rows[0]).includes(instagramCode), false)
 
     const anonymous = await newPage()
@@ -275,6 +394,7 @@ try {
     let pageViewPosts = 0
     const viewRequests = []
     const viewResponses = []
+    const viewVariantIds = []
     let viewFailures = 0
     let viewRequestsFinished = 0
     let consoleErrorCount = 0
@@ -285,6 +405,7 @@ try {
     anonymous.on('request', request => {
       if (!isViewPath(request.url()) || request.method() !== 'POST') return
       pageViewPosts++
+      viewVariantIds.push(request.postDataJSON()?.variantId ?? null)
       viewRequests.push({ path: '/api/v1/share-links/views', method: 'POST' })
       checkpoint('anonymous campaign view request observed')
     })
@@ -329,13 +450,71 @@ try {
     assert.equal(initialViewResult.counted, true, 'an active exact-target share link records a raw page-load event')
     checkpoint('anonymous product load counted')
     assert.equal(pageViewPosts, 1, 'React StrictMode effect replay sends only one view event for this page load')
+    assert.deepEqual(viewVariantIds, [variant.id], 'page-load attribution stays tied to the immutable linked variant')
+
+    const missingSlug = 'missing-' + runId
+    const missingPage = await newPage()
+    let missingPageViewPosts = 0
+    missingPage.on('request', request => {
+      if (isViewPath(request.url()) && request.method() === 'POST') missingPageViewPosts++
+    })
+    const missingCatalogResponse = missingPage.waitForResponse(response => {
+      try { return new URL(response.url()).pathname === '/api/catalog/products/' + missingSlug }
+      catch { return false }
+    }, { timeout: 15000 })
+    const pageLoadsBeforeMissing = await promotionsDb.query(
+      'SELECT product_page_loads FROM share_links WHERE id=$1', [instagram.id])
+    const missingProductPath = `/products/${missingSlug}?variant=${variant.id}#campaign=${instagramCode}`
+    await gotoDomContentLoaded(missingPage, missingProductPath, 'Missing campaign product')
+    assert.equal((await missingCatalogResponse).status(), 404, 'the synthetic missing product route returns 404')
+    await missingPage.getByText('Product not found.', { exact: true }).waitFor()
+    await missingPage.waitForTimeout(200)
+    assert.equal(missingPageViewPosts, 0, 'a 404 product does not submit a campaign page-load event')
+    const pageLoadsAfterMissing = await promotionsDb.query(
+      'SELECT product_page_loads FROM share_links WHERE id=$1', [instagram.id])
+    assert.equal(pageLoadsAfterMissing.rows[0]?.product_page_loads, pageLoadsBeforeMissing.rows[0]?.product_page_loads,
+      'a 404 product leaves the campaign page-load aggregate unchanged')
+    await missingPage.close()
+
     const alternateVariant = product.variants.find(item => item.id !== variant.id)
-    if (alternateVariant) {
-      await anonymous.getByRole('radio', { name: alternateVariant.label, exact: true }).click()
-      await anonymous.getByRole('radio', { name: alternateVariant.label, exact: true }).waitFor()
-      await anonymous.getByRole('radio', { name: 'M', exact: true }).click()
-      assert.equal(pageViewPosts, 1, 'selecting sizes within one product-page load does not add more raw page-load events')
+    assert.ok(alternateVariant, 'the measurement fixture has another active size')
+    for (const width of [320, 768, 1440]) {
+      await anonymous.setViewportSize({ width, height: 900 })
+      assert.equal(await anonymous.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
+        `campaign product content fits at ${width}px before opening the size guide`)
+      await recordInteractionThroughUi(anonymous, 'size-selection', () =>
+        anonymous.getByRole('radio', { name: alternateVariant.label, exact: true }).click(), `selecting S at ${width}px`)
+      const smallGuide = anonymous.getByRole('button', { name: 'Show size guide', exact: true })
+      await recordInteractionThroughUi(anonymous, 'measurement-guide-open', async () => {
+        await smallGuide.focus()
+        await anonymous.keyboard.press('Enter')
+      }, `opening the S measurement guide by keyboard at ${width}px`)
+      assert.equal(await anonymous.getByRole('button', { name: 'Hide size guide', exact: true }).getAttribute('aria-expanded'), 'true')
+      assert.equal(await anonymous.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
+        `opened S size guide fits at ${width}px`)
+      await recordInteractionThroughUi(anonymous, 'size-selection', () =>
+        anonymous.getByRole('radio', { name: 'M', exact: true }).click(), `returning to M at ${width}px`)
+      const mediumGuide = anonymous.getByRole('button', { name: 'Show size guide', exact: true })
+      await recordInteractionThroughUi(anonymous, 'measurement-guide-open', () => mediumGuide.click(), `opening the M measurement guide at ${width}px`)
+      assert.equal(await anonymous.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
+        `opened M size guide fits at ${width}px`)
     }
+    assert.equal(pageViewPosts, 1, 'selecting sizes within one product-page load does not add more raw page-load events')
+    await recordInteractionThroughUi(anonymous, 'size-selection', () =>
+      anonymous.getByRole('radio', { name: alternateVariant.label, exact: true }).click(), 'changing size before a full-page reload')
+    assert.equal(new URL(anonymous.url()).searchParams.get('variant'), alternateVariant.id,
+      'the selected size is reflected in the product URL')
+    assert.equal(new URL(anonymous.url()).searchParams.get('campaignVariant'), variant.id,
+      'the campaign target remains separate from the selected size')
+    const selectedSizeReturnPath = anonymous.url().replace(baseURL, '')
+    const resizedPageView = waitForViewResponse(anonymous, 'resized campaign link reload')
+    await reloadDomContentLoaded(anonymous, selectedSizeReturnPath, 'Resized campaign product reload')
+    await waitForProductVariant(anonymous, alternateVariant.label, 'Resized campaign product reload')
+    assert.equal((await resizedPageView).counted, true,
+      'a reload records a new raw page-load event for the original link target')
+    assert.equal(pageViewPosts, 2, 'a full product-page reload is a new raw page load')
+    assert.equal(viewVariantIds[1], variant.id, 'a reload after selecting another size still counts the original linked variant')
+    checkpoint('changed-size campaign survives reload with immutable link target')
     await anonymous.getByRole('link', { name: 'Create a customer account', exact: true }).first().click()
     assert.equal(new URL(anonymous.url()).pathname, '/register')
     const accountEmail = `social-${runId}@example.test`
@@ -348,8 +527,8 @@ try {
     const email = await waitForMail(accountEmail)
     const verifyUrl = new URL(email.Text.match(/https?:\/\/[^\s<>]+/)?.[0])
     assert.equal(verifyUrl.pathname, '/verify-email')
-    assert.equal(new URLSearchParams(verifyUrl.hash.slice(1)).get('returnTo'), sharePagePath,
-      'the verification email carries only a fragment return target, including the exact campaign link')
+    assert.equal(new URLSearchParams(verifyUrl.hash.slice(1)).get('returnTo'), selectedSizeReturnPath,
+      'the verification email carries only a fragment return target, including the selected size and immutable campaign target')
     await gotoDomContentLoaded(anonymous, verifyUrl.pathname + verifyUrl.search + verifyUrl.hash, 'Email verification')
     await anonymous.getByRole('button', { name: 'Verify email', exact: true }).click()
     await anonymous.getByText('Email verified. You can now sign in.').waitFor()
@@ -361,12 +540,14 @@ try {
     checkpoint('customer sign-in submitted')
     await anonymous.getByRole('button', { name: 'Sign in', exact: true }).click()
     try {
-      await anonymous.waitForURL(url => url.pathname === '/products/' + slug && url.searchParams.get('variant') === variant.id &&
+      await anonymous.waitForURL(url => url.pathname === '/products/' + campaignSlug &&
+        url.searchParams.get('variant') === alternateVariant.id && url.searchParams.get('campaignVariant') === variant.id &&
         url.hash === '#campaign=' + instagramCode, { timeout: 15000 })
     } catch (error) {
       const routeState = await anonymous.evaluate(() => ({
         pathname: location.pathname,
-        variantPresent: new URLSearchParams(location.search).has('variant'),
+        selectedVariantPresent: new URLSearchParams(location.search).has('variant'),
+        campaignVariantPresent: new URLSearchParams(location.search).has('campaignVariant'),
         campaignFragmentPresent: location.hash.startsWith('#campaign='),
       })).catch(() => ({ unavailable: true }))
       throw new Error(`Customer sign-in did not return to the campaign product: ${JSON.stringify(routeState)}`, { cause: error })
@@ -374,6 +555,11 @@ try {
     checkpoint('customer returned to campaign product')
     await anonymous.getByRole('button', { name: 'Add to cart', exact: true }).first().waitFor()
     assert.equal((await authReturnView).counted, true, 'the return to the share link records a normal page load')
+    assert.equal(viewVariantIds[2], variant.id, 'the post-sign-in page view remains attributed to the original variant')
+    assert.equal(await anonymous.getByRole('radio', { name: alternateVariant.label, exact: true }).isChecked(), true,
+      'sign-in returns to the selected size')
+    const alternateKiyiOffer = alternateVariant.offers.find(offer => offer.sellerId === 'kiyi')
+    assert.ok(alternateKiyiOffer, 'the selected size has a Kiyi offer for the attribution add journey')
     const sellerRow = anonymous.getByRole('listitem').filter({ hasText: 'Kıyı Studio' })
     await sellerRow.getByRole('button', { name: 'Add to cart', exact: true }).click()
     await sellerRow.getByText('Added to cart.', { exact: true }).waitFor()
@@ -395,7 +581,10 @@ try {
     const cartRow = await checkoutDb.query('SELECT campaign_id,campaign_capture_closed FROM carts WHERE id=$1', [cart.id])
     assert.equal(cartRow.rows[0]?.campaign_id, instagram.id, 'the first valid campaign is retained after a later link is opened and added')
     assert.equal(cartRow.rows[0]?.campaign_capture_closed, true)
-    const emptied = await anonymous.request.delete('/api/v1/cart/items/' + kiyiOffer.id, { headers })
+    const removeMedium = await anonymous.request.delete('/api/v1/cart/items/' + kiyiOffer.id, { headers })
+    assert.equal(removeMedium.status(), 200)
+    assert.equal((await removeMedium.json()).lines.length, 1)
+    const emptied = await anonymous.request.delete('/api/v1/cart/items/' + alternateKiyiOffer.id, { headers })
     assert.equal(emptied.status(), 200)
     assert.equal((await emptied.json()).lines.length, 0)
     const resetCart = await checkoutDb.query('SELECT campaign_id,campaign_capture_closed FROM carts WHERE id=$1', [cart.id])
@@ -412,14 +601,44 @@ try {
     await checkoutDb.end()
     checkoutDb = undefined
 
+    inventoryDb = new Pool({
+      host: 'inventory-db', database: 'inventory', user: 'inventory', password: process.env.INVENTORY_TEST_DB_PASSWORD,
+    })
+
     const wrongTarget = await seller.request.post('/api/v1/share-links/views', {
-      headers, data: { code: instagramCode, slug: slug + '-wrong', variantId: variant.id },
+      headers, data: { code: instagramCode, slug: campaignSlug + '-wrong', variantId: variant.id },
     })
     assert.equal((await wrongTarget.json()).counted, false)
     const invalidLinkView = await seller.request.post('/api/v1/share-links/views', {
-      headers, data: { code: 'X'.repeat(43), slug, variantId: variant.id },
+      headers, data: { code: 'X'.repeat(43), slug: campaignSlug, variantId: variant.id },
     })
     assert.equal((await invalidLinkView.json()).counted, false)
+    const otherProductResponse = await seller.request.get('/api/catalog/products/canvas-tote?lang=en', { headers })
+    assert.equal(otherProductResponse.status(), 200)
+    const otherProduct = await otherProductResponse.json()
+    const otherProductVariantId = otherProduct.variants[0]?.id
+    assert.ok(otherProductVariantId)
+    const wrongSelectedVariant = await seller.request.post('/api/v1/share-links/interactions/size-selection', {
+      headers, data: { code: instagramCode, slug: campaignSlug, linkVariantId: variant.id, selectedVariantId: otherProductVariantId },
+    })
+    assert.equal((await wrongSelectedVariant.json()).counted, false,
+      'a campaign cannot count a selected variant from another product')
+    const wrongLinkedVariant = await seller.request.post('/api/v1/share-links/interactions/size-selection', {
+      headers, data: { code: instagramCode, slug: campaignSlug, linkVariantId: otherProductVariantId, selectedVariantId: variant.id },
+    })
+    assert.equal((await wrongLinkedVariant.json()).counted, false, 'a campaign code is bound to its original linked variant')
+    const invalidInteraction = await seller.request.post('/api/v1/share-links/interactions/measurement-guide-open', {
+      headers, data: { code: 'X'.repeat(43), slug: campaignSlug, linkVariantId: variant.id, selectedVariantId: variant.id },
+    })
+    assert.equal((await invalidInteraction.json()).counted, false, 'an invalid campaign code cannot count fit interactions')
+    const nullSlugInteraction = await seller.request.post('/api/v1/share-links/interactions/size-selection', {
+      headers, data: { code: instagramCode, slug: null, linkVariantId: variant.id, selectedVariantId: variant.id },
+    })
+    assert.equal((await nullSlugInteraction.json()).counted, false, 'a null product slug is rejected without an error')
+    const missingSlugInteraction = await seller.request.post('/api/v1/share-links/interactions/size-selection', {
+      headers, data: { code: instagramCode, linkVariantId: variant.id, selectedVariantId: variant.id },
+    })
+    assert.equal((await missingSlugInteraction.json()).counted, false, 'a missing product slug is rejected without an error')
 
     const directRegistration = await seller.request.post('/api/v1/auth/customers/register', {
       headers, data: { email: `unsafe-${runId}@example.test`, password, displayName: 'Unsafe Return', returnTo: 'https://attacker.example/' },
@@ -430,19 +649,63 @@ try {
     })
     assert.equal(escapedReturn.status(), 400, 'Identity rejects protocol-relative return paths')
 
+    const sourceOfferState = await inventoryDb.query('SELECT is_active FROM offers WHERE id=$1', [denizOffer.id])
+    assert.equal(sourceOfferState.rowCount, 1, 'the social source offer exists before the inactive-offer check')
+    disabledOfferState = { id: denizOffer.id, isActive: sourceOfferState.rows[0].is_active }
+    await inventoryDb.query('UPDATE offers SET is_active=false WHERE id=$1', [denizOffer.id])
+    const removeBeforeInactiveSourceAdd = await anonymous.request.delete('/api/v1/cart/items/' + kiyiOffer.id, { headers })
+    assert.equal(removeBeforeInactiveSourceAdd.status(), 200)
+    assert.equal((await removeBeforeInactiveSourceAdd.json()).lines.length, 0)
+    checkoutDb = new Pool({
+      host: 'checkout-db', database: 'checkout', user: 'checkout', password: process.env.CHECKOUT_TEST_DB_PASSWORD,
+    })
+    const emptyBeforeInactiveSourceAdd = await checkoutDb.query(
+      'SELECT campaign_id,campaign_capture_closed FROM carts WHERE id=$1', [cart.id])
+    assert.equal(emptyBeforeInactiveSourceAdd.rows[0]?.campaign_id, null)
+    const inactiveSourceCartAdd = await anonymous.request.put('/api/v1/cart/items/' + kiyiOffer.id, {
+      headers, data: { quantity: 1, campaignCode: tiktokCode },
+    })
+    assert.equal(inactiveSourceCartAdd.status(), 200,
+      'a valid customer offer can still be added while the campaign source offer is inactive')
+    const afterInactiveSourceAdd = await checkoutDb.query(
+      'SELECT campaign_id,campaign_capture_closed FROM carts WHERE id=$1', [cart.id])
+    assert.equal(afterInactiveSourceAdd.rows[0]?.campaign_id, null,
+      'an inactive source offer cannot capture a campaign on a different active boutique offer')
+    assert.equal(afterInactiveSourceAdd.rows[0]?.campaign_capture_closed, true,
+      'the first successful cart addition closes first-touch capture even when its inactive-source code is rejected')
+    await checkoutDb.end()
+    checkoutDb = undefined
+    const inactiveView = await seller.request.post('/api/v1/share-links/views', {
+      headers, data: { code: tiktokCode, slug: campaignSlug, variantId: variant.id },
+    })
+    assert.equal((await inactiveView.json()).counted, false, 'an inactive source offer cannot add page-load events')
+    const inactiveInteraction = await seller.request.post('/api/v1/share-links/interactions/size-selection', {
+      headers, data: { code: tiktokCode, slug: campaignSlug, linkVariantId: variant.id, selectedVariantId: variant.id },
+    })
+    assert.equal((await inactiveInteraction.json()).counted, false, 'an inactive source offer cannot add fit interactions')
+    const inactiveProductView = waitForViewResponse(anonymous, 'Inactive-offer TikTok link')
+    await reloadDomContentLoaded(anonymous, tiktok.shareUrl, 'Inactive-offer TikTok product')
+    await waitForProductVariant(anonymous, 'M', 'Inactive-offer TikTok product')
+    assert.equal((await inactiveProductView).counted, false,
+      'the product and size remain viewable while an inactive offer contributes no campaign page load')
+
     const revoke = await seller.request.post('/api/v1/seller/share-links/' + tiktok.id + '/revoke', { headers, data: {} })
     assert.equal(revoke.status(), 204)
     const revokedView = await seller.request.post('/api/v1/share-links/views', {
-      headers, data: { code: tiktokCode, slug, variantId: variant.id },
+      headers, data: { code: tiktokCode, slug: campaignSlug, variantId: variant.id },
     })
     assert.equal((await revokedView.json()).counted, false, 'a revoked code cannot add page-load events')
+    const revokedInteraction = await seller.request.post('/api/v1/share-links/interactions/measurement-guide-open', {
+      headers, data: { code: tiktokCode, slug: campaignSlug, linkVariantId: variant.id, selectedVariantId: variant.id },
+    })
+    assert.equal((await revokedInteraction.json()).counted, false, 'a revoked campaign cannot add fit interactions')
     const revokedProductView = waitForViewResponse(anonymous, 'Revoked TikTok link')
     await reloadDomContentLoaded(anonymous, tiktok.shareUrl, 'Revoked TikTok product')
     await waitForProductVariant(anonymous, 'M', 'Revoked TikTok product')
     assert.equal((await revokedProductView).counted, false, 'a revoked campaign link still opens its product and variant without counting a load')
     const invalidCode = 'X'.repeat(43)
     const invalidProductView = waitForViewResponse(anonymous, 'Invalid campaign link')
-    await reloadDomContentLoaded(anonymous, `/products/${slug}?variant=${variant.id}#campaign=${invalidCode}`, 'Invalid-link product')
+    await reloadDomContentLoaded(anonymous, `/products/${campaignSlug}?variant=${variant.id}#campaign=${invalidCode}`, 'Invalid-link product')
     await waitForProductVariant(anonymous, 'M', 'Invalid-link product')
     assert.equal((await invalidProductView).counted, false, 'an invalid campaign code does not block the product or count a load')
 
@@ -460,20 +723,152 @@ try {
 
     const finalReport = await (await seller.request.get('/api/v1/seller/share-links', { headers })).json()
     const finalLink = finalReport.items.find(item => item.id === instagram.id)
-    assert.equal(finalLink.productPageLoads, 2, 'two loads of the Instagram deep link are counted; no visitor profile is created')
+    assert.equal(finalLink.productPageLoads, 3,
+      'the initial link, selected-size reload and sign-in return count as raw page loads; no visitor profile is created')
+    assert.equal(finalLink.categoryId, categorySnapshot.categoryId, 'the stable category ID survives a localized category edit')
+    assert.equal(finalLink.categoryName, 'Pantolon', 'the report retains the category label captured when the campaign was created')
+    const fitBySize = Object.fromEntries(finalLink.fitVariants.map(item => [item.variantLabel, item]))
+    assert.equal(fitBySize.S?.sizeSelections, 4, 'size selection counts are grouped under the selected S variant')
+    assert.equal(fitBySize.M?.sizeSelections, 3, 'size selection counts are grouped under the selected M variant')
+    assert.equal(fitBySize.S?.measurementGuideOpens, 3, 'guide opens are grouped under the selected S variant')
+    assert.equal(fitBySize.M?.measurementGuideOpens, 3, 'guide opens are grouped under the selected M variant')
     assert.equal(finalLink.confirmedOrders, 0, 'page visits before a captured/confirmed order do not become conversions')
+    assert.equal(finalLink.fitVariantsHasMore, false)
+    assert.equal(finalLink.fitVariantsOmitted, 0)
     const revokedLink = finalReport.items.find(item => item.id === tiktok.id)
     assert.equal(revokedLink.productPageLoads, 1, 'revoked-link visits do not change the aggregate')
     await writeFile('/teststate/social-links.json', JSON.stringify({
       linkId: instagram.id, productPageLoads: finalLink.productPageLoads, codeDigest,
+      categoryId: finalLink.categoryId, categoryName: finalLink.categoryName, fitVariants: finalLink.fitVariants,
     }), 'utf8')
+    capPrefix = 'cap-' + runId
+    const capRows = await promotionsDb.query(`
+      INSERT INTO share_links
+        (id,seller_id,offer_id,variant_id,product_slug,channel,campaign_code_hash,category_id,category_name,created_at)
+      SELECT gen_random_uuid(),$1,$2,$3,$4||'-'||series.i,'instagram',
+        decode(md5($4||'-code-a-'||series.i::text)||md5($4||'-code-b-'||series.i::text),'hex'),
+        $5,$6,clock_timestamp()+interval '1 day'+make_interval(secs=>series.i)
+      FROM generate_series(1,501) AS series(i)
+      RETURNING id
+    `, ['deniz', denizOffer.id, variant.id, capPrefix, categorySnapshot.categoryId, categorySnapshot.categoryName])
+    assert.equal(capRows.rowCount, 501)
+    capRowsInserted = true
+    const historicalFitRows = await promotionsDb.query(`
+      INSERT INTO campaign_fit_aggregates
+        (campaign_id,selected_variant_id,selected_variant_label,size_selection_count,measurement_guide_open_count)
+      SELECT $1,gen_random_uuid(),'Z historical size '||lpad(series.i::text,3,'0'),1,0
+      FROM generate_series(1,51) AS series(i)
+      RETURNING selected_variant_id
+    `, [instagram.id])
+    assert.equal(historicalFitRows.rowCount, 51)
+    syntheticFitVariantIds = historicalFitRows.rows.map(row => row.selected_variant_id)
+    const reportedIds = new Set()
+    let cursor = null
+    let firstCappedPage
+    let oldestSyntheticLink
+    let reachedFinalPage = false
+    let cappedFitReport
+    let cappedCampaignPage
+    let reportedRowCount = 0
+    for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
+      const path = '/api/v1/seller/share-links' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '')
+      const pageResponse = await seller.request.get(path, { headers })
+      assert.equal(pageResponse.status(), 200)
+      const page = await pageResponse.json()
+      assert.ok(page.items.length <= 100, 'each seller share-link page is bounded to 100 rows')
+      if (pageIndex === 0) {
+        firstCappedPage = page
+        assert.equal(page.items[0].productSlug, capPrefix + '-501',
+          'the first page returns newest links in deterministic descending order')
+        assert.ok(page.hasMore && page.nextCursor, 'the first page exposes a cursor for older links')
+        const invalidCursor = await seller.request.get('/api/v1/seller/share-links?cursor=not-valid', { headers })
+        assert.equal(invalidCursor.status(), 400, 'malformed pagination cursors are rejected explicitly')
+      }
+      for (const item of page.items) {
+        assert.equal(reportedIds.has(item.id), false, 'cursor traversal does not duplicate a share link')
+        reportedIds.add(item.id)
+        reportedRowCount++
+        if (item.productSlug === capPrefix + '-1') oldestSyntheticLink = item
+        if (item.id === instagram.id) {
+          cappedFitReport = item
+          cappedCampaignPage = pageIndex + 1
+        }
+      }
+      if (!page.hasMore) {
+        assert.equal(page.nextCursor, null, 'the final page has no further cursor')
+        reachedFinalPage = true
+        break
+      }
+      assert.ok(page.nextCursor, 'every page with more links provides its next cursor')
+      cursor = page.nextCursor
+    }
+    assert.ok(reachedFinalPage, 'bounded cursor traversal reaches the last seller page')
+    assert.ok(firstCappedPage)
+    assert.equal(reportedIds.size, reportedRowCount, 'each aggregate row is visited exactly once')
+    const insertedCapIds = await promotionsDb.query(
+      'SELECT id FROM share_links WHERE seller_id=$1 AND product_slug LIKE $2', ['deniz', capPrefix + '-%'])
+    assert.equal(insertedCapIds.rowCount, 501)
+    assert.ok(insertedCapIds.rows.every(row => reportedIds.has(row.id)),
+      'all 501 older and newer links remain reachable through cursor pages')
+    assert.ok(cappedFitReport, 'the original campaign remains reachable on an older cursor page')
+    assert.equal(cappedFitReport.fitVariants.length, 50, 'nested historical fit aggregates stay bounded to 50 rows')
+    assert.equal(cappedFitReport.fitVariantsHasMore, true, 'the seller report flags omitted historical fit rows')
+    assert.equal(cappedFitReport.fitVariantsOmitted, 3, 'the fit report states the exact number of omitted aggregate rows')
+    assert.ok(cappedFitReport.fitVariants.some(item => item.variantId === campaignVariants.M.variantId && item.sizeSelections === 3),
+      'the bounded historical fit report retains the original size counts')
+    assert.ok(cappedFitReport.fitVariants.some(item => item.variantId === campaignVariants.S.variantId && item.sizeSelections === 4),
+      'the bounded historical fit report retains the changed-size counts')
+    const persistedSocialState = JSON.parse(await readFile('/teststate/social-links.json', 'utf8'))
+    await writeFile('/teststate/social-links.json', JSON.stringify({
+      ...persistedSocialState,
+      fitVariants: cappedFitReport.fitVariants,
+      fitVariantsHasMore: cappedFitReport.fitVariantsHasMore,
+      fitVariantsOmitted: cappedFitReport.fitVariantsOmitted,
+      syntheticFitVariantIds,
+      capPrefix,
+      campaignPage: cappedCampaignPage,
+    }), 'utf8')
+    assert.ok(oldestSyntheticLink, 'the oldest synthetic link is available on a later page')
+    const revokeOlderLink = await seller.request.post('/api/v1/seller/share-links/' + oldestSyntheticLink.id + '/revoke', {
+      headers, data: {},
+    })
+    assert.equal(revokeOlderLink.status(), 204, 'a seller can revoke a link from an older cursor page')
+    const revokedOlder = await promotionsDb.query('SELECT revoked_at FROM share_links WHERE id=$1', [oldestSyntheticLink.id])
+    assert.ok(revokedOlder.rows[0]?.revoked_at, 'the older link revocation is persisted')
+
+    await seller.setViewportSize({ width: 320, height: 844 })
+    await seller.getByRole('button', { name: 'Refresh', exact: true }).click()
+    await seller.getByText('/products/' + capPrefix + '-501', { exact: false }).waitFor()
+    const olderButton = seller.getByRole('button', { name: 'Older links', exact: true })
+    await olderButton.waitFor()
+    await olderButton.click()
+    await seller.getByText('/products/' + capPrefix + '-401', { exact: false }).waitFor()
+    await seller.getByRole('button', { name: 'Newer links', exact: true }).click()
+    await seller.getByText('/products/' + capPrefix + '-501', { exact: false }).waitFor()
+    assert.equal(await seller.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,
+      'the bounded report page controls remain usable without horizontal overflow at mobile width')
+    const secondSellerCapResponse = await otherSeller.request.get('/api/v1/seller/share-links', { headers })
+    assert.deepEqual(await secondSellerCapResponse.json(), { items: [], hasMore: false, nextCursor: null },
+      'cursor pages remain seller-scoped')
+    fitRowsPersistForRestart = true
+    capRowsPersistForRestart = true
     console.log('Verified social seller isolation, one-time opaque code, exact anonymous deep link, safe registration return, aggregate views and responsive keyboard access:', slug)
     await anonymous.close()
     await otherSeller.close()
     await seller.close()
   }
 } finally {
+  if (disabledOfferState && inventoryDb)
+    await inventoryDb.query('UPDATE offers SET is_active=$1 WHERE id=$2',
+      [disabledOfferState.isActive, disabledOfferState.id])
+  if (syntheticFitVariantIds.length && !fitRowsPersistForRestart)
+    await promotionsDb.query('DELETE FROM campaign_fit_aggregates WHERE selected_variant_id=ANY($1::uuid[])',
+      [syntheticFitVariantIds])
+  if (capRowsInserted && capPrefix && !capRowsPersistForRestart)
+    await promotionsDb.query('DELETE FROM share_links WHERE seller_id=$1 AND product_slug LIKE $2', ['deniz', capPrefix + '-%'])
   await checkoutDb?.end()
+  await inventoryDb?.end()
   await browser.close()
+  await catalogDb.end()
   await promotionsDb.end()
 }

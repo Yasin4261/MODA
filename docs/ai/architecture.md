@@ -7,11 +7,11 @@ MODA will use independently deployable ASP.NET Core services. Each service appli
 | Identity and Sellers | Accounts, seller approval, memberships and permissions |
 | Catalog | Admin-managed products, categories, variants and media |
 | Offers and Inventory | Seller offers, prices in TRY, stock and reservations |
-| Checkout and Orders | Carts, customer orders, seller orders, purchase snapshots, campaign attribution IDs and checkout coordination |
+| Checkout and Orders | Carts, customer orders, seller orders, purchase snapshots, campaign attribution IDs, checkout funnel aggregates and checkout coordination |
 | Payments and Settlements | Payment attempts, provider callbacks, refunds and seller ledger |
 | Fulfillment | Shipments, tracking and returns |
 | Customer Engagement | Favorites, verified reviews and rewards ledger |
-| Promotions | Campaigns, eligibility and discount rules; opaque social share links and page-load aggregates |
+| Promotions | Campaigns, eligibility and discount rules; opaque social share links, raw page-load aggregates, and fit counters by Catalog variant |
 | Support | Conversation membership, chat history and support assignment |
 
 Admin screens call the service that owns the relevant action. For example, Catalog authorizes product publishing and Offers and Inventory authorizes boutique staff to update their own offers. A catalog read model can combine published variants and available offers for browse pages. Checkout revalidates offer terms and availability with Offers and Inventory.
@@ -34,7 +34,9 @@ Catalog serves localized published products and active variants. Admins stage ed
 
 Checkout and Orders owns carts, quotes, order snapshots and the reservation command worker in a separate PostgreSQL store. The gateway passes the verified Customer ID with an internal service credential. Checkout reads offer terms from Inventory, labels from Catalog, and active boutique status from Identity. Inventory owns held quantities, contention and expiry. Checkout reconciles order status from Inventory's reservation result. [Checkout contract](checkout-milestone.md)
 
-For issue [#39](https://github.com/Yasin4261/MODA/issues/39), Promotions creates seller-owned Instagram and TikTok share links after Inventory confirms an active offer and Catalog confirms a published product target. It stores only a SHA-256 digest of each 256-bit random code. A valid same-origin product load increments one raw aggregate counter; no visitor identity, cookie, IP-derived profile or event-level visit row is created. Checkout validates the code through the Promotions port on a customer's first successful cart add, then carries the campaign ID through its cart, quote and order records. Conversion counts come from paid, confirmed Checkout orders. Seller reports are scoped to campaign owners and contain aggregate counts by source campaign and purchased boutique, using Checkout seller-order rows; they never include buyer or order identifiers and do not represent shipment or delivery status. This slice does not create discounts, commission or live social-platform integrations.
+Issues [#39](https://github.com/Yasin4261/MODA/issues/39) and [#46](https://github.com/Yasin4261/MODA/issues/46) implement a synthetic Instagram/TikTok funnel. Promotions creates seller-owned links after Inventory confirms an active offer and Catalog confirms a published product target. It stores only a SHA-256 digest of each 256-bit random code, a stable Catalog category ID and the category label snapshot captured at link creation. Raw page-load and fit interactions increment aggregate counters; fit counts are grouped by campaign and selected Catalog variant. No visitor identity, cookie, IP-derived profile or per-interaction fit row is created. These request counts are replayable and non-unique.
+
+Checkout validates campaign attribution on a customer's first successful cart add and carries the campaign ID through cart, quote and order records. It owns aggregate counts for successful first-touch cart additions, idempotently created quotes and payment attempts/outcomes. Conversion counts increment only for confirmed orders with captured payment. Promotions reads those Checkout aggregates and adds its own page-load and fit aggregates to the seller report. Seller links use 100-row keyset pages; nested fit-variant and purchased-boutique results are capped at 50 and 100 rows respectively with omitted-row counts. Reports are scoped to the campaign owner, distinguish the source boutique from purchased boutiques, and use Checkout seller-order rows; they never include buyer or order identifiers and do not represent shipment or delivery status. Reports do not calculate conversion rates from raw page-load counts. This slice uses synthetic fixtures only and does not create discounts, commission, paid ad buying or social-platform API integrations.
 
 ## Checkout coordination
 

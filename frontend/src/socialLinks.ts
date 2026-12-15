@@ -17,9 +17,14 @@ export function safeProductReturnPath(value: string | null | undefined): string 
   if (!slugPattern.test(slug)) return null
   const parameters = new URLSearchParams(query)
   const variants = parameters.getAll('variant')
-  if ([...parameters.keys()].length !== 1 || variants.length !== 1 || !variantIdPattern.test(variants[0])) return null
+  const campaignVariants = parameters.getAll('campaignVariant')
+  const keys = [...parameters.keys()]
+  if (keys.length !== 1 + (campaignVariants.length ? 1 : 0) || keys.some(key => key !== 'variant' && key !== 'campaignVariant') ||
+    variants.length !== 1 || !variantIdPattern.test(variants[0]) ||
+    (campaignVariants.length > 0 && (!variantIdPattern.test(campaignVariants[0]) || !fragment))) return null
   if (fragment && !/^campaign=[A-Za-z0-9_-]{43}$/.test(fragment)) return null
-  const safe = `/products/${slug}?variant=${variants[0].toLowerCase()}`
+  const safe = `/products/${slug}?variant=${variants[0].toLowerCase()}` +
+    (campaignVariants.length ? `&campaignVariant=${campaignVariants[0].toLowerCase()}` : '')
   return fragment ? `${safe}#${fragment}` : safe
 }
 

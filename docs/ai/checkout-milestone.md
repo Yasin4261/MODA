@@ -29,7 +29,7 @@ Cart operations during `reservation_pending` return `409 cart_locked`. Once a re
 
 ### Quote
 
-`POST /checkout/quote` accepts `{"cartVersion": 7}`. It reads the persisted cart, requires the submitted version to match, and asks Offers and Inventory for the current active offer terms and available quantity. It reads current product and variant labels from Catalog and calculates totals from the source data.
+`POST /checkout/quote` accepts `{"cartVersion": 7, "addressId": "uuid"}` and requires a customer-scoped `Idempotency-Key`. Checkout fingerprints the cart version and address ID. Same-key/same-request replay returns the original immutable quote without creating a second row or inflating campaign quote aggregates; reusing the key with changed input returns `409 idempotency_key_reused`. A new request reads the persisted cart, requires the submitted version to match, asks Offers and Inventory for current active offer terms and available quantity, reads product and variant labels from Catalog, and calculates totals from source data.
 
 A successful response contains:
 

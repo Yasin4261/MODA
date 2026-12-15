@@ -222,7 +222,8 @@ app.MapPost("/api/v1/checkout/quote", async (
     CancellationToken cancellationToken) =>
 {
     var customerId = RequireCustomer(context);
-    return Results.Ok(await checkout.CreateQuoteAsync(customerId, input.CartVersion, input.AddressId, lang, cancellationToken));
+    return Results.Ok(await checkout.CreateQuoteAsync(customerId, input.CartVersion, input.AddressId,
+        context.Request.Headers["Idempotency-Key"].ToString(), lang, cancellationToken));
 });
 
 app.MapPost("/api/v1/orders", async (

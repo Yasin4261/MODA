@@ -1,35 +1,40 @@
-# Social share links and synthetic campaign attribution
+# Synthetic social campaign funnel
 
-PR #42 merged and closed issue [#39](https://github.com/Yasin4261/MODA/issues/39), delivering a synthetic-only vertical slice for Instagram and TikTok boutiques. It tests a mobile product link from seller setup through authenticated return, cart, quote, order, local payment capture and aggregate conversion reporting.
+Issues [#39](https://github.com/Yasin4261/MODA/issues/39) and [#46](https://github.com/Yasin4261/MODA/issues/46) define a small synthetic Instagram/TikTok share-link funnel. It supports a seller creating a deep link for one active offer, a shopper viewing the product and choosing a size, first-touch cart attribution, and seller-scoped aggregate reporting. The flow exists for product and system rehearsal. It does not represent ad reach, unique shoppers, or live commercial performance.
 
-## Included contract
+## Service ownership
 
-- Sellers create an opaque link for one active seller-owned offer and one channel (`instagram` or `tiktok`). The link opens the shared published product with the exact variant selected.
-- Codes contain 256 random bits. The create response displays the raw code once; Promotions stores only its SHA-256 digest. The code is in a URL fragment and in POST bodies, never in the URL query, referrer, persisted log/event row, or buyer profile.
-- A view is one valid product-page load event. React keeps an in-memory per-load guard for StrictMode effect replay; a full reload is another raw event. There is no cookie, visitor identifier, IP-derived identity, or uniqueness claim. The endpoint can be replayed, so views are not billable/ad-reach metrics.
-- Sign-in and registration accept only same-origin relative product paths containing one valid variant UUID and optional campaign fragment. The return target travels in a fragment through verification and sign-in. Product selection remains usable if a code is malformed, expired or revoked.
-- Checkout validates an active campaign code against the selected offer's variant when the cart's first add succeeds. It stores the opaque campaign ID in Checkout-owned cart, quote and order rows. The campaign ID is never in customer-facing cart/quote/order JSON; a later code cannot replace the basket's first captured campaign.
-- Removing the basket's last offer clears its attribution lock, allowing the next empty basket to begin a new first-add window.
-- A conversion is one Checkout order only after `status='confirmed'` and `paid_at IS NOT NULL`. Replayed capture/callback events must not increase it again.
-- A seller sees only their campaign rows. Each row distinguishes its source boutique from aggregate seller-order counts by purchased boutique. These Checkout counts are not shipment or delivery status. No customer or order identifiers, raw codes, or visit-level records are returned.
+| Owner | Data and transitions |
+| --- | --- |
+| Catalog | Stable category identity per product, active product variants, localized measurement guides. A reclassification changes the product category ID when the Turkish label changes or an Admin draft is published. |
+| Promotions | Seller-owned Instagram/TikTok link, SHA-256 code digest, revocation state, raw page-load total, category ID/label snapshot, size-selection and measurement-guide-open totals by campaign and selected variant. |
+| Checkout | First-touch capture closes on the basket's first successful add. If that add includes a valid active campaign, Checkout stores the campaign ID; missing, invalid, revoked, inactive-source or unavailable codes leave the basket unattributed. Later links cannot claim a non-empty basket; removing its last item opens a new capture window. |
+| Inventory | Boutique-owned offers, current activity, availability and price. Promotions reads eligibility and never writes Inventory data. |
 
-## Ownership and pilot status
+Catalog normalizes category keys in PostgreSQL using the same `lower(regexp_replace(btrim(label), '\s+', ' ', 'g'))` expression for migration backfill and runtime creation. A seller link snapshots the Catalog category ID and Turkish display label at creation. Later reclassification does not rewrite historical reports, and fit interaction validation follows the product/variant identity rather than the snapshot category label.
 
-Promotions owns share-link digests, seller IDs, channel, exact product/variant target, revocation timestamp and the raw page-load aggregate. Checkout owns campaign IDs on carts, quotes and orders and calculates paid/confirmed conversion aggregates. Inventory confirms offer ownership/activity; Catalog confirms published product targets. PostgreSQL ownership stays local to each service; no cross-service foreign keys are added.
+## Event and count semantics
 
-Everything is exercised with synthetic sellers, products, customers, orders and a provider-neutral local payment simulator. The owner chose 0% MODA commission for the first 12 months after live launch, boutique-entered shipping/tracking, return requests through MODA, and weekly settlement as a report-only simulation. These choices do not authorize real commerce. Keep the pilot synthetic until provider/merchant terms, real seller/support ownership, address and shipping fee clarity, return/fulfillment procedures, permissioned product photos, and any operational abuse protection needed before interpreting counters are in place. No real checkout, payouts, discount, commission, platform API or ad-buy path is introduced.
+- **Page load:** one raw POST per product-page load with a valid active link, exact product/linked variant, and active source offer. A page reload is another event. No browser or visitor identity is used.
+- **Size selection:** one aggregate increment when the shopper changes to another active variant while a valid campaign fragment is present. The counter is grouped by the selected Catalog variant.
+- **Measurement guide open:** one aggregate increment when the shopper expands the accessible size guide for the selected variant. Closing it does not subtract or increment.
+- **Successful cart addition:** The basket's first successful add closes its capture window whether or not a code was supplied. Checkout stores the campaign ID and increments the attributed cart-add aggregate only when the supplied code resolves to a valid active campaign. A missing, invalid, revoked, inactive-source or unavailable code does not block shopping, but later links cannot claim that non-empty basket. Removing the last cart line opens a new first-touch window.
+- **Quote:** Checkout increments only for a newly created quote. Same-key/same-request replay returns the saved quote without another increment; changed input with that key returns a conflict.
+- **Payment attempt:** Checkout's aggregate started/failed/captured counts follow payment-attempt creation and outcome transitions with retry deduplication. A capture count is recorded in the same Checkout transaction that confirms a paid order.
+- **Confirmed paid order:** Checkout reports only orders with both confirmed status and a captured payment. It reports seller-order totals by purchased boutique; those are not fulfillment or delivery metrics.
 
-## Review and verification
+Every page-load and fit count is raw, replayable, and non-unique. There is no per-fit-event receipt table. Seller reports do not include customer, session, cart, order, IP, device, or raw campaign-code analytics identifiers. The payment-attempt deduplication digest stays inside Checkout and is never returned. The report has no conversion percentage because replayable raw page loads cannot serve as a defensible denominator.
 
-`social-links.mjs` exercises seller isolation, first-time code visibility, digest persistence, invalid/revoked links, page-load replay protection within a render, safe account-return flow, UI localization, keyboard access and narrow/mobile/tablet/desktop widths. `payments.mjs` exercises first-touch persistence through quote/order, suppression before capture, confirmed-payment conversion, replay idempotency and purchased-boutique aggregates. CI restarts Promotions and verifies digest and counter durability.
+## Route and report behavior
 
-Local prerequisites: Docker Compose, Node-based Playwright runner in `catalog-test`, seeded synthetic two-boutique fixtures, and the MFA test secret. The feature has no live dependency on Instagram or TikTok. PR #42's Compose CI run #120 passed, including the social journey and restart persistence. No live campaign or channel-demand result has been validated.
+The customer storefront sends anonymous, same-origin requests to `POST /api/v1/share-links/views`, `POST /api/v1/share-links/interactions/size-selection`, and `POST /api/v1/share-links/interactions/measurement-guide-open`. The code lives in the URL fragment, is sent only in the POST body, and is not sent to external origins through the `no-referrer` policy. Invalid, revoked, inactive-offer, wrong-product, wrong-variant, or malformed-slug requests return `counted: false`; they do not block the product page or its available offers.
 
-## Remaining pilot gates
+The authenticated seller report is scoped to campaigns owned by that boutique. It returns 100 links per keyset page in deterministic `(created_at DESC, id DESC)` order. `nextCursor` fetches older links; the seller can also return to newer pages, so the bound does not hide older campaigns from review or revocation. Each link returns up to 50 fit-variant rows and up to 100 purchased-boutique rows; `fitVariantsHasMore`/`fitVariantsOmitted` and `purchasedBoutiquesHasMore`/`purchasedBoutiquesOmitted` state how many aggregate rows were omitted. It shows source boutique, channel, category snapshot, raw page loads, fit counts by selected size, Checkout funnel totals, paid/confirmed orders, and aggregate purchased boutiques. It exposes neither raw codes nor buyer/order details. The source boutique is the link owner; the purchased boutique is derived from Checkout seller orders and may be different.
 
-1. Keep the feature synthetic until the provider, merchant, legal, operations, checkout-total and image-rights gates are complete. Use a local provider-neutral simulator meanwhile; do not implement a live provider or carrier adapter from public feature descriptions alone.
-2. Recruit permissioned pilot boutiques and obtain authorized product, stock, measurement and photo data. Name the customer-support and release/recovery owners, document the fulfillment/return process, and set rollout/rollback criteria before real trading.
-3. Decide whether the real pilot needs funnel metrics beyond raw page loads and paid conversions. Page loads are replayable events, not unique visitors or billable reach. Define each metric's numerator, denominator, retention and abuse controls before persisting or reporting additional events.
-4. Review measured channel funnel and seller workload before paid distribution, discounts, commission or platform APIs. Preserve source-boutique and purchased-boutique seller-order counts as separate aggregates; do not present them as shipment or delivery metrics.
+## Synthetic verification
 
-The real pilot remains open under issues #26 and #28. Synthetic attribution does not demonstrate that a product category is popular on Instagram or TikTok.
+Compose CI runs `product-details.mjs` to create a bilingual measured product and synthetic offers, then `social-links.mjs` to verify Turkish/English UI, keyboard disclosure, 320/768/1440px fit interactions, first-touch behavior, wrong/invalid/inactive/revoked requests, category snapshot stability, seller isolation, no-PII fields, and Promotions restart persistence. `payments.mjs` verifies quote and payment idempotency, cart/quote/payment aggregates, no conversion before capture, callback replay, and separate source/purchased boutique counts.
+
+## Pilot boundary
+
+All current campaigns and records are synthetic. A real pilot remains gated on permissioned product imagery, boutique onboarding and support ownership, signed payment-provider terms, agreed shipping/return and payout operations, customer fee/address disclosures, and approved privacy/retention rules. Provider comparisons or contract choices do not authorize live collection. Instagram/TikTok APIs, paid ad buying, discounts, commissions, fulfillment analytics, returns analytics, and support attribution require separate scope and operational approval.

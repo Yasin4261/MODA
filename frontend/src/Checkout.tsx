@@ -13,7 +13,7 @@ type CartLine = {
   unitPriceMinor: number | null
   available: number
 }
-type Cart = { version: number; lines: CartLine[] }
+type Cart = { id: string; version: number; lines: CartLine[] }
 type QuotedLine = {
   offerId: string
   productName: string
@@ -338,10 +338,14 @@ export function CartPage({ language, customerId }: { language: Language; custome
     setBusy(true)
     setMessage('')
     try {
+      const quoteRequestStorageKey = `moda.quote-key.${cart.id}.${cart.version}.${selectedAddressId}`
+      const quoteRequestKey = sessionStorage.getItem(quoteRequestStorageKey) ?? newPaymentKey()
+      sessionStorage.setItem(quoteRequestStorageKey, quoteRequestKey)
       const response = await request('checkout/quote?lang=' + language, 'POST',
-        { cartVersion: cart.version, addressId: selectedAddressId })
-      const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
-      saveAttempt({ quote: await response.json(), key, submitted: false })
+        { cartVersion: cart.version, addressId: selectedAddressId }, { headers: { 'Idempotency-Key': quoteRequestKey } })
+      const quote: Quote = await response.json()
+      sessionStorage.removeItem(quoteRequestStorageKey)
+      saveAttempt({ quote, key: newPaymentKey(), submitted: false })
     } catch (error) {
       setMessage(checkoutMessage(error))
     } finally {

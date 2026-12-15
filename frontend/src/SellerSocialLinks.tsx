@@ -11,8 +11,20 @@ type ShareLink = {
   code: string | null
   shareUrl: string | null
   productPageLoads: number
+  categoryId: string | null
+  categoryName: string | null
+  successfulCartAdds: number
+  quotesCreated: number
+  paymentAttemptsStarted: number
+  paymentAttemptsFailed: number
+  paymentAttemptsCaptured: number
   confirmedOrders: number
   purchasedBoutiques: { sellerId: string; sellerName: string; confirmedOrders: number }[]
+  purchasedBoutiquesHasMore: boolean
+  purchasedBoutiquesOmitted: number
+  fitVariants: { variantId: string; variantLabel: string; sizeSelections: number; measurementGuideOpens: number }[]
+  fitVariantsHasMore: boolean
+  fitVariantsOmitted: number
   createdAt: string
   revokedAt: string | null
 }
@@ -23,6 +35,8 @@ export function SellerSocialLinks({ language }: { language: Language }) {
   const t = useText()
   const [offers, setOffers] = useState<EligibleOffer[]>([])
   const [links, setLinks] = useState<ShareLink[]>([])
+  const [pageCursors, setPageCursors] = useState<(string | null)[]>([null])
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [created, setCreated] = useState<ShareLink | null>(null)
   const [offerId, setOfferId] = useState('')
   const [channel, setChannel] = useState<'instagram' | 'tiktok'>('instagram')
@@ -31,15 +45,17 @@ export function SellerSocialLinks({ language }: { language: Language }) {
   const [message, setMessage] = useState('')
   const [revision, setRevision] = useState(0)
   const offeredById = useMemo(() => new Map(offers.map(offer => [offer.id, offer])), [offers])
+  const currentCursor = pageCursors[pageCursors.length - 1]
 
   useEffect(() => {
     let current = true
     setLoading(true)
     setMessage('')
+    const linksPath = 'seller/share-links' + (currentCursor ? '?cursor=' + encodeURIComponent(currentCursor) : '')
     Promise.all([
       request('seller/products?lang=' + language, 'GET').then(response => response.json()),
-      request('seller/share-links', 'GET').then(response => response.json()),
-    ]).then(([productResult, linkResult]: [{ items: Product[] }, { items: ShareLink[] }]) => {
+      request(linksPath, 'GET').then(response => response.json()),
+    ]).then(([productResult, linkResult]: [{ items: Product[] }, { items: ShareLink[]; nextCursor?: string | null }]) => {
       if (!current) return
       const eligible = productResult.items.flatMap(product => product.variants.flatMap(variant =>
         variant.offers.map(offer => ({
@@ -48,12 +64,13 @@ export function SellerSocialLinks({ language }: { language: Language }) {
         }))))
       setOffers(eligible)
       setLinks(linkResult.items)
+      setNextCursor(linkResult.nextCursor ?? null)
       setOfferId(value => eligible.some(offer => offer.id === value) ? value : eligible[0]?.id ?? '')
     }).catch(error => {
       if (current) setMessage(error instanceof ApiError ? 'Could not load social links.' : 'Could not load social links.')
     }).finally(() => { if (current) setLoading(false) })
     return () => { current = false }
-  }, [language, revision])
+  }, [language, revision, currentCursor])
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -65,6 +82,7 @@ export function SellerSocialLinks({ language }: { language: Language }) {
       const result: ShareLink = await response.json()
       setCreated(result)
       setMessage('Share link created. Copy it now; the code is shown only once.')
+      setPageCursors([null])
       setRevision(value => value + 1)
     } catch {
       setMessage('Could not create a link for this offer. Refresh your offers and try again.')
@@ -137,31 +155,51 @@ export function SellerSocialLinks({ language }: { language: Language }) {
     <section className="social-link-report" aria-labelledby="social-links-report-title">
       <div className="social-link-report-heading"><div><span className="social-links-eyebrow">{t('PERFORMANCE')}</span><h3 id="social-links-report-title">{t('Link performance')}</h3></div>
         <button type="button" className="social-refresh" onClick={() => setRevision(value => value + 1)} disabled={busy || loading}>{t('Refresh')}</button></div>
-      <p className="social-links-note">{t('Page loads are raw page-load events, not unique visitors. Orders are counted only after payment is captured and the order is confirmed. A conversion may include purchases from any boutique; the source boutique owns this report. The purchased-boutique breakdown counts seller orders in Checkout and does not indicate shipment or delivery. No buyer or order details are shown.')}</p>
+      <p className="social-links-note">{t('Page loads and fit interactions are raw, replayable requests, not unique people or available-stock visits. No conversion rate uses page loads as a denominator. Cart, quote, and payment counts are successful Checkout transitions. Confirmed orders require captured payment and order confirmation. A purchase may come from any boutique; the source boutique owns this report. Purchased-boutique counts are Checkout seller-order aggregates, not shipping status. No buyer or order details are shown.')}</p>
       {loading ? <p>{t('Loading social links…')}</p> : links.length === 0 ? <p className="social-links-empty">{t('No share links yet.')}</p> :
         <ul className="social-link-list">{links.map(link => {
           const offer = offeredById.get(link.offerId)
-          const denominator = link.productPageLoads
-          const numerator = link.confirmedOrders
-          const conversion = denominator > 0 ? (numerator / denominator * 100).toLocaleString(language === 'tr' ? 'tr-TR' : 'en-US', { maximumFractionDigits: 1 }) + '%' : '—'
           return <li className="social-link-card" key={link.id}>
             <div className="social-link-card-top"><span className={'channel-pill channel-pill--' + link.channel}>{link.channel === 'instagram' ? 'Instagram' : 'TikTok'}</span>
               <span className={link.revokedAt ? 'link-state link-state--revoked' : 'link-state'}>{t(link.revokedAt ? 'Revoked' : 'Active')}</span></div>
             <h4>{offer ? offer.productName + ' · ' + offer.variant : link.productSlug}</h4>
             <p className="social-link-slug">/products/{link.productSlug} · {t('Source boutique')}: {t('Your boutique')}</p>
+            {link.categoryName && <p className="social-link-category" data-category-id={link.categoryId ?? ''}>{t('Catalog category')}: {link.categoryName}</p>}
             <div className="social-link-metrics">
-              <div><span>{t('Product-page loads')}</span><strong>{link.productPageLoads}</strong><small>{t('Raw events; not unique visitors')}</small></div>
-              <div><span>{t('Confirmed orders')}</span><strong>{numerator} <small>/ {denominator} {t('page loads')}</small></strong><small>{t('Captured and confirmed')}</small></div>
-              <div><span>{t('Orders per page load')}</span><strong>{conversion}</strong><small>{t('Confirmed orders / product-page loads')}</small></div>
+              <div><span>{t('Raw page loads')}</span><strong>{link.productPageLoads}</strong><small>{t('Replayable; not unique or in-stock visits')}</small></div>
+              <div><span>{t('Attributed cart additions')}</span><strong>{link.successfulCartAdds}</strong><small>{t('Successful first-touch capture')}</small></div>
+              <div><span>{t('Quotes created')}</span><strong>{link.quotesCreated}</strong><small>{t('Checkout transitions; retries counted once')}</small></div>
+              <div><span>{t('Payment attempts started')}</span><strong>{link.paymentAttemptsStarted}</strong><small>{t('Checkout transitions; retries counted once')}</small></div>
+              <div><span>{t('Failed payment attempts')}</span><strong>{link.paymentAttemptsFailed}</strong><small>{t('Synthetic payment outcomes')}</small></div>
+              <div><span>{t('Captured payment attempts')}</span><strong>{link.paymentAttemptsCaptured}</strong><small>{t('Order confirmation required separately')}</small></div>
+              <div><span>{t('Confirmed paid orders')}</span><strong>{link.confirmedOrders}</strong><small>{t('Captured and confirmed')}</small></div>
             </div>
+            {(link.fitVariants.length > 0 || link.fitVariantsHasMore) && <section className="social-fit-report" aria-label={t('Fit interactions by size')}>
+              <h5>{t('Fit interactions by size')}</h5>
+              <ul>{link.fitVariants.map(fit => <li key={fit.variantId}>
+                <strong>{fit.variantLabel}</strong>
+                <span>{t('Size selections')}: {fit.sizeSelections}</span>
+                <span>{t('Measurement guide opens')}: {fit.measurementGuideOpens}</span>
+              </li>)}</ul>
+              <small>{t('Fit counts are raw, replayable requests; they are not unique shoppers.')}</small>
+              {link.fitVariantsHasMore && <small>{t('Showing up to 50 fit rows; omitted variant rows')}: {link.fitVariantsOmitted}</small>}
+            </section>}
             <p className="social-link-purchases"><strong>{t('Purchased boutiques')}</strong>{' '}
               {link.purchasedBoutiques.length === 0 ? t('No confirmed orders yet.') : link.purchasedBoutiques.map(boutique =>
                 `${boutique.sellerName} · ${boutique.confirmedOrders}`).join(' · ')}
               <small>{t('Counts are Checkout seller-order aggregates, not shipment or delivery status.')}</small>
+              {link.purchasedBoutiquesHasMore && <small>{t('Showing up to 100 purchased boutiques; omitted rows')}: {link.purchasedBoutiquesOmitted}</small>}
             </p>
             {!link.revokedAt && <button type="button" className="revoke-link" disabled={busy} onClick={() => void revoke(link)}>{t('Revoke link')}</button>}
           </li>
         })}</ul>}
+      {!loading && (pageCursors.length > 1 || nextCursor) && <nav className="social-link-report-heading social-link-report-pagination" aria-label={t('Share link report pages')}>
+        <button type="button" className="social-refresh" disabled={busy || pageCursors.length <= 1}
+          onClick={() => setPageCursors(cursors => cursors.length > 1 ? cursors.slice(0, -1) : cursors)}>{t('Newer links')}</button>
+        <span>{t('Link page')} {pageCursors.length}</span>
+        <button type="button" className="social-refresh" disabled={busy || !nextCursor}
+          onClick={() => nextCursor && setPageCursors(cursors => [...cursors, nextCursor])}>{t('Older links')}</button>
+      </nav>}
     </section>
   </section>
 }

@@ -5,7 +5,7 @@ sealed class PromotionsGateway(HttpClient client)
 {
     public Task RelaySeller(HttpContext context, ClaimsPrincipal user) =>
         Send(context, new HttpRequestMessage(context.Request.Method == "GET" ? HttpMethod.Get : HttpMethod.Post,
-            SellerPath(user, "")));
+            SellerPath(user, "") + context.Request.QueryString.Value));
 
     public Task Create(HttpContext context, ClaimsPrincipal user, ShareLinkCreateRequest input)
     {
@@ -34,6 +34,15 @@ sealed class PromotionsGateway(HttpClient client)
         return Send(context, request);
     }
 
+    public Task RelayInteraction(HttpContext context, CampaignInteractionRequest input, string kind)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, "internal/v1/share-links/interactions/" + kind)
+        {
+            Content = JsonContent.Create(input, options: JsonDefaults.Web),
+        };
+        return Send(context, request);
+    }
+
     private async Task Send(HttpContext context, HttpRequestMessage request)
     {
         using (request)
@@ -56,7 +65,8 @@ sealed class PromotionsGateway(HttpClient client)
                     ShareUrl = item.Code is null ? null : "/products/" + item.ProductSlug + "?variant=" + item.VariantId.ToString("D") +
                         "#campaign=" + Uri.EscapeDataString(item.Code),
                 }).ToArray() ?? [];
-                await context.Response.WriteAsJsonAsync(new ShareLinkListResponse(items), JsonDefaults.Web, context.RequestAborted);
+                await context.Response.WriteAsJsonAsync(new ShareLinkListResponse(items, result?.HasMore ?? false,
+                    result?.NextCursor), JsonDefaults.Web, context.RequestAborted);
                 return;
             }
             if (response.IsSuccessStatusCode && request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath.EndsWith("/share-links", StringComparison.Ordinal) == true)
@@ -85,13 +95,21 @@ sealed class PromotionsGateway(HttpClient client)
     }
 }
 
-sealed record ShareLinkListResponse(IReadOnlyList<ShareLinkView> Items);
+sealed record ShareLinkListResponse(IReadOnlyList<ShareLinkView> Items, bool HasMore = false, string? NextCursor = null);
 sealed record ShareLinkView(Guid Id, Guid OfferId, Guid VariantId, string ProductSlug, string Channel, string? Code,
     long ProductPageLoads, DateTimeOffset CreatedAt, DateTimeOffset? RevokedAt, long ConfirmedOrders = 0,
-    IReadOnlyList<PurchasedBoutiqueSummary>? PurchasedBoutiques = null, string? ShareUrl = null);
+    Guid? CategoryId = null, string? CategoryName = null, long SuccessfulCartAdds = 0, long QuotesCreated = 0,
+    long PaymentAttemptsStarted = 0, long PaymentAttemptsFailed = 0, long PaymentAttemptsCaptured = 0,
+    int PurchasedBoutiquesOmitted = 0, bool PurchasedBoutiquesHasMore = false,
+    IReadOnlyList<PurchasedBoutiqueSummary>? PurchasedBoutiques = null,
+    IReadOnlyList<CampaignFitVariantSummary>? FitVariants = null, int FitVariantsOmitted = 0,
+    bool FitVariantsHasMore = false, string? ShareUrl = null);
 sealed record PurchasedBoutiqueSummary(string SellerId, string SellerName, long ConfirmedOrders);
+sealed record CampaignFitVariantSummary(Guid VariantId, string VariantLabel, long SizeSelections, long MeasurementGuideOpens);
 sealed record ShareLinkCreateRequest(Guid OfferId, string Channel);
 sealed record ShareLinkViewRequest(string Code, string Slug, Guid VariantId);
+sealed record CampaignInteractionRequest(string Code, string Slug, Guid LinkVariantId,
+    Guid SelectedVariantId);
 static class JsonDefaults
 {
     public static readonly System.Text.Json.JsonSerializerOptions Web =
