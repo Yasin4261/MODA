@@ -19,6 +19,8 @@ probe_services=()
 probe_databases=()
 probe_schemas=()
 cleanup_failed=0
+stream_failure_stage=''
+stream_failure_status=''
 
 fail() {
   printf 'Backup/restore rehearsal failed for %s at %s.\n' "$1" "$2" >&2
@@ -130,7 +132,7 @@ verify_fresh_database_volume() {
   if ! volume_created_epoch="$(docker_timestamp_to_epoch "$volume_created_at")"; then
     fail "$service" 'source database volume creation timestamp'
   fi
-  ((volume_created_epoch >= earliest_allowed_epoch)) ||
+  ((volume_created_epoch > earliest_allowed_epoch)) ||
     fail "$service" 'source database volume predates this fresh Compose run'
 }
 
@@ -367,7 +369,11 @@ done
 dump_and_restore() {
   local service="$1"
   local restore_database="$2"
+  local -a pipeline_status=()
+  stream_failure_stage=''
+  stream_failure_status=''
 
+  set +e
   docker compose exec -T "$service" sh -ec '
     export PGPASSWORD="${POSTGRES_PASSWORD:?}"
     exec pg_dump --host=127.0.0.1 --username="$POSTGRES_USER" \
@@ -378,6 +384,23 @@ dump_and_restore() {
       exec pg_restore --host=127.0.0.1 --username="$POSTGRES_USER" \
         --dbname="$1" --no-owner --no-privileges --exit-on-error -
     ' sh "$restore_database"
+  pipeline_status=( "${PIPESTATUS[@]}" )
+  set -e
+
+  if (( pipeline_status[0] != 0 && pipeline_status[1] != 0 )); then
+    stream_failure_stage='pg_dump-and-pg_restore'
+    stream_failure_status="${pipeline_status[0]}-${pipeline_status[1]}"
+    return 1
+  elif (( pipeline_status[0] != 0 )); then
+    stream_failure_stage='pg_dump'
+    stream_failure_status="${pipeline_status[0]}"
+    return 1
+  elif (( pipeline_status[1] != 0 )); then
+    stream_failure_stage='pg_restore'
+    stream_failure_status="${pipeline_status[1]}"
+    return 1
+  fi
+  return 0
 }
 
 for index in "${!database_services[@]}"; do
@@ -437,7 +460,7 @@ for index in "${!database_services[@]}"; do
   restore_databases+=("$restore_database")
 
   if ! dump_and_restore "$service" "$restore_database" >/dev/null 2>&1; then
-    fail "$service" 'streamed pg_dump/pg_restore'
+    fail "$service" "stream ${stream_failure_stage} exit ${stream_failure_status}"
   fi
 
   if ! restored_marker="$(docker compose exec -T "$service" sh -ec '
