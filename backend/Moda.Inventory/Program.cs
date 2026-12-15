@@ -22,7 +22,9 @@ var app = builder.Build();
 await Migrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path != "/health" && context.Request.Path != "/ready" &&
+    var isHealthProbe = context.Request.Method == HttpMethods.Get &&
+        (context.Request.Path == "/health" || context.Request.Path == "/ready");
+    if (!isHealthProbe &&
         !CryptographicOperations.FixedTimeEquals(secret, Encoding.UTF8.GetBytes(context.Request.Headers["X-Service-Key"].ToString())))
     {
         context.Response.StatusCode = 401;
