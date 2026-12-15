@@ -10,6 +10,7 @@ const runId = slug + '-' + Date.now().toString(36) + '-' + randomUUID().slice(0,
 const headers = { 'X-Moda-Request': '1' }
 const password = 'Local-checkout-password-1!'
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
+let contentionStockCleanup
 
 async function newEnglishPage() {
   const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } })
@@ -149,6 +150,7 @@ async function submitQuote(page) {
   await navigationPromise
   const orderId = new URL(page.url()).pathname.split('/').pop()
   assert.ok(orderId)
+  if (contentionStockCleanup) contentionStockCleanup.orders.push({ page, orderId })
   const idempotencyKey = request.headers()['idempotency-key']
   assert.ok(idempotencyKey, 'order submission sends an Idempotency-Key')
   return { orderId, quoteRequest: request.postDataJSON(), idempotencyKey }
@@ -382,6 +384,14 @@ try {
   assert.ok(Date.parse(expiredOrder.reservationExpiresAt) <= Date.now())
 
   const availableDenizOffer = fixtureOffers(await readProduct(seller)).deniz
+  const originalDenizStock = availableDenizOffer.onHand ?? availableDenizOffer.stock
+  assert.ok(originalDenizStock > 0, 'capture Deniz M stock before the final-unit contention fixture')
+  contentionStockCleanup = {
+    offerId: availableDenizOffer.id,
+    originalStock: originalDenizStock,
+    seller,
+    orders: [],
+  }
   const stockUpdate = await seller.request.put('/api/v1/seller/offers/' + availableDenizOffer.id, {
     headers,
     data: {
@@ -432,5 +442,34 @@ try {
 
   console.log('Verified multi-seller checkout, idempotency, reservation expiry and competing customers:', slug)
 } finally {
+  let cleanupError
+  if (contentionStockCleanup) {
+    for (const { page, orderId } of contentionStockCleanup.orders) {
+      try {
+        await waitForOrderStatus(page, orderId, ['expired', 'reservation_failed'], 35000)
+      } catch (error) {
+        cleanupError ??= error
+      }
+    }
+    try {
+      const currentProduct = await readProduct(contentionStockCleanup.seller)
+      const currentOffer = currentProduct.variants.find(variant => variant.label === 'M')?.offers
+        .find(offer => offer.id === contentionStockCleanup.offerId)
+      assert.ok(currentOffer, 'the Deniz M offer remains visible while restoring the contention fixture')
+      const restoreStock = await contentionStockCleanup.seller.request.put(
+        '/api/v1/seller/offers/' + contentionStockCleanup.offerId,
+        {
+          headers,
+          data: {
+            terms: { priceMinor: currentOffer.priceMinor, stock: contentionStockCleanup.originalStock },
+            version: currentOffer.version,
+          },
+        })
+      assert.equal(restoreStock.status(), 204, 'restore Deniz M stock after the short contention reservation expires')
+    } catch (error) {
+      cleanupError ??= error
+    }
+  }
   await browser.close()
+  if (cleanupError) throw cleanupError
 }
