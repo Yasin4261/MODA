@@ -104,10 +104,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-declare -a database_services=(db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db)
-echo "Starting only the seven isolated Staging PostgreSQL services."
-"${compose[@]}" up -d --wait --wait-timeout 120 "${database_services[@]}"
-
 echo "Checking immutable base migration files and materializing the exact base SQL set."
 migration_delta=0
 for service in "${services[@]}"; do
@@ -116,6 +112,8 @@ for service in "${services[@]}"; do
   base_list="$scratch_dir/$service.base-paths"
   current_manifest[$service]="$scratch_dir/$service.current-manifest"
   base_manifest[$service]="$scratch_dir/$service.base-manifest"
+  snapshot_directory="$scratch_dir/$service-base"
+  mkdir -p "$snapshot_directory"
   current_files[$service]=""
   base_files[$service]=""
   : > "${current_manifest[$service]}"
@@ -145,6 +143,7 @@ for service in "${services[@]}"; do
       echo "Existing base migration was modified: $file_path. Migration SQL is immutable; add a new migration instead." >&2
       exit 1
     fi
+    git show "$base_sha:$file_path" > "$snapshot_directory/$filename"
     printf '%s %s\n' "$filename" "$base_blob" >> "${base_manifest[$service]}"
     base_files[$service]+="$filename"$'\n'
   done < "$base_list"
@@ -170,6 +169,10 @@ if [[ "$migration_delta" -eq 0 ]]; then
 else
   echo "The exact base SQL set is a genuine upgrade starting point; only additive migration files are permitted."
 fi
+
+declare -a database_services=(db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db)
+echo "Starting only the seven isolated Staging PostgreSQL services."
+"${compose[@]}" up -d --wait --wait-timeout 120 "${database_services[@]}"
 
 echo "Building the seven current packaged service images."
 "${compose[@]}" build "${services[@]}"
@@ -298,12 +301,6 @@ for service in "${services[@]}"; do
   create_temp_database "$service" upgrade
   upgrade_db="$created_database"
   snapshot_directory="$scratch_dir/$service-base"
-  mkdir -p "$snapshot_directory"
-  while IFS= read -r file_path; do
-    [[ "$file_path" == *.sql ]] || continue
-    filename="${file_path##*/}"
-    git show "$base_sha:$file_path" > "$snapshot_directory/$filename"
-  done < "$scratch_dir/$service.base-paths"
   run_migrator "$service" "$upgrade_db" base "$snapshot_directory"
   assert_exact_history "$service" "$upgrade_db" "$scratch_dir/$service.base-history"
   run_migrator "$service" "$upgrade_db" current
