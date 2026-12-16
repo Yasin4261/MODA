@@ -26,6 +26,7 @@ services:
       - MODA_KIYI_PASSWORD
       - MODA_TEST_MFA_SECRET
       - INVENTORY_KEY=${INVENTORY_KEY:-local-inventory-key}
+      - IDENTITY_KEY=${IDENTITY_KEY:-local-identity-key}
       - CHECKOUT_KEY=${CHECKOUT_KEY:-local-checkout-key}
       - CHECKOUT_ADMIN_KEY=${CHECKOUT_ADMIN_KEY:-local-checkout-admin-gateway-key-please-rotate-0001}
       - PAYMENTS_KEY=${PAYMENTS_KEY:-local-payments-key}

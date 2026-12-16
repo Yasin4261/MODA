@@ -8,15 +8,29 @@ using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
 using System.Threading.RateLimiting;
 
-var builder = WebApplication.CreateBuilder(args);
-ModaTelemetry.Configure(builder, "moda-api");
-var adminServiceAuditRateLimit = builder.Configuration.GetValue("AdminServiceAuditRateLimit", 10);
-if (adminServiceAuditRateLimit is < 1 or > 100)
-    throw new InvalidOperationException("AdminServiceAuditRateLimit must be between 1 and 100.");
+var migrationOnly = args.Contains("--migrate", StringComparer.Ordinal);
+if (migrationOnly && (args.Length != 1 || args[0] != "--migrate"))
+    throw new ArgumentException("--migrate must be the only command-line argument.");
+var builder = WebApplication.CreateBuilder(migrationOnly ? Array.Empty<string>() : args);
 var isDevelopment = builder.Environment.IsDevelopment();
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
 var databasePassword = ServiceSecrets.RequireDatabasePassword(connectionString, isDevelopment);
+if (migrationOnly)
+{
+    await using var migrationDataSource = NpgsqlDataSource.Create(connectionString);
+    await Migrations.Apply(migrationDataSource);
+    return;
+}
+
+ModaTelemetry.Configure(builder, "moda-api");
+var adminServiceAuditRateLimit = builder.Configuration.GetValue("AdminServiceAuditRateLimit", 10);
+if (adminServiceAuditRateLimit is < 1 or > 100)
+    throw new InvalidOperationException("AdminServiceAuditRateLimit must be between 1 and 100.");
+var adminServiceAuditRateLimit = builder.Configuration.GetValue("AdminServiceAuditRateLimit", 10);
+if (adminServiceAuditRateLimit is < 1 or > 100)
+    throw new InvalidOperationException("AdminServiceAuditRateLimit must be between 1 and 100.");
+
 
 const string localCheckoutAdminKey = "local-checkout-admin-gateway-key-please-rotate-0001";
 const string localPaymentsAdminKey = "local-payments-admin-gateway-key-please-rotate-0001";
@@ -189,7 +203,11 @@ builder.Services.AddRateLimiter(options =>
             }));
 });
 var app = builder.Build();
-await Migrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
+var databaseSource = app.Services.GetRequiredService<NpgsqlDataSource>();
+if (isDevelopment)
+    await Migrations.Apply(databaseSource);
+else
+    await RequireMigrationHistoryAsync(databaseSource, "schema_versions");
 app.Use(async (context, next) =>
 {
     context.Items[RequestCorrelation.ItemKey] = Guid.NewGuid().ToString("N");
@@ -667,6 +685,52 @@ app.MapGet("/api/catalog/products/{slug}", async (string slug, string? lang, ICa
     var product = await CatalogQueries.BySlug(catalog, inventory, sellers, slug, language, cancellationToken);
     return product is null ? Results.NotFound() : Results.Ok(product);
 });
+static async Task RequireMigrationHistoryAsync(NpgsqlDataSource database, string historyTable)
+{
+    if (string.IsNullOrWhiteSpace(historyTable) ||
+        historyTable.Any(character => !(char.IsAsciiLetterOrDigit(character) || character == '_')))
+        throw new ArgumentException("The migration history table name must be a trusted SQL identifier.", nameof(historyTable));
+
+    await using var connection = await database.OpenConnectionAsync();
+    await using var existsCommand = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection);
+    existsCommand.Parameters.AddWithValue(historyTable);
+    if (await existsCommand.ExecuteScalarAsync() is not true)
+        throw new InvalidOperationException($"Migration history table '{historyTable}' is missing. Run this service with --migrate before starting it in Staging or Production.");
+
+    var appliedFiles = new HashSet<string>(StringComparer.Ordinal);
+    await using (var historyCommand = new NpgsqlCommand($"SELECT file FROM {historyTable}", connection))
+    await using (var reader = await historyCommand.ExecuteReaderAsync())
+    {
+        while (await reader.ReadAsync()) appliedFiles.Add(reader.GetString(0));
+    }
+
+    var migrationDirectory = Path.Combine(AppContext.BaseDirectory, "Migrations");
+    var expectedFiles = Directory.GetFiles(migrationDirectory, "*.sql")
+        .Select(path => Path.GetFileName(path)!)
+        .OrderBy(file => file, StringComparer.Ordinal)
+        .ToArray();
+    if (expectedFiles.Length == 0)
+        throw new InvalidOperationException($"No migration files were found in '{migrationDirectory}'.");
+
+    var expectedFileSet = new HashSet<string>(expectedFiles, StringComparer.Ordinal);
+    var missingFiles = expectedFiles.Where(file => !appliedFiles.Contains(file)).ToArray();
+    var unexpectedFiles = appliedFiles.Where(file => !expectedFileSet.Contains(file))
+        .OrderBy(file => file, StringComparer.Ordinal)
+        .ToArray();
+    if (missingFiles.Length > 0 || unexpectedFiles.Length > 0)
+    {
+        var differences = new List<string>();
+        if (missingFiles.Length > 0)
+            differences.Add($"Missing: {string.Join(", ", missingFiles)}");
+        if (unexpectedFiles.Length > 0)
+            differences.Add($"Unexpected: {string.Join(", ", unexpectedFiles)}");
+        var guidance = unexpectedFiles.Length > 0
+            ? "Review the database schema and migration history before starting this service in Staging or Production."
+            : "Run this service with --migrate before starting it in Staging or Production.";
+        throw new InvalidOperationException($"Database migration history does not exactly match the migration files shipped with this service. {string.Join(". ", differences)}. {guidance}");
+    }
+}
+
 app.Run();
 
 static AdminAuditContext CatalogAdminAudit(
