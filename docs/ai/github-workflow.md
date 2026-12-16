@@ -23,3 +23,11 @@ Use GitHub Issues to track feature scope, acceptance examples, and decisions. Ke
    Create a GitHub Release for the tag; mark `-rc.N` tags as prereleases. Include user-visible changes, linked issues, migration instructions, verification evidence, and recovery notes. A release is incomplete until its tag and release notes are published.
 
 The initial workflow builds the Compose stack, probes the storefront and catalog through Nginx, checks API health and lookup behavior, and connects to PostgreSQL. Add backend business-rule tests, database integration tests, and browser journey tests as those features land. Run targeted cross-seller authorization and checkout concurrency tests for changes in those areas.
+
+## Automated candidate publication
+
+Squash merge release pull requests so the candidate notes and changes land in the same commit. To publish a candidate, add one new `docs/releases/v0.x.y-rc.N.md` file in the release pull request. Start it with `# MODA v0.x.y-rc.N` and include the headings Changes, Verification, Migrations, and Recovery. Record linked issues, user-visible changes, checks, migration order, and recovery decisions. Do not add the file until the intended candidate is ready.
+
+The release workflow validates notes in pull requests. After CI succeeds for the merged main commit, it creates an annotated tag and publishes the prerelease only when that commit adds exactly one candidate notes file. It verifies that main still points to the tested commit and that the remote peeled tag matches. Ordinary pushes do not publish.
+
+If publication fails after the tag is pushed, rerun the workflow for the same successful CI event. It accepts only an existing annotated tag pointing to that exact commit and can create the missing release. Never delete, move, or reuse a published tag. If main moved before publication, prepare a new candidate on the new green main commit.
