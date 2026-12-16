@@ -15,6 +15,7 @@
 - A queued, running, failed or unavailable check does not stop unrelated implementation or pushes. Record its run link, error and next action on the issue or pull request. Diagnose failures and rerun only when appropriate.
 - When a local dependency is missing, run the checks that remain available and record the limitation. Never report an unrun check as passing. Resume the affected check when its dependency becomes available.
 - Keep the overall task active while independent authorized work remains. External approvals and credentials restrict only the actions that need them. Use issue-level dependency notes and continue with other work.
+- Do not mark the overall goal blocked for routine check failures, CI delays or missing local tools. Push available fixes and track unresolved checks. Escalate critical security, data-loss or permission risks before the affected action; preserve required merge and release gates.
 
 ## Continuous delivery
 

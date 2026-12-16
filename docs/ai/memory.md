@@ -4,6 +4,8 @@
 
 - Treat pending CI, missing local tools and external approvals as dependencies of the affected action. Continue available work and pushes. Report an overall blocker only after checking that no authorized independent action remains.
 
+- The owner requests uninterrupted progress. Avoid setting the overall goal to blocked for routine CI delays, missing tools, review queues or individual issue dependencies. Reserve escalation for critical risks or a genuine inability to perform any authorized work. Record the affected issue and recovery action, then continue everything else.
+
 - Follow the [CI/CD rules](ci-cd.md) for verification, workflow changes, deployment and release work. Record checks and blockers in the pull request.
 
 - Use Terra with light reasoning as the main agent. Terra owns day-to-day planning, integration, and final verification.

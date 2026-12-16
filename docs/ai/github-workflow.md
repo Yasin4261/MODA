@@ -10,6 +10,8 @@ When a task cannot proceed, update its existing issue with the work completed, t
 
 Continue independent work while a task awaits input, review or CI. Commit and push each coherent change as it is ready. Record pending checks on the pull request and address failures when results become available. Pause only the dependent action. Report a goal-level blocker only when no authorized work can meaningfully proceed without external input.
 
+Avoid changing the overall goal to blocked for routine delays or individual issue dependencies. Escalate critical risks with evidence and a recovery action. Keep unrelated work moving and respect the owner's request for minimal interruptions.
+
 ## Pull requests and releases
 
 1. Start a short-lived branch from current `main`, such as `feat/123-catalog-persistence`, `fix/124-stock-reservation`, or `docs/125-setup`.
