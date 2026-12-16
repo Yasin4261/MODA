@@ -6,6 +6,7 @@ Use the [project brief](project-brief.md) and [open decisions](decisions.md) to 
 | --- | --- |
 | Admin operations, permissions and forecasting | [Admin features](admin.md) |
 | Routes, roles and API delivery sequence | [API plan](api.md) |
+| OpenAPI ownership, compatibility and artifacts | [OpenAPI contracts](openapi.md) |
 | System design and integrations | [Software architecture](architecture.md) |
 | Schema, transactions and migrations | [Database design](database.md) |
 | Identity, seller isolation and payment security | [Security plan](security.md) |

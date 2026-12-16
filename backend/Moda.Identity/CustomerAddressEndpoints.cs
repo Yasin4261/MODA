@@ -15,7 +15,7 @@ public sealed record CustomerAddress(
 
 public static class CustomerAddressEndpoints
 {
-    public static void MapCustomerAddressEndpoints(this WebApplication app)
+    public static void MapCustomerAddressEndpoints(this IEndpointRouteBuilder app)
     {
         var customer = app.MapGroup("/api/v1/customer/addresses")
             .RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Customer));

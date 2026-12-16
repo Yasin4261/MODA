@@ -10,6 +10,7 @@ var migrationOnly = args.Contains("--migrate", StringComparer.Ordinal);
 if (migrationOnly && (args.Length != 1 || args[0] != "--migrate"))
     throw new ArgumentException("--migrate must be the only command-line argument.");
 var builder = WebApplication.CreateBuilder(migrationOnly ? Array.Empty<string>() : args);
+Moda.Infrastructure.ContractOpenApi.Add(builder.Services, gateway: false);
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
 var isDevelopment = builder.Environment.IsDevelopment();
@@ -63,6 +64,8 @@ builder.Services.AddHttpClient<ICheckoutCampaignReader, CheckoutCampaignReader>(
 builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 var serviceKeyBytes = Encoding.UTF8.GetBytes(serviceKey);
 var app = builder.Build();
+Moda.Infrastructure.ContractOpenApi.Map(app);
+var contractRoutes = app.MapGroup("").WithMetadata(new Moda.Infrastructure.ContractAudience("internal"));
 var databaseSource = app.Services.GetRequiredService<NpgsqlDataSource>();
 if (isDevelopment)
     await Migrations.Apply(databaseSource);
@@ -100,30 +103,30 @@ app.Use(async (context, next) =>
 });
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/ready");
-app.MapPost("/internal/v1/sellers/{sellerId}/share-links", async (string sellerId, ShareLinkCreateRequest input,
+contractRoutes.MapPost("/internal/v1/sellers/{sellerId}/share-links", async (string sellerId, ShareLinkCreateRequest input,
     PromotionApplication promotions, CancellationToken cancellationToken) =>
 {
     var created = await promotions.CreateAsync(sellerId, input, cancellationToken);
     return created is null ? Results.NotFound(new { code = "share_offer_unavailable" }) : Results.Created($"/internal/v1/sellers/{sellerId}/share-links/{created.Id:D}", created);
 });
-app.MapGet("/internal/v1/sellers/{sellerId}/share-links", async (string sellerId, string? cursor,
+contractRoutes.MapGet("/internal/v1/sellers/{sellerId}/share-links", async (string sellerId, string? cursor,
     PromotionApplication promotions, CancellationToken cancellationToken) =>
     !PromotionStore.IsValidCursor(cursor)
         ? Results.BadRequest(new { code = "invalid_cursor" })
         : Results.Ok(await promotions.ReadSellerAsync(sellerId, cursor, cancellationToken)));
-app.MapPost("/internal/v1/sellers/{sellerId}/share-links/{id:guid}/revoke", async (string sellerId, Guid id,
+contractRoutes.MapPost("/internal/v1/sellers/{sellerId}/share-links/{id:guid}/revoke", async (string sellerId, Guid id,
     PromotionApplication promotions, CancellationToken cancellationToken) =>
     await promotions.RevokeAsync(sellerId, id, cancellationToken) ? Results.NoContent() : Results.NotFound());
-app.MapPost("/internal/v1/share-links/views", async (ShareLinkViewRequest input,
+contractRoutes.MapPost("/internal/v1/share-links/views", async (ShareLinkViewRequest input,
     PromotionApplication promotions, CancellationToken cancellationToken) =>
     Results.Ok(new { counted = await promotions.RecordPageLoadAsync(input, cancellationToken) }));
-app.MapPost("/internal/v1/share-links/resolve", async (ShareLinkResolveRequest input,
+contractRoutes.MapPost("/internal/v1/share-links/resolve", async (ShareLinkResolveRequest input,
     PromotionApplication promotions, CancellationToken cancellationToken) =>
     Results.Ok(await promotions.ResolveAsync(input, cancellationToken)));
-app.MapPost("/internal/v1/share-links/interactions/size-selection", async (CampaignInteractionRequest input,
+contractRoutes.MapPost("/internal/v1/share-links/interactions/size-selection", async (CampaignInteractionRequest input,
     PromotionApplication promotions, CancellationToken cancellationToken) =>
     Results.Ok(new { counted = await promotions.RecordInteractionAsync(input, "size-selection", cancellationToken) }));
-app.MapPost("/internal/v1/share-links/interactions/measurement-guide-open", async (CampaignInteractionRequest input,
+contractRoutes.MapPost("/internal/v1/share-links/interactions/measurement-guide-open", async (CampaignInteractionRequest input,
     PromotionApplication promotions, CancellationToken cancellationToken) =>
     Results.Ok(new { counted = await promotions.RecordInteractionAsync(input, "measurement-guide-open", cancellationToken) }));
 static async Task RequireMigrationHistoryAsync(NpgsqlDataSource database, string historyTable)

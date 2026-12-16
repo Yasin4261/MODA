@@ -21,6 +21,7 @@ var migrationOnly = args.Contains("--migrate", StringComparer.Ordinal);
 if (migrationOnly && (args.Length != 1 || args[0] != "--migrate"))
     throw new ArgumentException("--migrate must be the only command-line argument.");
 var builder = WebApplication.CreateBuilder(migrationOnly ? Array.Empty<string>() : args);
+Moda.Infrastructure.ContractOpenApi.Add(builder.Services, gateway: false);
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
 var isDevelopment = builder.Environment.IsDevelopment();
@@ -182,6 +183,9 @@ builder.Services.AddRateLimiter(options =>
 });
 
 var app = builder.Build();
+Moda.Infrastructure.ContractOpenApi.Map(app);
+var contractRoutes = app.MapGroup("").WithMetadata(new Moda.Infrastructure.ContractAudience("internal"));
+
 var databaseSource = app.Services.GetRequiredService<NpgsqlDataSource>();
 if (isDevelopment)
     await IdentityMigrations.Apply(databaseSource);
@@ -226,9 +230,9 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/ready");
-app.MapIdentityCustomerAdminEndpoints();
+contractRoutes.MapIdentityCustomerAdminEndpoints();
 
-app.MapPost("/api/v1/auth/customers/register", async (
+contractRoutes.MapPost("/api/v1/auth/customers/register", async (
     CustomerRegistration input,
     ModaIdentityDbContext database,
     UserManager<ModaUser> users,
@@ -257,7 +261,7 @@ app.MapPost("/api/v1/auth/customers/register", async (
     });
 }).RequireRateLimiting("auth");
 
-app.MapPost("/api/v1/auth/sellers/register", async (
+contractRoutes.MapPost("/api/v1/auth/sellers/register", async (
     SellerRegistration input,
     ModaIdentityDbContext database,
     UserManager<ModaUser> users,
@@ -333,8 +337,8 @@ app.MapPost("/api/v1/auth/sellers/register", async (
     });
 }).RequireRateLimiting("auth");
 
-app.MapPost("/api/v1/auth/login", LoginAsync).RequireRateLimiting("auth");
-app.MapPost("/api/v1/session", async (
+contractRoutes.MapPost("/api/v1/auth/login", LoginAsync).RequireRateLimiting("auth");
+contractRoutes.MapPost("/api/v1/session", async (
     LegacyLogin input,
     HttpContext context,
     UserManager<ModaUser> users,
@@ -351,7 +355,7 @@ app.MapPost("/api/v1/session", async (
     return await CompletePasswordLoginAsync(user, context, users, signIn, database, app.Configuration);
 }).RequireRateLimiting("auth");
 
-app.MapPost("/api/v1/auth/mfa/enrollment", async (
+contractRoutes.MapPost("/api/v1/auth/mfa/enrollment", async (
     HttpContext context,
     ModaIdentityDbContext database,
     IDataProtectionProvider dataProtection,
@@ -394,7 +398,7 @@ app.MapPost("/api/v1/auth/mfa/enrollment", async (
     });
 }).RequireRateLimiting("auth");
 
-app.MapPut("/api/v1/auth/mfa/enrollment", async (
+contractRoutes.MapPut("/api/v1/auth/mfa/enrollment", async (
     MfaEnrollmentConfirmation input,
     HttpContext context,
     ModaIdentityDbContext database,
@@ -513,7 +517,7 @@ app.MapPut("/api/v1/auth/mfa/enrollment", async (
     return session is null ? Results.Forbid() : Results.Ok(new { session, recoveryCodes });
 }).RequireRateLimiting("auth");
 
-app.MapPost("/api/v1/auth/mfa/challenge", async (
+contractRoutes.MapPost("/api/v1/auth/mfa/challenge", async (
     MfaChallengeResponse input,
     HttpContext context,
     ModaIdentityDbContext database,
@@ -578,7 +582,7 @@ app.MapPost("/api/v1/auth/mfa/challenge", async (
     return session is null ? Results.Forbid() : Results.Ok(session);
 }).RequireRateLimiting("auth");
 
-app.MapPost("/api/v1/auth/mfa/change", async (
+contractRoutes.MapPost("/api/v1/auth/mfa/change", async (
     MfaChallengeResponse input,
     HttpContext context,
     ModaIdentityDbContext database,
@@ -621,18 +625,18 @@ app.MapPost("/api/v1/auth/mfa/change", async (
     return Results.Ok(new { enrollmentRequired = true });
 }).RequireAuthorization().RequireRateLimiting("auth");
 
-app.MapGet("/api/v1/session", async (ClaimsPrincipal principal, ModaIdentityDbContext database,
+contractRoutes.MapGet("/api/v1/session", async (ClaimsPrincipal principal, ModaIdentityDbContext database,
     UserManager<ModaUser> users, CancellationToken cancellationToken) =>
     Results.Ok(await BuildSessionAsync(principal, database, users, cancellationToken)));
 
-app.MapGet("/api/v1/auth/session", async (ClaimsPrincipal principal, ModaIdentityDbContext database,
+contractRoutes.MapGet("/api/v1/auth/session", async (ClaimsPrincipal principal, ModaIdentityDbContext database,
     UserManager<ModaUser> users, CancellationToken cancellationToken) =>
     Results.Ok(await BuildSessionAsync(principal, database, users, cancellationToken)));
 
-app.MapPost("/api/v1/auth/logout", LogoutAsync);
-app.MapDelete("/api/v1/session", LogoutAsync);
+contractRoutes.MapPost("/api/v1/auth/logout", LogoutAsync);
+contractRoutes.MapDelete("/api/v1/session", LogoutAsync);
 
-app.MapPost("/api/v1/auth/email/verify", async (
+contractRoutes.MapPost("/api/v1/auth/email/verify", async (
     VerifyEmail input,
     UserManager<ModaUser> users) =>
 {
@@ -643,7 +647,7 @@ app.MapPost("/api/v1/auth/email/verify", async (
     return result.Succeeded ? Results.NoContent() : Results.BadRequest();
 }).RequireRateLimiting("auth");
 
-app.MapPost("/api/v1/auth/email/resend", async (
+contractRoutes.MapPost("/api/v1/auth/email/resend", async (
     EmailInput input,
     UserManager<ModaUser> users,
     IAccountEmailDelivery email,
@@ -663,7 +667,7 @@ app.MapPost("/api/v1/auth/email/resend", async (
     return Results.Accepted(value: new { message = "If the account exists, an email will be sent." });
 }).RequireRateLimiting("auth");
 
-app.MapPost("/api/v1/auth/password/forgot", async (
+contractRoutes.MapPost("/api/v1/auth/password/forgot", async (
     EmailInput input,
     UserManager<ModaUser> users,
     IAccountEmailDelivery email,
@@ -685,7 +689,7 @@ app.MapPost("/api/v1/auth/password/forgot", async (
     return Results.Accepted(value: new { message = "If the account exists, an email will be sent." });
 }).RequireRateLimiting("auth");
 
-app.MapPost("/api/v1/auth/password/reset", async (
+contractRoutes.MapPost("/api/v1/auth/password/reset", async (
     ResetPassword input,
     UserManager<ModaUser> users,
     ModaIdentityDbContext database,
@@ -704,7 +708,7 @@ app.MapPost("/api/v1/auth/password/reset", async (
     return Results.NoContent();
 }).RequireRateLimiting("auth");
 
-app.MapGet("/api/v1/sellers", async (ModaIdentityDbContext database) =>
+contractRoutes.MapGet("/api/v1/sellers", async (ModaIdentityDbContext database) =>
 {
     var items = await database.Sellers.AsNoTracking()
         .Where(x => x.Status == SellerStatuses.Approved)
@@ -714,7 +718,7 @@ app.MapGet("/api/v1/sellers", async (ModaIdentityDbContext database) =>
     return Results.Ok(new { items });
 });
 
-app.MapGet("/api/v1/sellers/{slug}", async (string slug, ModaIdentityDbContext database) =>
+contractRoutes.MapGet("/api/v1/sellers/{slug}", async (string slug, ModaIdentityDbContext database) =>
 {
     var seller = await database.Sellers.AsNoTracking()
         .Where(x => x.Status == SellerStatuses.Approved && x.Slug == slug)
@@ -723,7 +727,7 @@ app.MapGet("/api/v1/sellers/{slug}", async (string slug, ModaIdentityDbContext d
     return seller is null ? Results.NotFound() : Results.Ok(seller);
 });
 
-app.MapGet("/api/v1/admin/seller-applications", async (
+contractRoutes.MapGet("/api/v1/admin/seller-applications", async (
     string? status,
     int? limit,
     ClaimsPrincipal principal,
@@ -768,7 +772,7 @@ app.MapGet("/api/v1/admin/seller-applications", async (
     return Results.Ok(new { items });
 }).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin));
 
-app.MapGet("/api/v1/admin/seller-applications/{applicationId:guid}", async (
+contractRoutes.MapGet("/api/v1/admin/seller-applications/{applicationId:guid}", async (
     Guid applicationId,
     ClaimsPrincipal principal,
     HttpContext context,
@@ -797,7 +801,7 @@ app.MapGet("/api/v1/admin/seller-applications/{applicationId:guid}", async (
     return Results.Ok(item);
 }).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin));
 
-app.MapGet("/api/v1/admin/sellers/{sellerId}", async (
+contractRoutes.MapGet("/api/v1/admin/sellers/{sellerId}", async (
     string sellerId,
     ClaimsPrincipal principal,
     HttpContext context,
@@ -818,7 +822,7 @@ app.MapGet("/api/v1/admin/sellers/{sellerId}", async (
         seller.SuspensionReason, seller.CreatedAt, seller.SuspendedAt));
 }).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin));
 
-app.MapPost("/api/v1/admin/seller-applications/{applicationId:guid}/decisions", async (
+contractRoutes.MapPost("/api/v1/admin/seller-applications/{applicationId:guid}/decisions", async (
     Guid applicationId,
     SellerDecision input,
     ClaimsPrincipal principal,
@@ -937,7 +941,7 @@ app.MapPost("/api/v1/admin/seller-applications/{applicationId:guid}/decisions", 
     return Results.NoContent();
 }).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin));
 
-app.MapPost("/api/v1/admin/sellers/{sellerId}/suspension", async (
+contractRoutes.MapPost("/api/v1/admin/sellers/{sellerId}/suspension", async (
     string sellerId,
     SellerReason input,
     ClaimsPrincipal principal,
@@ -990,7 +994,7 @@ app.MapPost("/api/v1/admin/sellers/{sellerId}/suspension", async (
     return Results.NoContent();
 }).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin));
 
-app.MapPost("/api/v1/admin/sellers/{sellerId}/reactivation", async (
+contractRoutes.MapPost("/api/v1/admin/sellers/{sellerId}/reactivation", async (
     string sellerId,
     SellerReason input,
     ClaimsPrincipal principal,
@@ -1053,7 +1057,7 @@ app.MapPost("/api/v1/admin/sellers/{sellerId}/reactivation", async (
     return Results.NoContent();
 }).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin));
 
-app.MapGet("/api/v1/admin/accounts/{targetUserId}/grants", async (
+contractRoutes.MapGet("/api/v1/admin/accounts/{targetUserId}/grants", async (
     string targetUserId,
     ClaimsPrincipal principal,
     HttpContext context,
@@ -1077,7 +1081,7 @@ app.MapGet("/api/v1/admin/accounts/{targetUserId}/grants", async (
         .Select(x => new AdminGrantView(x.Id, x.Capability, x.ScopeType, x.ScopeId, x.Reason, x.GrantedByUserId, x.GrantedAt)) });
 }).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin));
 
-app.MapPut("/api/v1/admin/accounts/{targetUserId}/grants", async (
+contractRoutes.MapPut("/api/v1/admin/accounts/{targetUserId}/grants", async (
     string targetUserId,
     AdminGrantUpdate input,
     ClaimsPrincipal principal,
@@ -1236,7 +1240,7 @@ app.MapPut("/api/v1/admin/accounts/{targetUserId}/grants", async (
     }
 }).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin));
 
-app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery", async (
+contractRoutes.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery", async (
     string targetUserId,
     MfaRecoveryRequestInput input,
     ClaimsPrincipal principal,
@@ -1366,7 +1370,7 @@ app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery", async (
     return Results.Accepted(value: new { recoveryRequestId = recoveryRequest.Id, expiresAt = recoveryRequest.ExpiresAt });
 }).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin)).RequireRateLimiting("auth");
 
-app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery/{recoveryRequestId:guid}/complete", async (
+contractRoutes.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery/{recoveryRequestId:guid}/complete", async (
     string targetUserId,
     Guid recoveryRequestId,
     MfaRecoveryCompletionInput input,
@@ -1529,7 +1533,7 @@ app.MapPost("/api/v1/admin/accounts/{targetUserId}/mfa-recovery/{recoveryRequest
     }
 }).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin)).RequireRateLimiting("auth");
 
-app.MapGet("/api/v1/admin/audit-events", async (
+contractRoutes.MapGet("/api/v1/admin/audit-events", async (
     string? actorUserId,
     string? action,
     string? targetType,
@@ -1607,7 +1611,7 @@ app.MapGet("/api/v1/admin/audit-events", async (
     return Results.Ok(new { service = "identity", items = events, nextCursor });
 }).RequireAuthorization(policy => policy.RequireRole(IdentityRoles.Admin));
 
-app.MapPost("/internal/sessions/validate", async (
+contractRoutes.MapPost("/internal/sessions/validate", async (
     HttpContext context,
     ClaimsPrincipal principal,
     ModaIdentityDbContext database,
@@ -1619,7 +1623,7 @@ app.MapPost("/internal/sessions/validate", async (
     return dto.Role is null ? Results.Unauthorized() : Results.Ok(dto);
 });
 
-app.MapPost("/internal/sellers/active", async (SellerIdsInput input, ModaIdentityDbContext database) =>
+contractRoutes.MapPost("/internal/sellers/active", async (SellerIdsInput input, ModaIdentityDbContext database) =>
 {
     if (input.Ids is null || input.Ids.Length > 500 || input.Ids.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 64))
         return Results.BadRequest();
@@ -1630,7 +1634,7 @@ app.MapPost("/internal/sellers/active", async (SellerIdsInput input, ModaIdentit
     return Results.Ok(new { ids = activeIds });
 });
 
-app.MapCustomerAddressEndpoints();
+contractRoutes.MapCustomerAddressEndpoints();
 static async Task RequireMigrationHistoryAsync(NpgsqlDataSource database, string historyTable)
 {
     if (string.IsNullOrWhiteSpace(historyTable) ||
