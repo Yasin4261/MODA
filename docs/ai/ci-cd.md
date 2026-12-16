@@ -8,6 +8,7 @@
 - Keep CI fixtures synthetic and credentials isolated. Never commit secrets or expose production credentials to pull-request jobs. Preserve least-privilege workflow permissions and clean up test stacks and volumes only when they are isolated test resources.
 - Keep failure diagnostics useful without exposing secrets. Preserve readiness failure-injection isolation and the separate short checkout and longer payment reservation windows documented in [delivery](delivery.md).
 - When changing a workflow, validate its configuration and exercise the affected paths. Document any checks that could not run and why.
+- Push coherent commits as they are ready while CI runs. Track pending checks on the pull request, continue independent work, and fix reported failures in follow-up commits. Required checks still apply before merging or releasing.
 
 ## Continuous delivery
 

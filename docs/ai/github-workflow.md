@@ -4,6 +4,14 @@ Follow the [CI/CD rules](ci-cd.md) for verification, deployment and recovery pra
 
 Use GitHub Issues to track feature scope, acceptance examples, and decisions. Keep implementation notes and test results on the linked pull request.
 
+## Blocked issue handling
+
+When a task cannot proceed, update its existing issue with the work completed, the exact missing input or dependency, who can provide it, and the next action once it arrives. Link related issues and create a new issue for a distinct problem without duplicating existing reports. Keep secrets and personal data out of issue comments.
+
+Continue independent work while a task awaits input, review or CI. Commit and push each coherent change as it is ready. Record pending checks on the pull request and address failures when results become available. Pause only the dependent action. Report a goal-level blocker only when no authorized work can meaningfully proceed without external input.
+
+## Pull requests and releases
+
 1. Start a short-lived branch from current `main`, such as `feat/123-catalog-persistence`, `fix/124-stock-reservation`, or `docs/125-setup`.
 2. Commit cohesive changes. Include related tests, migration notes and documentation in the same pull request. Update the README for setup and operational changes, or the relevant plan for architecture and workflow changes.
 3. Open a pull request against `main` and link the issue. Run the affected checks locally and wait for GitHub Actions. Require a pull request and the Compose build and smoke check on `main` when configuring repository rules.

@@ -1,5 +1,7 @@
 # MODA AI memory
 
+- Record work that cannot proceed in its GitHub issue with the specific dependency, evidence needed, responsible role and next action. Keep working on independent tasks and push each coherent change as it is ready. Follow [issue handling](github-workflow.md#blocked-issue-handling).
+
 - Follow the [CI/CD rules](ci-cd.md) for verification, workflow changes, deployment and release work. Record checks and blockers in the pull request.
 
 - Use Terra with light reasoning as the main agent. Terra owns day-to-day planning, integration, and final verification.
