@@ -26,8 +26,12 @@ public sealed class EmailPrivacyTests
 
         Assert.Equal(4, logger.Messages.Count);
         var output = string.Join("\n", logger.Messages);
+        var structuredOutput = string.Join("\n", logger.StructuredValues);
         foreach (var secret in new[] { recipient, link, code, caseReference, "Private Name" })
+        {
             Assert.DoesNotContain(secret, output);
+            Assert.DoesNotContain(secret, structuredOutput);
+        }
         Assert.Contains("identity_email_verification", output);
         Assert.Contains("identity_password_reset", output);
         Assert.Contains("identity_mfa_recovery_challenge", output);
@@ -37,10 +41,18 @@ public sealed class EmailPrivacyTests
     private sealed class RecordingLogger : ILogger<AccountEmailDelivery>
     {
         public List<string> Messages { get; } = [];
+        public List<string> StructuredValues { get; } = [];
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
-            Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
+            Func<TState, Exception?, string> formatter)
+        {
+            Messages.Add(formatter(state, exception));
+            if (state is IEnumerable<KeyValuePair<string, object?>> values)
+                StructuredValues.AddRange(values.Select(value => $"{value.Key}={value.Value}"));
+            if (exception is not null)
+                StructuredValues.Add(exception.ToString());
+        }
     }
 
     private sealed class DevelopmentEnvironment : IWebHostEnvironment
