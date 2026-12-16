@@ -16,6 +16,9 @@ internal static class ModaTelemetry
         Activity.DefaultIdFormat = ActivityIdFormat.W3C;
         Activity.ForceDefaultIdFormat = true;
         Sdk.SetDefaultTextMapPropagator(new TraceParentOnlyPropagator());
+        var runtimePropagator = new TraceParentOnlyDistributedContextPropagator();
+        DistributedContextPropagator.Current = runtimePropagator;
+        builder.Services.AddSingleton<DistributedContextPropagator>(runtimePropagator);
 
         var traceRatio = ReadTraceRatio(builder.Configuration["MODA_TELEMETRY_TRACE_RATIO"]);
         var endpoint = builder.Configuration[OtlpEndpointSetting];
@@ -201,4 +204,32 @@ public sealed class TraceParentOnlyPropagator : TextMapPropagator
 
     private static ActivityContext WithoutTraceState(ActivityContext context) =>
         new(context.TraceId, context.SpanId, context.TraceFlags, traceState: null, context.IsRemote);
+}
+
+public sealed class TraceParentOnlyDistributedContextPropagator : DistributedContextPropagator
+{
+    private static readonly DistributedContextPropagator Inner = CreateDefaultPropagator();
+    private static readonly IReadOnlyCollection<string> PropagationFields = Array.AsReadOnly(new[] { "traceparent" });
+
+    public override IReadOnlyCollection<string> Fields => PropagationFields;
+
+    public override void Inject(Activity? activity, object? carrier, PropagatorSetterCallback? setter)
+    {
+        if (setter is null) return;
+        Inner.Inject(activity, carrier, (target, field, value) =>
+        {
+            if (string.Equals(field, "traceparent", StringComparison.OrdinalIgnoreCase))
+                setter(target, field, value);
+        });
+    }
+
+    public override void ExtractTraceIdAndState(
+        object? carrier, PropagatorGetterCallback? getter, out string? traceId, out string? traceState)
+    {
+        Inner.ExtractTraceIdAndState(carrier, getter, out traceId, out _);
+        traceState = null;
+    }
+
+    public override IEnumerable<KeyValuePair<string, string?>>? ExtractBaggage(
+        object? carrier, PropagatorGetterCallback? getter) => null;
 }

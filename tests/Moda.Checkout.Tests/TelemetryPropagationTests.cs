@@ -52,3 +52,77 @@ public sealed class TelemetryPropagationTests
         Assert.Null(extracted.ActivityContext.TraceState);
     }
 }
+
+[CollectionDefinition("Runtime propagation", DisableParallelization = true)]
+public sealed class RuntimePropagationCollection { }
+
+[Collection("Runtime propagation")]
+public sealed class RuntimePropagationTests
+{
+    [Fact]
+    public void Runtime_extraction_discards_baggage_and_tracestate()
+    {
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["traceparent"] = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00",
+            ["tracestate"] = "vendor=private-state",
+            ["baggage"] = "secret=private-baggage",
+        };
+        static void GetHeader(object? carrier, string field, out string? value, out IEnumerable<string>? values)
+        {
+            values = null;
+            value = ((Dictionary<string, string>)carrier!).GetValueOrDefault(field);
+        }
+
+        var propagator = new global::TraceParentOnlyDistributedContextPropagator();
+        propagator.ExtractTraceIdAndState(headers, GetHeader, out var traceParent, out var traceState);
+        Assert.Equal(headers["traceparent"], traceParent);
+        Assert.Null(traceState);
+        Assert.Null(propagator.ExtractBaggage(headers, GetHeader));
+    }
+
+    [Fact]
+    public async Task HttpClient_runtime_propagation_sends_only_traceparent()
+    {
+        var previous = DistributedContextPropagator.Current;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            DistributedContextPropagator.Current = new global::TraceParentOnlyDistributedContextPropagator();
+            var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            async Task<string> ReceiveAsync()
+            {
+                using var client = await listener.AcceptTcpClientAsync(timeout.Token);
+                using var stream = client.GetStream();
+                using var reader = new StreamReader(stream, System.Text.Encoding.ASCII, false, 1024, leaveOpen: true);
+                var lines = new List<string>();
+                while (await reader.ReadLineAsync(timeout.Token) is { Length: > 0 } line)
+                    lines.Add(line);
+                await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), timeout.Token);
+                return string.Join("\n", lines);
+            }
+
+            var received = ReceiveAsync();
+            using var activity = new Activity("loopback").SetIdFormat(ActivityIdFormat.W3C).Start();
+            activity.TraceStateString = "vendor=private-state";
+            activity.AddBaggage("secret", "private-baggage");
+            using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+            using var response = await http.GetAsync($"http://127.0.0.1:{port}/", timeout.Token);
+            response.EnsureSuccessStatusCode();
+            var request = await received;
+            Assert.Contains("traceparent:", request, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("tracestate:", request, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("baggage:", request, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("private-state", request);
+            Assert.DoesNotContain("private-baggage", request);
+        }
+        finally
+        {
+            DistributedContextPropagator.Current = previous;
+            listener.Stop();
+        }
+    }
+}

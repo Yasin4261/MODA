@@ -75,17 +75,67 @@ if [ "$status" != "404" ]; then
   exit 1
 fi
 
+# Create a fresh product and reservation after the collector starts.
+probe_slug="telemetry-${RANDOM}-${RANDOM}"
+"${telemetry_compose[@]}" run --rm -e MODA_TEST_SLUG="$probe_slug" --entrypoint node catalog-test journey.mjs telemetry-fixture
+if ! probe_output="$("${telemetry_compose[@]}" run --rm -e MODA_TEST_SLUG="$probe_slug" -e MODA_TELEMETRY_WORKER_PROBE=1 --entrypoint node catalog-test checkout.mjs)"; then
+  printf 'Synthetic telemetry checkout failed.\n' >&2
+  exit 1
+fi
+probe_order_id="$(printf '%s\n' "$probe_output" | sed -n 's/^TELEMETRY_ORDER_ID=//p')"
+if ! [[ "$probe_order_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+  printf 'Synthetic telemetry checkout did not return one order ID.\n' >&2
+  exit 1
+fi
+
 traceparents="$("${telemetry_compose[@]}" exec -T checkout-db psql -U checkout -d checkout -Atc \
-  "SELECT count(*) FROM reservation_commands WHERE traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'")"
+  "SELECT count(*) FROM reservation_commands WHERE order_id = '$probe_order_id' AND traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'")"
+if ! [[ "$traceparents" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'No valid W3C traceparent was found on the synthetic reservation command.\n' >&2
+  exit 1
+fi
+
+signals=('moda-api' 'http.server.request.duration' 'HTTP server request' \
+  'moda.checkout.reservation.work.count' 'moda.checkout.reservation.work.duration' 'Background work')
+for attempt in {1..30}; do
+  "${telemetry_compose[@]}" logs --no-color otel-collector > "$collector_log"
+  missing=()
+  for signal in "${signals[@]}"; do
+    if ! grep -Fq "$signal" "$collector_log"; then missing+=("$signal"); fi
+  done
+  if ((${#missing[@]} == 0)); then break; fi
+  sleep 1
+done
+if ((${#missing[@]} != 0)); then
+  printf 'Collector did not receive expected signal %s after 30 seconds.\n' "${missing[@]}" >&2
+  exit 1
+fi
+for sentinel in "$path_sentinel" "$email_sentinel" "$payment_sentinel" "$campaign_sentinel" "$tracestate_sentinel" "$header_sentinel" "$body_sentinel"; do
+  if grep -Fq "$sentinel" "$collector_log"; then
+    printf 'Telemetry export included a synthetic privacy sentinel.\n' >&2
+    exit 1
+  fi
+done
+printf 'Opt-in OTLP telemetry exported; default Compose stayed off and privacy sentinels were absent.\n'
+")"
 if ! [[ "$traceparents" =~ ^[1-9][0-9]*$ ]]; then
   printf 'No valid W3C traceparent was found on a persisted reservation command.\n' >&2
   exit 1
 fi
 
-sleep 6
-"${telemetry_compose[@]}" logs --no-color otel-collector > "$collector_log"
-if ! grep -Fq 'moda-api' "$collector_log" || ! grep -Fq 'http.server.request.duration' "$collector_log" || ! grep -Fq 'HTTP server request' "$collector_log" || ! grep -Fq 'moda.checkout.reservation.work.count' "$collector_log" || ! grep -Fq 'moda.checkout.reservation.work.duration' "$collector_log" || ! grep -Fq 'Background work' "$collector_log"; then
-  printf 'The opt-in collector did not receive expected HTTP or Checkout worker telemetry.\n' >&2
+signals=('moda-api' 'http.server.request.duration' 'HTTP server request' \
+  'moda.checkout.reservation.work.count' 'moda.checkout.reservation.work.duration' 'Background work')
+for attempt in {1..30}; do
+  "${telemetry_compose[@]}" logs --no-color otel-collector > "$collector_log"
+  missing=()
+  for signal in "${signals[@]}"; do
+    if ! grep -Fq "$signal" "$collector_log"; then missing+=("$signal"); fi
+  done
+  if ((${#missing[@]} == 0)); then break; fi
+  sleep 1
+done
+if ((${#missing[@]} != 0)); then
+  printf 'Collector did not receive expected signal %s after 30 seconds.\n' "${missing[@]}" >&2
   exit 1
 fi
 for sentinel in "$path_sentinel" "$email_sentinel" "$payment_sentinel" "$campaign_sentinel" "$tracestate_sentinel" "$header_sentinel" "$body_sentinel"; do

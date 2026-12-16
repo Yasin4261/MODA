@@ -14,7 +14,7 @@ The overlay points services at the collector on the internal Compose network and
 
 For another OTLP destination, set `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_PROTOCOL` (usually `grpc` or `http/protobuf`) in the service environment. Use `OTEL_EXPORTER_OTLP_HEADERS` or the provider's secret mechanism for authentication; never put credentials in the endpoint URL, repository, or an issue. A Collector can also receive OTLP and apply routing, filtering, and retry policy before forwarding data. Export to a non-local destination only when an operator configures it.
 
-`MODA_TELEMETRY_TRACE_RATIO` is a finite value from `0` to `1`; the default is `0.05`. The ratio sampler bases decisions on the trace ID and ignores a remote parent's sampled flag. Use `1` only for short local diagnostics. A dedicated propagator extracts and injects only W3C `traceparent` over HTTP, with `tracestate` filtered out even when sampling is off. Activity `tracestate` is also cleared at start/end as defense in depth; baggage and vendor state are not propagated.
+`MODA_TELEMETRY_TRACE_RATIO` is a finite value from `0` to `1`; the default is `0.05`. The ratio sampler bases decisions on the trace ID and ignores a remote parent's sampled flag. Use `1` only for short local diagnostics. Both OpenTelemetry and the .NET runtime use a `traceparent` only propagator. Incoming and outgoing baggage and `tracestate` are discarded even when sampling is off. Activity `tracestate` is also cleared at start and end as defense in depth.
 
 ## Signals and privacy
 
@@ -43,4 +43,4 @@ Set numeric thresholds, routing, and an on-call owner after pilot traffic and su
 
 ## Verification
 
-CI runs `tests/telemetry-safety.sh`. It verifies default Compose has no exporter/collector, the opt-in collector has no published port, OTLP metrics reach it, persisted reservation trace context is valid, and synthetic URL/query/header/body/`tracestate` sentinels are absent from exported telemetry. The Checkout service tests verify that an unsampled outbound context injects only `traceparent`.
+CI runs `tests/telemetry-safety.sh`. It verifies default Compose has no exporter/collector, the opt-in collector has no published port, OTLP metrics reach it, persisted reservation trace context is valid, and synthetic URL/query/header/body/`tracestate` sentinels are absent from exported telemetry. The Checkout service tests verify extraction and a real loopback HTTP request with baggage and `tracestate` present. The Compose check creates a fresh synthetic checkout after the collector starts, then waits for each expected signal.

@@ -347,6 +347,21 @@ try {
     await editor.getByRole('button', { name: button }).click()
     assert.ok((await response).ok())
   }
+  if (process.argv[2] === 'telemetry-fixture') {
+    const admin = await login('admin')
+    const seller = await login('deniz')
+    try {
+      const response = await admin.request.post('/api/v1/admin/products', { headers, data: {
+        slug, name, category: 'Clothing', sizes: ['M'], reason: 'Create synthetic telemetry worker fixture',
+      } })
+      assert.equal(response.status(), 201, 'create the synthetic telemetry product')
+      await saveOffer(seller, '750', '3', 'Add offer')
+    } finally {
+      await admin.close()
+      await seller.close()
+    }
+    return
+  }
   if (routeMatrixOnly) {
     await verifyStorefrontRoutes()
     console.log('Verified storefront route matrix:', process.argv[2])
