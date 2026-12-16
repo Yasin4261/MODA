@@ -1,0 +1,105 @@
+name: Release candidate
+
+on:
+  pull_request:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate release planning
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/release-candidate.sh
+          bash -n tests/release-candidate.sh
+          bash tests/release-candidate.sh
+          shopt -s nullglob
+          for file in docs/releases/*.md; do
+            tag="${file##*/}"
+            tag="${tag%.md}"
+            bash scripts/release-candidate.sh validate "$tag" "$file"
+          done
+
+  plan:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check for an explicit candidate
+        id: plan
+        shell: bash
+        env:
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          tag="$(bash scripts/release-candidate.sh plan "$RELEASE_SHA")"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: plan
+    if: needs.plan.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: moda-release-candidate
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - name: Publish an explicitly prepared candidate
+        shell: bash
+        env:
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(bash scripts/release-candidate.sh plan "$RELEASE_SHA")"
+          [[ "$tag" == "$RELEASE_TAG" && -n "$tag" ]] ||
+            { echo "Release plan changed." >&2; exit 1; }
+          main_sha="$(git ls-remote origin refs/heads/main | cut -f1)"
+          [[ "$main_sha" == "$RELEASE_SHA" ]] || { echo "Main moved; prepare a new candidate." >&2; exit 1; }
+          remote_tag="$(git ls-remote --tags origin "refs/tags/$tag")"
+          if [[ -n "$remote_tag" ]]; then
+            git fetch --no-tags origin "refs/tags/$tag"
+            [[ "$(git cat-file -t FETCH_HEAD)" == tag ]] || { echo "Existing tag is not annotated." >&2; exit 1; }
+            [[ "$(git rev-parse 'FETCH_HEAD^{}')" == "$RELEASE_SHA" ]] ||
+              { echo "Existing tag points elsewhere; it will not be changed." >&2; exit 1; }
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git tag -a "$tag" "$RELEASE_SHA" -m "MODA $tag"
+            git push origin "refs/tags/$tag"
+          fi
+          peeled="$(git ls-remote origin "refs/tags/$tag^{}" | cut -f1)"
+          [[ "$peeled" == "$RELEASE_SHA" ]] || { echo "Remote tag verification failed." >&2; exit 1; }
+          if ! gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            gh release create "$tag" --verify-tag --prerelease --title "MODA $tag" --notes-file "docs/releases/$tag.md"
+          fi
+          [[ "$(gh release view "$tag" --json tagName,isPrerelease --jq '.tagName + ":" + (.isPrerelease|tostring)')" == "$tag:true" ]] ||
+            { echo "Release verification failed." >&2; exit 1; }
