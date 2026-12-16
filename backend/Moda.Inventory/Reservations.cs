@@ -542,11 +542,16 @@ sealed class ReservationExpiryWorker(IReservations reservations, ILogger<Reserva
             try
             {
                 var expired = await reservations.ExpireDue();
-                if (expired > 0) logger.LogInformation("Expired {ReservationLineCount} inventory reservation lines", expired);
+                if (expired > 0)
+                    logger.LogInformation(
+                        "Inventory reservation lines expired (EventCode={EventCode}, Count={Count}).",
+                        "inventory_reservation_lines_expired", expired);
             }
             catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
             {
-                logger.LogError(exception, "Inventory reservation expiry pass failed");
+                logger.LogError(
+                    "Inventory reservation expiry pass failed (EventCode={EventCode}, ExceptionType={ExceptionType}).",
+                    "inventory_reservation_expiry_pass_failed", exception.GetType().Name);
             }
 
             try { await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken); }

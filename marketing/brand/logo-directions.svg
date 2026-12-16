@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1120" viewBox="0 0 1600 1120" role="img" aria-labelledby="title desc">
+  <title id="title">MODA early logo directions</title>
+  <desc id="desc">Three original concept directions for a MODA marketplace identity. These are unregistered design concepts and have not been cleared for trademark use.</desc>
+  <rect width="1600" height="1120" fill="#F3EFE7"/>
+  <text x="80" y="84" fill="#171614" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="700" letter-spacing="4">MODA / EARLY IDENTITY ROUTES</text>
+  <text x="80" y="136" fill="#625D55" font-family="Arial, Helvetica, sans-serif" font-size="19">Visual directions only · no trademark clearance performed</text>
+  <line x1="80" y1="168" x2="1520" y2="168" stroke="#C9C0B4" stroke-width="2"/>
+
+  <!-- Direction 1 -->
+  <rect x="80" y="215" width="440" height="725" rx="8" fill="#FCFAF6"/>
+  <text x="112" y="265" fill="#8A3B32" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="700" letter-spacing="2">01 / WORDMARK</text>
+  <text x="112" y="311" fill="#171614" font-family="Arial, Helvetica, sans-serif" font-size="16">Typography-led, no stock icon</text>
+  <text x="112" y="500" fill="#111111" font-family="Arial Black, Arial, sans-serif" font-size="104" font-weight="900" letter-spacing="-9">MODA</text>
+  <path d="M115 536 H478" stroke="#171614" stroke-width="2"/>
+  <text x="115" y="579" fill="#171614" font-family="Arial, Helvetica, sans-serif" font-size="17" letter-spacing="3">MULTI-BOUTIQUE MARKETPLACE</text>
+  <text x="112" y="680" fill="#625D55" font-family="Arial, Helvetica, sans-serif" font-size="17">Cleanest and easiest to deploy.</text>
+  <text x="112" y="714" fill="#625D55" font-family="Arial, Helvetica, sans-serif" font-size="17">The name remains the dominant mark.</text>
+  <text x="112" y="865" fill="#8A3B32" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="700" letter-spacing="1.4">LOWER DISTINCTIVENESS</text>
+
+  <!-- Direction 2 -->
+  <rect x="580" y="215" width="440" height="725" rx="8" fill="#FCFAF6"/>
+  <text x="612" y="265" fill="#8A3B32" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="700" letter-spacing="2">02 / WOVEN MONOGRAM</text>
+  <text x="612" y="311" fill="#171614" font-family="Arial, Helvetica, sans-serif" font-size="16">An original M built from two paths</text>
+  <g transform="translate(680 365)" fill="none" stroke="#171614" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 152 V30 Q18 4 42 24 L114 105 L186 24 Q210 4 210 30 V152"/>
+    <path d="M18 106 L83 36 Q97 20 114 39 L179 110" stroke="#8A3B32" stroke-width="10"/>
+  </g>
+  <text x="612" y="610" fill="#111111" font-family="Arial Black, Arial, sans-serif" font-size="76" font-weight="900" letter-spacing="-6">MODA</text>
+  <text x="612" y="680" fill="#625D55" font-family="Arial, Helvetica, sans-serif" font-size="17">A distinct symbol can carry recognition</text>
+  <text x="612" y="714" fill="#625D55" font-family="Arial, Helvetica, sans-serif" font-size="17">across social, app, and seller touchpoints.</text>
+  <text x="612" y="865" fill="#8A3B32" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="700" letter-spacing="1.4">BETTER AS A COMPOSITE MARK</text>
+
+  <!-- Direction 3 -->
+  <rect x="1080" y="215" width="440" height="725" rx="8" fill="#FCFAF6"/>
+  <text x="1112" y="265" fill="#8A3B32" font-family="Arial, Helvetica, sans-serif" font-size="15" font-weight="700" letter-spacing="2">03 / DISCOVERY PORTAL</text>
+  <text x="1112" y="311" fill="#171614" font-family="Arial, Helvetica, sans-serif" font-size="16">A custom doorway / selection symbol</text>
+  <g transform="translate(1218 370)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M15 168 V84 C15 29 52 2 105 2 C158 2 195 29 195 84 V168" stroke="#171614" stroke-width="16"/>
+    <path d="M55 168 V91 C55 60 74 43 105 43 C136 43 155 60 155 91 V168" stroke="#8A3B32" stroke-width="12"/>
+    <path d="M105 86 V168" stroke="#171614" stroke-width="12"/>
+  </g>
+  <text x="1112" y="610" fill="#111111" font-family="Arial Black, Arial, sans-serif" font-size="76" font-weight="900" letter-spacing="-6">MODA</text>
+  <text x="1112" y="680" fill="#625D55" font-family="Arial, Helvetica, sans-serif" font-size="17">Suggests curated entry into many</text>
+  <text x="1112" y="714" fill="#625D55" font-family="Arial, Helvetica, sans-serif" font-size="17">boutiques; avoid a generic bag or hanger.</text>
+  <text x="1112" y="865" fill="#8A3B32" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="700" letter-spacing="1.4">NEEDS SIMILARITY SEARCH</text>
+
+  <line x1="80" y1="982" x2="1520" y2="982" stroke="#C9C0B4" stroke-width="2"/>
+  <text x="80" y="1031" fill="#171614" font-family="Arial, Helvetica, sans-serif" font-size="17" font-weight="700">IMPORTANT</text>
+  <text x="205" y="1031" fill="#625D55" font-family="Arial, Helvetica, sans-serif" font-size="17">A new symbol does not clear the word “MODA”. Search the word and image mark in relevant classes before selecting.</text>
+  <text x="80" y="1071" fill="#625D55" font-family="Arial, Helvetica, sans-serif" font-size="16">For stronger protection, first clear a distinctive name, then commission final vector artwork and secure written ownership/usage rights.</text>
+</svg>

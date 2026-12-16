@@ -14,7 +14,11 @@ The proposals below support planning. Treat them as assumptions until confirmed;
 | Shipping and returns | Synthetic pilot: each boutique ships and enters tracking; customers submit return requests through MODA; weekly payout is simulated only. Actual delivery charges, carrier/return costs and legal case handling remain open. | Fulfillment design |
 | Hosting and traffic | Confirm hosting region, budget, expected launch traffic and recovery objectives. | Production infrastructure design |
 | Lost MFA verification policy | Require an existing phone callback, in-person ID review, or pre-incident account/business-record check, plus a confirmed-email one-time code. Keep only case/evidence references and method; never store ID copies. | Marketplace owner must approve the permitted manual checks, evidence reference format, audit retention and support escalation before production recovery is enabled. |
-| Design inputs | Confirm logo, colors, visual references and whether checkout must support more languages. | High-fidelity UI design |
+| Design inputs | Editorial is selected for the next logo-design round as of 15 December 2026. Final logo, palette, typeface/license, trademark clearance, and checkout language needs remain open. | High-fidelity UI design and external brand release |
+
+## Brand direction, 15 December 2026
+
+The marketplace owner selected the Editorial direction for the next MODA logo-design round. This decision covers the visual direction only; it does not approve final artwork or clear the MODA name. See the [brand direction and preliminary trademark screening](../../marketing/brand/README.md). Keep the final logo, palette, font rights, and trademark review open until they are resolved.
 
 ## Inputs for the first pilot
 

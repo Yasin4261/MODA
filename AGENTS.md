@@ -30,3 +30,7 @@ Read the relevant skill before starting work in its area.
 | PostgreSQL schema, migrations, or checkout persistence | [moda-database](skills/moda-database/SKILL.md) |
 
 Follow the [AI development workflow](docs/ai/README.md) before implementing a feature. It links the project brief, roadmap, and task template.
+
+## AI business skills
+
+For non-software product, customer, growth, commercial operations, or finance work, consult the relevant skill under [ai-team](ai-team/README.md). These business skills do not replace the repository's API, storefront, or database development skills. Keep all repository documentation, code, skill instructions, and other committed artifacts in English; customer-facing content may use another language when explicitly requested or approved for localization.
