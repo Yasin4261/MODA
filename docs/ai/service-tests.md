@@ -1,6 +1,6 @@
 # Service test suite
 
-The opt-in `service-tests` Compose profile runs the .NET 10 unit and PostgreSQL adapter suites against the Inventory, Checkout, and Payments database services. Each test creates and drops a uniquely named schema, so it does not reuse service tables or fixtures.
+The opt-in `service-tests` Compose profile runs .NET 10 unit tests, including Identity email log privacy, and PostgreSQL adapter suites against the Inventory, Checkout, and Payments database services. Each test creates and drops a uniquely named schema, so it does not reuse service tables or fixtures.
 
 Run against a separate Compose project to keep the test database volumes isolated:
 
