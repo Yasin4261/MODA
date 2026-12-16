@@ -366,38 +366,86 @@ for index in "${!database_services[@]}"; do
   fi
 done
 
+stream_pg_dump() {
+  docker compose exec -i -T "$1" sh -ec '
+    export PGPASSWORD="${POSTGRES_PASSWORD:?}"
+    exec pg_dump --host=127.0.0.1 --username="$POSTGRES_USER" \
+      --dbname="$POSTGRES_DB" --format=custom
+  '
+}
+
 dump_and_restore() {
-  local service="$1"
-  local restore_database="$2"
+  local service="$1" restore_database="$2"
   local -a pipeline_status=()
+  local output line restore_category=unclassified dump_status restore_status
   stream_failure_stage=''
   stream_failure_status=''
 
+  # Listing uses a separate stream. Drain the remaining archive after the TOC.
   set +e
-  docker compose exec -T "$service" sh -ec '
-    export PGPASSWORD="${POSTGRES_PASSWORD:?}"
-    exec pg_dump --host=127.0.0.1 --username="$POSTGRES_USER" \
-      --dbname="$POSTGRES_DB" --format=custom --file=-
-  ' |
-    docker compose exec -T "$service" sh -ec '
-      export PGPASSWORD="${POSTGRES_PASSWORD:?}"
-      exec pg_restore --host=127.0.0.1 --username="$POSTGRES_USER" \
-        --dbname="$1" --no-owner --no-privileges --exit-on-error -
-    ' sh "$restore_database"
+  stream_pg_dump "$service" |
+    docker compose exec -i -T "$service" sh -ec '
+      if pg_restore --list >/dev/null 2>&1; then
+        cat >/dev/null
+      else
+        cat >/dev/null
+        exit 1
+      fi
+    '
   pipeline_status=( "${PIPESTATUS[@]}" )
   set -e
-
-  if (( pipeline_status[0] != 0 && pipeline_status[1] != 0 )); then
-    stream_failure_stage='pg_dump-and-pg_restore'
+  if (( pipeline_status[0] != 0 || pipeline_status[1] != 0 )); then
+    stream_failure_stage='pg_restore-list'
     stream_failure_status="${pipeline_status[0]}-${pipeline_status[1]}"
     return 1
-  elif (( pipeline_status[0] != 0 )); then
-    stream_failure_stage='pg_dump'
-    stream_failure_status="${pipeline_status[0]}"
+  fi
+
+  set +e
+  output="$(
+    set +e
+    stream_pg_dump "$service" |
+      docker compose exec -i -T "$service" sh -ec '
+        export PGPASSWORD="${POSTGRES_PASSWORD:?}"
+        if diagnostics="$(pg_restore --host=127.0.0.1 --username="$POSTGRES_USER" \
+          --dbname="$1" --no-owner --no-privileges --exit-on-error 2>&1 >/dev/null)"; then
+          exit 0
+        else
+          restore_status=$?
+        fi
+        case "$diagnostics" in
+          *"connection to server"*|*"could not connect"*|*"authentication failed"*) category=database-connect ;;
+          *"input file"*|*"archive"*|*"end of file"*) category=archive-read ;;
+          *"error:"*|*"ERROR:"*) category=object-restore ;;
+          *) category=unclassified ;;
+        esac
+        printf "RESTORE_CATEGORY=%s\n" "$category"
+        exit "$restore_status"
+      ' sh "$restore_database"
+    pipeline_status=( "${PIPESTATUS[@]}" )
+    printf 'PIPELINE_STATUS=%s,%s\n' "${pipeline_status[0]}" "${pipeline_status[1]}"
+  )"
+  set -e
+  dump_status=1
+  restore_status=1
+  while IFS= read -r line; do
+    case "$line" in
+      RESTORE_CATEGORY=archive-read|RESTORE_CATEGORY=database-connect|RESTORE_CATEGORY=object-restore|RESTORE_CATEGORY=unclassified)
+        restore_category="${line#RESTORE_CATEGORY=}" ;;
+      PIPELINE_STATUS=*)
+        IFS=, read -r dump_status restore_status <<< "${line#PIPELINE_STATUS=}" ;;
+    esac
+  done <<< "$output"
+  if (( dump_status != 0 && restore_status != 0 )); then
+    stream_failure_stage="pg_dump-and-pg_restore-$restore_category"
+    stream_failure_status="$dump_status-$restore_status"
     return 1
-  elif (( pipeline_status[1] != 0 )); then
-    stream_failure_stage='pg_restore'
-    stream_failure_status="${pipeline_status[1]}"
+  elif (( dump_status != 0 )); then
+    stream_failure_stage='pg_dump'
+    stream_failure_status="$dump_status"
+    return 1
+  elif (( restore_status != 0 )); then
+    stream_failure_stage="pg_restore-$restore_category"
+    stream_failure_status="$restore_status"
     return 1
   fi
   return 0
