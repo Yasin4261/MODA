@@ -24,6 +24,8 @@ if (migrationOnly)
     return;
 }
 
+ModaTelemetry.Configure(builder, "moda-checkout", includeCheckoutWorker: true);
+
 var serviceKey = ServiceSecrets.RequireWithDevelopmentDefault("ServiceKey", builder.Configuration["ServiceKey"],
     localCheckoutServiceKey, isDevelopment);
 var checkoutAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("CheckoutAdminKey",

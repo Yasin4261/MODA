@@ -22,6 +22,8 @@ if (migrationOnly)
     return;
 }
 
+ModaTelemetry.Configure(builder, "moda-fulfillment");
+
 var serviceKey = ServiceSecrets.Require("ServiceKey", builder.Configuration["ServiceKey"], isDevelopment);
 const string localFulfillmentAdminKey = "local-fulfillment-admin-key-please-rotate-0001";
 var fulfillmentAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("FulfillmentAdminKey",

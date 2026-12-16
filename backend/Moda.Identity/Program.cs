@@ -32,6 +32,8 @@ if (migrationOnly)
     return;
 }
 
+ModaTelemetry.Configure(builder, "moda-identity");
+
 var serviceKey = ServiceSecrets.RequireWithDevelopmentDefault("ServiceKey", builder.Configuration["ServiceKey"],
     "local-identity-service-key", isDevelopment);
 ServiceSecrets.RequireDistinct(isDevelopment, ("StoreDatabasePassword", databasePassword), ("ServiceKey", serviceKey));

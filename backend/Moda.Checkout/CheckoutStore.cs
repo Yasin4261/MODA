@@ -1,4 +1,5 @@
 using System.Data;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Npgsql;
@@ -610,10 +611,19 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         }
 
         var command = new ReservationCommand(orderId, reservationLines.OrderBy(line => line.OfferId).ToArray());
-        await using (var insertCommand = new NpgsqlCommand("INSERT INTO reservation_commands(order_id,command) VALUES($1,$2::jsonb)", connection, transaction))
+        var traceParent = Activity.Current is { IdFormat: ActivityIdFormat.W3C } currentActivity
+            ? currentActivity.Id
+            : null;
+        if (traceParent is not null && !ActivityContext.TryParse(traceParent, null, out _))
+            traceParent = null;
+
+        await using (var insertCommand = new NpgsqlCommand(
+            "INSERT INTO reservation_commands(order_id,command,traceparent) VALUES($1,$2::jsonb,$3)",
+            connection, transaction))
         {
             insertCommand.Parameters.AddWithValue(orderId);
             insertCommand.Parameters.AddWithValue(JsonSerializer.Serialize(command, CheckoutSerialization.Web));
+            insertCommand.Parameters.AddWithValue((object?)traceParent ?? DBNull.Value);
             await insertCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -1003,6 +1013,7 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         Guid orderId;
         int attempts;
         ReservationCommand command;
+        string? traceParent;
         await using (var claim = new NpgsqlCommand("""
             WITH candidate AS (
                 SELECT order_id FROM reservation_commands
@@ -1016,7 +1027,7 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             SET lease_until=clock_timestamp()+make_interval(secs=>$1),attempt_count=attempt_count+1
             FROM candidate
             WHERE queued.order_id=candidate.order_id
-            RETURNING queued.order_id,queued.attempt_count,queued.command::text
+            RETURNING queued.order_id,queued.attempt_count,queued.command::text,queued.traceparent
             """, connection, transaction))
         {
             claim.Parameters.AddWithValue(leaseSeconds);
@@ -1031,6 +1042,7 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             attempts = reader.GetInt32(1);
             command = JsonSerializer.Deserialize<ReservationCommand>(reader.GetString(2), CheckoutSerialization.Web)
                 ?? throw new InvalidOperationException("Reservation outbox command is empty.");
+            traceParent = reader.IsDBNull(3) ? null : reader.GetString(3);
         }
 
         string customerId;
@@ -1050,7 +1062,7 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
             cartId = reader.GetGuid(1);
         }
         await transaction.CommitAsync(cancellationToken);
-        return new PendingReservationWork(orderId, customerId, cartId, command, attempts);
+        return new PendingReservationWork(orderId, customerId, cartId, command, attempts, traceParent);
     }
 
     public async Task RetryReservationAsync(Guid orderId, string errorCode, CancellationToken cancellationToken)

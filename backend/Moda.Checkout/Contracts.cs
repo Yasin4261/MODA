@@ -98,7 +98,7 @@ public sealed record QuoteCreated(Guid Id, long CartVersion, DateTimeOffset Issu
 public readonly record struct QuoteShippingSnapshot(Guid AddressId, long AddressVersion, long TestDeliveryFeeMinor);
 public readonly record struct OrderIdempotencyResult(Guid OrderId, string Fingerprint);
 public sealed record PendingReservationWork(Guid OrderId, string CustomerId, Guid CartId,
-    ReservationCommand Command, int AttemptCount);
+    ReservationCommand Command, int AttemptCount, string? TraceParent = null);
 
 public sealed record CheckoutOrderStatusEvent(long EventId, string? PreviousStatus, string Status,
     DateTimeOffset OccurredAt, bool IsBaseline);

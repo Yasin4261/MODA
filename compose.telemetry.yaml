@@ -1,0 +1,50 @@
+x-otel-environment: &otel-environment
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}
+  OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-grpc}
+  OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+  OTEL_BSP_SCHEDULE_DELAY: ${OTEL_BSP_SCHEDULE_DELAY:-1000}
+  OTEL_METRIC_EXPORT_INTERVAL: ${OTEL_METRIC_EXPORT_INTERVAL:-2000}
+  MODA_TELEMETRY_TRACE_RATIO: ${MODA_TELEMETRY_TRACE_RATIO:-0.05}
+
+services:
+  api:
+    environment: *otel-environment
+    depends_on:
+      otel-collector:
+        condition: service_started
+  identity:
+    environment: *otel-environment
+    depends_on:
+      otel-collector:
+        condition: service_started
+  inventory:
+    environment: *otel-environment
+    depends_on:
+      otel-collector:
+        condition: service_started
+  checkout:
+    environment: *otel-environment
+    depends_on:
+      otel-collector:
+        condition: service_started
+  payments:
+    environment: *otel-environment
+    depends_on:
+      otel-collector:
+        condition: service_started
+  fulfillment:
+    environment: *otel-environment
+    depends_on:
+      otel-collector:
+        condition: service_started
+  promotions:
+    environment: *otel-environment
+    depends_on:
+      otel-collector:
+        condition: service_started
+  otel-collector:
+    profiles: ["telemetry"]
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./observability/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro

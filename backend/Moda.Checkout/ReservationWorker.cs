@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Moda.Checkout;
 
 public sealed class ReservationWorker(
@@ -43,6 +45,9 @@ public sealed class ReservationWorker(
 
     private async Task ProcessReservationAsync(PendingReservationWork work, CancellationToken cancellationToken)
     {
+        var startedAt = Stopwatch.GetTimestamp();
+        var outcome = "retry";
+        using var activity = ReservationWorkerTelemetry.Start(work);
         try
         {
             var result = await inventory.GetReservationByOrderAsync(work.OrderId, cancellationToken);
@@ -52,6 +57,7 @@ public sealed class ReservationWorker(
                 if (failure is not null)
                 {
                     await store.FailReservationAsync(work.OrderId, failure, cancellationToken);
+                    outcome = "rejected";
                     logger.LogInformation("Pre-reservation checks rejected order {OrderId} with code {FailureCode}.",
                         work.OrderId, failure);
                     return;
@@ -61,27 +67,38 @@ public sealed class ReservationWorker(
             if (result.Code == "idempotency_key_reused")
             {
                 await store.FailReservationAsync(work.OrderId, "reservation_conflict", cancellationToken);
+                outcome = "conflict";
                 logger.LogError("Inventory idempotency fingerprint conflicted for order {OrderId}.", work.OrderId);
                 return;
             }
             if (!MatchesCommand(work.Command, result))
                 throw new InvalidOperationException("Inventory reservation result did not match the stored order command.");
             await store.CompleteReservationAsync(work.OrderId, result, cancellationToken);
+            outcome = string.Equals(result.Status, "active", StringComparison.OrdinalIgnoreCase)
+                ? "completed"
+                : "rejected";
         }
         catch (CheckoutFailure failure) when (failure.StatusCode is 400 or 409)
         {
             await store.FailReservationAsync(work.OrderId, failure.Code, cancellationToken);
+            outcome = failure.StatusCode == 409 ? "conflict" : "rejected";
             logger.LogWarning("Inventory rejected reservation for order {OrderId} with code {FailureCode}.", work.OrderId, failure.Code);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            outcome = "cancelled";
             throw;
         }
         catch (Exception exception)
         {
             await store.RetryReservationAsync(work.OrderId, exception.GetType().Name, cancellationToken);
+            outcome = "retry";
             logger.LogWarning("Reservation delivery will retry for order {OrderId} after {ExceptionType}.",
                 work.OrderId, exception.GetType().Name);
+        }
+        finally
+        {
+            ReservationWorkerTelemetry.Record(outcome, Stopwatch.GetElapsedTime(startedAt).TotalSeconds);
         }
     }
 

@@ -22,6 +22,8 @@ if (migrationOnly)
     await Migrations.Apply(migrationDataSource);
     return;
 }
+
+ModaTelemetry.Configure(builder, "moda-api");
 var adminServiceAuditRateLimit = builder.Configuration.GetValue("AdminServiceAuditRateLimit", 10);
 if (adminServiceAuditRateLimit is < 1 or > 100)
     throw new InvalidOperationException("AdminServiceAuditRateLimit must be between 1 and 100.");

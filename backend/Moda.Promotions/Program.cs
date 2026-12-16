@@ -21,6 +21,8 @@ if (migrationOnly)
     return;
 }
 
+ModaTelemetry.Configure(builder, "moda-promotions");
+
 var serviceKey = ServiceSecrets.RequireWithDevelopmentDefault("ServiceKey", builder.Configuration["ServiceKey"],
     "local-promotions-key", isDevelopment);
 var inventoryUrl = builder.Configuration["InventoryUrl"] ?? throw new InvalidOperationException("InventoryUrl is required.");

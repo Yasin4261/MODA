@@ -19,6 +19,8 @@ if (migrationOnly)
     return;
 }
 
+ModaTelemetry.Configure(builder, "moda-inventory");
+
 var inventoryKey = ServiceSecrets.Require("InventoryKey", builder.Configuration["InventoryKey"], isDevelopment);
 ServiceSecrets.RequireDistinct(isDevelopment, ("StoreDatabasePassword", databasePassword), ("InventoryKey", inventoryKey));
 builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));

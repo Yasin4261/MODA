@@ -174,6 +174,23 @@ async function waitForOrderStatus(page, orderId, wanted, timeoutMs = 10000) {
 }
 
 try {
+  if (process.env.MODA_TELEMETRY_WORKER_PROBE === '1') {
+    const customer = await createCustomer('telemetry')
+    const product = await readProduct(customer)
+    const offer = product.variants.find(variant => variant.label === 'M')?.offers
+      .find(candidate => candidate.sellerId === 'deniz')
+    assert.ok(offer && offer.stock > 0, 'synthetic telemetry offer is available')
+    await customer.goto('/products/' + slug)
+    await customer.getByRole('radio', { name: 'M', exact: true }).click()
+    await addOfferFromPage(customer, 'Atelier Deniz', offer.id)
+    await customer.getByRole('link', { name: 'Cart', exact: true }).click()
+    await customer.getByRole('heading', { name: 'Cart', exact: true }).waitFor()
+    await createAddressFromCart(customer)
+    await requestQuote(customer)
+    const { orderId } = await submitQuote(customer)
+    await waitForOrderStatus(customer, orderId, ['awaiting_payment'], 30000)
+    console.log('TELEMETRY_ORDER_ID=' + orderId)
+  } else {
   const customer = await createCustomer('buyer-a')
   const otherCustomer = await createCustomer('buyer-b')
   const product = await readProduct(customer)
@@ -441,6 +458,7 @@ try {
   assert.equal(finalDenizOffer.stock, 0, 'the final unit is reserved exactly once')
 
   console.log('Verified multi-seller checkout, idempotency, reservation expiry and competing customers:', slug)
+  }
 } finally {
   let cleanupError
   if (contentionStockCleanup) {

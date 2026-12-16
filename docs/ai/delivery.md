@@ -12,7 +12,7 @@ Deploy an immutable build through staging into production. In Staging or Product
 
 Tag every release candidate and release with a unique annotated SemVer tag on the exact merged commit; publish matching GitHub Release notes and verify the remote tag target. Never retarget a published tag. Run smoke checks after deployment and retain the previous compatible application image. If a migration changes data irreversibly, validate recovery and document the recovery decision before release.
 
-Monitor API failures and latency, checkout conversion, stock reservation expiry, failed webhook delivery, payment reconciliation discrepancies, and worker backlog. Assign owners for incident response and seller and customer support. Set recovery and capacity targets after launch scope and expected volume are confirmed.
+Monitor API failures and latency, checkout conversion, stock reservation expiry, failed webhook delivery, payment reconciliation discrepancies, and worker backlog. See [observability](observability.md) for opt-in OpenTelemetry metrics/traces and candidate alert signals. Assign owners for incident response and seller and customer support. Set recovery and capacity targets after launch scope and expected volume are confirmed.
 
 ## December 2026 pilot review
 
