@@ -117,31 +117,3 @@ for sentinel in "$path_sentinel" "$email_sentinel" "$payment_sentinel" "$campaig
   fi
 done
 printf 'Opt-in OTLP telemetry exported; default Compose stayed off and privacy sentinels were absent.\n'
-")"
-if ! [[ "$traceparents" =~ ^[1-9][0-9]*$ ]]; then
-  printf 'No valid W3C traceparent was found on a persisted reservation command.\n' >&2
-  exit 1
-fi
-
-signals=('moda-api' 'http.server.request.duration' 'HTTP server request' \
-  'moda.checkout.reservation.work.count' 'moda.checkout.reservation.work.duration' 'Background work')
-for attempt in {1..30}; do
-  "${telemetry_compose[@]}" logs --no-color otel-collector > "$collector_log"
-  missing=()
-  for signal in "${signals[@]}"; do
-    if ! grep -Fq "$signal" "$collector_log"; then missing+=("$signal"); fi
-  done
-  if ((${#missing[@]} == 0)); then break; fi
-  sleep 1
-done
-if ((${#missing[@]} != 0)); then
-  printf 'Collector did not receive expected signal %s after 30 seconds.\n' "${missing[@]}" >&2
-  exit 1
-fi
-for sentinel in "$path_sentinel" "$email_sentinel" "$payment_sentinel" "$campaign_sentinel" "$tracestate_sentinel" "$header_sentinel" "$body_sentinel"; do
-  if grep -Fq "$sentinel" "$collector_log"; then
-    printf 'Telemetry export included a synthetic privacy sentinel.\n' >&2
-    exit 1
-  fi
-done
-printf 'Opt-in OTLP telemetry exported; default Compose stayed off and privacy sentinels were absent.\n'
