@@ -5,6 +5,7 @@ using System.Text;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+Moda.Infrastructure.ContractOpenApi.Add(builder.Services, gateway: false);
 var isDevelopment = builder.Environment.IsDevelopment();
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
@@ -19,6 +20,9 @@ builder.Services.AddHostedService<ReservationExpiryWorker>();
 builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 var secret = Encoding.UTF8.GetBytes(inventoryKey);
 var app = builder.Build();
+Moda.Infrastructure.ContractOpenApi.Map(app);
+var contractRoutes = app.MapGroup("").WithMetadata(new Moda.Infrastructure.ContractAudience("internal"));
+
 await Migrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
 app.Use(async (context, next) =>
 {
@@ -35,13 +39,13 @@ app.Use(async (context, next) =>
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/ready");
 app.MapPost("/offers/query", (Guid[] variants, IOffers offers) => offers.Read(variants));
-app.MapPost("/internal/v1/offers/lookup", async (OfferLookupRequest input, IReservations reservations) =>
+contractRoutes.MapPost("/internal/v1/offers/lookup", async (OfferLookupRequest input, IReservations reservations) =>
 {
     if (input.OfferIds is null || input.OfferIds.Length > 100 || input.OfferIds.Any(id => id == Guid.Empty))
         return Results.BadRequest(new { code = "invalid_offer_ids" });
     return Results.Ok(await reservations.Lookup(input.OfferIds));
 });
-app.MapPost("/internal/v1/reservations", async (ReservationCommand input, IReservations reservations) =>
+contractRoutes.MapPost("/internal/v1/reservations", async (ReservationCommand input, IReservations reservations) =>
 {
     try
     {
@@ -59,13 +63,13 @@ app.MapPost("/internal/v1/reservations", async (ReservationCommand input, IReser
         return Results.Conflict(new { code = "reservation_conflict", orderId = input.OrderId });
     }
 });
-app.MapGet("/internal/v1/reservations/by-order/{orderId:guid}", async (Guid orderId, IReservations reservations) =>
+contractRoutes.MapGet("/internal/v1/reservations/by-order/{orderId:guid}", async (Guid orderId, IReservations reservations) =>
 {
     if (orderId == Guid.Empty) return Results.BadRequest(new { code = "invalid_order_id" });
     var reservation = await reservations.GetByOrder(orderId);
     return reservation is null ? Results.NotFound(new { code = "reservation_not_found", orderId }) : Results.Ok(reservation);
 });
-app.MapPost("/internal/v1/reservations/by-order/{orderId:guid}/consume", async (Guid orderId, ConsumeReservationCommand input, IReservations reservations) =>
+contractRoutes.MapPost("/internal/v1/reservations/by-order/{orderId:guid}/consume", async (Guid orderId, ConsumeReservationCommand input, IReservations reservations) =>
 {
     try
     {

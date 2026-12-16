@@ -25,6 +25,7 @@ services:
       - MODA_DENIZ_PASSWORD
       - MODA_KIYI_PASSWORD
       - MODA_TEST_MFA_SECRET
+      - IDENTITY_KEY=${IDENTITY_KEY:-local-identity-key}
       - INVENTORY_KEY=${INVENTORY_KEY:-local-inventory-key}
       - CHECKOUT_KEY=${CHECKOUT_KEY:-local-checkout-key}
       - CHECKOUT_ADMIN_KEY=${CHECKOUT_ADMIN_KEY:-local-checkout-admin-gateway-key-please-rotate-0001}

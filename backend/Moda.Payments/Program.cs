@@ -7,6 +7,7 @@ using Moda.Payments;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+Moda.Infrastructure.ContractOpenApi.Add(builder.Services, gateway: false);
 const string localPaymentsAdminKey = "local-payments-admin-gateway-key-please-rotate-0001";
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
@@ -53,6 +54,9 @@ builder.Services.AddSingleton(serviceProvider => new PaymentsApplication(
 builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 
 var app = builder.Build();
+Moda.Infrastructure.ContractOpenApi.Map(app);
+var contractRoutes = app.MapGroup("").WithMetadata(new Moda.Infrastructure.ContractAudience("internal"));
+
 await PaymentsMigrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
 var serviceKeyBytes = Encoding.UTF8.GetBytes(serviceKey);
 var paymentsAdminKeyBytesForAuth = Encoding.UTF8.GetBytes(paymentsAdminKey);
@@ -121,7 +125,7 @@ app.MapSettlementSimulationEndpoints();
 app.MapPaymentExceptionEndpoints();
 app.MapAdminOrderTimelineEndpoints();
 app.MapAdminAuditSearchEndpoints();
-app.MapPost("/internal/v1/attempts", async (CreatePaymentAttemptRequest input, HttpContext context,
+contractRoutes.MapPost("/internal/v1/attempts", async (CreatePaymentAttemptRequest input, HttpContext context,
     PaymentsApplication payments, CancellationToken cancellationToken) =>
 {
     if (!simulatorEnabled) return Results.NotFound();
@@ -129,13 +133,13 @@ app.MapPost("/internal/v1/attempts", async (CreatePaymentAttemptRequest input, H
         context.Request.Headers["Idempotency-Key"].ToString(), cancellationToken);
     return created.Replayed ? Results.Ok(created.Attempt) : Results.Created($"/internal/v1/attempts/{created.Attempt.AttemptId:D}", created.Attempt);
 });
-app.MapGet("/internal/v1/attempts/{attemptId:guid}", async (Guid attemptId, PaymentsStore store,
+contractRoutes.MapGet("/internal/v1/attempts/{attemptId:guid}", async (Guid attemptId, PaymentsStore store,
     CancellationToken cancellationToken) =>
 {
     var attempt = await store.GetAttemptAsync(attemptId, cancellationToken);
     return attempt is null ? Results.NotFound(new { code = "payment_attempt_not_found" }) : Results.Ok(attempt);
 });
-app.MapPost("/internal/v1/events", async (PaymentEventInput input, HttpContext context,
+contractRoutes.MapPost("/internal/v1/events", async (PaymentEventInput input, HttpContext context,
     PaymentsApplication payments, CancellationToken cancellationToken) =>
 {
     if (!simulatorEnabled) return Results.NotFound();

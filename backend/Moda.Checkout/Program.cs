@@ -8,6 +8,7 @@ using Moda.Checkout;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+Moda.Infrastructure.ContractOpenApi.Add(builder.Services, gateway: false);
 const string localCheckoutAdminKey = "local-checkout-admin-gateway-key-please-rotate-0001";
 const string localCheckoutServiceKey = "local-checkout-service-key";
 var connectionString = builder.Configuration.GetConnectionString("Store")
@@ -96,6 +97,9 @@ builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 builder.Services.AddHostedService<ReservationWorker>();
 
 var app = builder.Build();
+Moda.Infrastructure.ContractOpenApi.Map(app);
+var contractRoutes = app.MapGroup("").WithMetadata(new Moda.Infrastructure.ContractAudience("internal"));
+
 await CheckoutMigrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
 var checkoutAdminKeyBytesForAuth = Encoding.UTF8.GetBytes(checkoutAdminKey);
 
@@ -165,7 +169,7 @@ app.Use(async (context, next) =>
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/ready");
 
-app.MapGet("/api/v1/cart", async (
+contractRoutes.MapGet("/api/v1/cart", async (
     string? lang,
     HttpContext context,
     CheckoutApplication checkout,
@@ -175,7 +179,7 @@ app.MapGet("/api/v1/cart", async (
     return Results.Ok(await checkout.GetCartAsync(customerId, lang, cancellationToken));
 });
 
-app.MapPut("/api/v1/cart/items/{offerId:guid}", async (
+contractRoutes.MapPut("/api/v1/cart/items/{offerId:guid}", async (
     Guid offerId,
     QuantityInput input,
     string? lang,
@@ -188,7 +192,7 @@ app.MapPut("/api/v1/cart/items/{offerId:guid}", async (
         input.CampaignCode, lang, cancellationToken));
 });
 
-app.MapDelete("/api/v1/cart/items/{offerId:guid}", async (
+contractRoutes.MapDelete("/api/v1/cart/items/{offerId:guid}", async (
     Guid offerId,
     string? lang,
     HttpContext context,
@@ -199,7 +203,7 @@ app.MapDelete("/api/v1/cart/items/{offerId:guid}", async (
     return Results.Ok(await checkout.RemoveCartItemAsync(customerId, offerId, lang, cancellationToken));
 });
 
-app.MapPost("/api/v1/checkout/quote", async (
+contractRoutes.MapPost("/api/v1/checkout/quote", async (
     QuoteRequest input,
     string? lang,
     HttpContext context,
@@ -211,7 +215,7 @@ app.MapPost("/api/v1/checkout/quote", async (
         context.Request.Headers["Idempotency-Key"].ToString(), lang, cancellationToken));
 });
 
-app.MapPost("/api/v1/orders", async (
+contractRoutes.MapPost("/api/v1/orders", async (
     JsonElement input,
     HttpContext context,
     CheckoutApplication checkout,
@@ -224,7 +228,7 @@ app.MapPost("/api/v1/orders", async (
     return Results.Json(result.Order, statusCode: result.Replayed ? StatusCodes.Status200OK : StatusCodes.Status202Accepted);
 });
 
-app.MapGet("/api/v1/orders/{orderId:guid}", async (
+contractRoutes.MapGet("/api/v1/orders/{orderId:guid}", async (
     Guid orderId,
     HttpContext context,
     CheckoutApplication checkout,
@@ -235,7 +239,7 @@ app.MapGet("/api/v1/orders/{orderId:guid}", async (
     return order is null ? Results.NotFound() : Results.Ok(order);
 });
 
-app.MapGet("/api/v1/seller/orders", async (
+contractRoutes.MapGet("/api/v1/seller/orders", async (
     HttpContext context,
     CheckoutApplication checkout,
     CancellationToken cancellationToken) =>
@@ -244,7 +248,7 @@ app.MapGet("/api/v1/seller/orders", async (
     return Results.Ok(new { items = await checkout.GetSellerOrdersAsync(sellerId, cancellationToken) });
 });
 
-app.MapPost("/api/v1/orders/{orderId:guid}/payment-attempts", async (
+contractRoutes.MapPost("/api/v1/orders/{orderId:guid}/payment-attempts", async (
     Guid orderId,
     HttpContext context,
     CheckoutApplication checkout,
@@ -283,14 +287,14 @@ app.MapPost("/api/v1/orders/{orderId:guid}/payment-attempts/{attemptId:guid}/sim
     return Results.Ok(await checkout.SimulatePaymentFailureAsync(customerId, orderId, attemptId, cancellationToken));
 });
 
-app.MapPost("/internal/v1/payment-confirmations/{orderId:guid}", async (
+contractRoutes.MapPost("/internal/v1/payment-confirmations/{orderId:guid}", async (
     Guid orderId,
     CapturePaymentCommand input,
     CheckoutApplication checkout,
     CancellationToken cancellationToken) =>
     Results.Ok(await checkout.CapturePaymentAsync(orderId, input, cancellationToken)));
 
-app.MapPost("/internal/v1/campaign-conversions", async (CampaignConversionQuery input,
+contractRoutes.MapPost("/internal/v1/campaign-conversions", async (CampaignConversionQuery input,
     PostgresCheckoutStore store, CancellationToken cancellationToken) =>
 {
     if (input.CampaignIds is not { Length: <= 500 } || input.CampaignIds.Any(id => id == Guid.Empty) ||
@@ -299,7 +303,7 @@ app.MapPost("/internal/v1/campaign-conversions", async (CampaignConversionQuery 
     return Results.Ok(new CampaignConversionResponse(await store.ReadConfirmedCampaignConversionsAsync(input.CampaignIds, cancellationToken)));
 });
 
-app.MapGet("/internal/v1/orders/{orderId:guid}/fulfillment", async (
+contractRoutes.MapGet("/internal/v1/orders/{orderId:guid}/fulfillment", async (
     Guid orderId,
     string? sellerId,
     CheckoutApplication checkout,
@@ -317,7 +321,7 @@ app.MapGet("/internal/v1/orders/{orderId:guid}/fulfillment", async (
         : Results.Conflict(new { code = "order_not_fulfillable" });
 });
 
-app.MapGet("/internal/v1/admin/orders/{orderId:guid}/timeline", async (
+contractRoutes.MapGet("/internal/v1/admin/orders/{orderId:guid}/timeline", async (
     Guid orderId,
     HttpContext context,
     CheckoutAdminOrderTimelineApplication timeline,

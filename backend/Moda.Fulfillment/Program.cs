@@ -8,6 +8,7 @@ using Moda.Fulfillment;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+Moda.Infrastructure.ContractOpenApi.Add(builder.Services, gateway: false);
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
 var isDevelopment = builder.Environment.IsDevelopment();
@@ -41,6 +42,9 @@ builder.Services.AddSingleton<FulfillmentApplication>();
 builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 
 var app = builder.Build();
+Moda.Infrastructure.ContractOpenApi.Map(app);
+var contractRoutes = app.MapGroup("").WithMetadata(new Moda.Infrastructure.ContractAudience("internal"));
+
 await FulfillmentMigrations.Apply(app.Services.GetRequiredService<NpgsqlDataSource>());
 var serviceKeyBytes = Encoding.UTF8.GetBytes(serviceKey);
 app.Use(async (context, next) =>
@@ -127,7 +131,7 @@ app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false }
 app.MapHealthChecks("/ready");
 app.MapAdminAuditSearchEndpoints();
 
-app.MapGet("/internal/v1/admin/return-requests", async (
+contractRoutes.MapGet("/internal/v1/admin/return-requests", async (
     HttpContext context,
     FulfillmentApplication fulfillment,
     CancellationToken cancellationToken) =>
@@ -147,7 +151,7 @@ app.MapPost("/internal/v1/admin/return-requests/denied-read", async (
     return Results.NoContent();
 });
 
-app.MapPost("/api/v1/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments", async (
+contractRoutes.MapPost("/api/v1/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments", async (
     Guid orderId,
     Guid sellerOrderId,
     CreateShipmentInput input,
@@ -162,7 +166,7 @@ app.MapPost("/api/v1/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments
     return Results.Ok(shipment);
 });
 
-app.MapPost("/api/v1/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments/{shipmentId:guid}/delivered", async (
+contractRoutes.MapPost("/api/v1/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments/{shipmentId:guid}/delivered", async (
     Guid orderId,
     Guid sellerOrderId,
     Guid shipmentId,
@@ -176,7 +180,7 @@ app.MapPost("/api/v1/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments
     return Results.Ok(shipment);
 });
 
-app.MapGet("/api/v1/orders/{orderId:guid}/shipments", async (
+contractRoutes.MapGet("/api/v1/orders/{orderId:guid}/shipments", async (
     Guid orderId,
     HttpContext context,
     FulfillmentApplication fulfillment,
@@ -187,7 +191,7 @@ app.MapGet("/api/v1/orders/{orderId:guid}/shipments", async (
         CorrelationId(context), cancellationToken));
 });
 
-app.MapGet("/api/v1/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments", async (
+contractRoutes.MapGet("/api/v1/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments", async (
     Guid orderId,
     Guid sellerOrderId,
     HttpContext context,
@@ -199,7 +203,7 @@ app.MapGet("/api/v1/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments"
         CorrelationId(context), cancellationToken));
 });
 
-app.MapGet("/internal/v1/orders/{orderId:guid}/return-review", async (
+contractRoutes.MapGet("/internal/v1/orders/{orderId:guid}/return-review", async (
     Guid orderId,
     FulfillmentApplication fulfillment,
     CancellationToken cancellationToken) =>
@@ -208,7 +212,7 @@ app.MapGet("/internal/v1/orders/{orderId:guid}/return-review", async (
     return Results.Ok(new { orderId, returnReviewRequired = required });
 });
 
-app.MapGet("/internal/v1/admin/orders/{orderId:guid}/timeline", async (
+contractRoutes.MapGet("/internal/v1/admin/orders/{orderId:guid}/timeline", async (
     Guid orderId,
     HttpContext context,
     AdminOrderTimelineApplication timeline,
@@ -240,7 +244,7 @@ app.MapPost("/internal/v1/admin/orders/{orderId:guid}/timeline/denied-read", asy
     return Results.NoContent();
 });
 
-app.MapPost("/api/v1/orders/{orderId:guid}/returns", async (
+contractRoutes.MapPost("/api/v1/orders/{orderId:guid}/returns", async (
     Guid orderId,
     CreateReturnInput input,
     HttpContext context,
@@ -254,7 +258,7 @@ app.MapPost("/api/v1/orders/{orderId:guid}/returns", async (
     return Results.Created($"/api/v1/orders/{orderId:D}/returns/{result.ReturnRequestId:D}", result);
 });
 
-app.MapGet("/api/v1/orders/{orderId:guid}/returns", async (
+contractRoutes.MapGet("/api/v1/orders/{orderId:guid}/returns", async (
     Guid orderId,
     HttpContext context,
     FulfillmentApplication fulfillment,
