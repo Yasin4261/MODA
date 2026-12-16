@@ -268,7 +268,7 @@ probe_restored_application() {
 
   deadline=$((SECONDS + 45))
   while ((SECONDS <= deadline)); do
-    if exec 3<>"/dev/tcp/127.0.0.1/$probe_port" 2>/dev/null; then
+    if { exec 3<>"/dev/tcp/127.0.0.1/$probe_port"; } 2>/dev/null; then
       if printf 'GET /ready HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 2>/dev/null &&
         IFS= read -r -t 2 response <&3; then
         exec 3>&-
@@ -524,6 +524,7 @@ for index in "${!database_services[@]}"; do
   [[ "$restored_marker" == 't' ]] || fail "$service" 'restored marker verification'
 
   printf 'Verified dump and restore for %s.\n' "$database"
+  owner="${database_users[$index]}"
   probe_restored_application "${application_services[$index]}" "$service" "$owner" "$restore_database"
 done
 
