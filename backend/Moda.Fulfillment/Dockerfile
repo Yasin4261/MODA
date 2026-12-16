@@ -2,6 +2,7 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY backend/Moda.Fulfillment/Moda.Fulfillment.csproj backend/Moda.Fulfillment/
 COPY backend/Infrastructure/ServiceSecrets.cs backend/Infrastructure/
+COPY backend/Infrastructure/ContractOpenApi.cs backend/Infrastructure/
 COPY backend/Infrastructure/DatabaseReadinessCheck.cs backend/Infrastructure/
 COPY backend/Infrastructure/Observability.cs backend/Infrastructure/
 RUN dotnet restore backend/Moda.Fulfillment/Moda.Fulfillment.csproj

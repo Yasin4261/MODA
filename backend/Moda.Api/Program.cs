@@ -12,6 +12,7 @@ var migrationOnly = args.Contains("--migrate", StringComparer.Ordinal);
 if (migrationOnly && (args.Length != 1 || args[0] != "--migrate"))
     throw new ArgumentException("--migrate must be the only command-line argument.");
 var builder = WebApplication.CreateBuilder(migrationOnly ? Array.Empty<string>() : args);
+Moda.Infrastructure.ContractOpenApi.Add(builder.Services, gateway: true);
 var isDevelopment = builder.Environment.IsDevelopment();
 var connectionString = builder.Configuration.GetConnectionString("Store")
     ?? throw new InvalidOperationException("ConnectionStrings:Store is required.");
@@ -200,6 +201,9 @@ builder.Services.AddRateLimiter(options =>
             }));
 });
 var app = builder.Build();
+Moda.Infrastructure.ContractOpenApi.Map(app);
+var contractRoutes = app.MapGroup("").WithMetadata(new Moda.Infrastructure.ContractAudience("internal"));
+var publicContractRoutes = app.MapGroup("").WithMetadata(new Moda.Infrastructure.ContractAudience("public"));
 var databaseSource = app.Services.GetRequiredService<NpgsqlDataSource>();
 if (isDevelopment)
     await Migrations.Apply(databaseSource);
@@ -271,15 +275,15 @@ app.UseRateLimiter();
 app.UseAuthorization();
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/ready");
-app.MapSellerCatalogRequestEndpoints();
-app.MapGet("/api/v1/admin/orders/{orderId:guid}/timeline", (Guid orderId, HttpContext context,
+publicContractRoutes.MapSellerCatalogRequestEndpoints();
+publicContractRoutes.MapGet("/api/v1/admin/orders/{orderId:guid}/timeline", (Guid orderId, HttpContext context,
     ClaimsPrincipal user, AdminOrderTimelineGateway gateway, IAdminGrantAuthorization authorization) =>
     gateway.ReadAsync(orderId, context, user, authorization))
     // Keep the endpoint handler reachable for an audited role/grant denial; the handler
     // authenticates the verified principal before it calls any service-owned audit port.
     .RequireRateLimiting("admin-order-timeline").RequireAuthorization().AllowAnonymous();
 
-var identityRoutes = app.MapGroup("/api/v1");
+var identityRoutes = app.MapGroup("/api/v1").WithMetadata(new Moda.Infrastructure.ContractAudience("public"));
 static Task RelayIdentity(HttpContext context, IdentityGateway identity) => identity.Relay(context);
 identityRoutes.MapMethods("/session", ["GET", "POST", "DELETE"], RelayIdentity);
 identityRoutes.MapGet("/auth/session", RelayIdentity);
@@ -311,7 +315,7 @@ identityRoutes.MapPost("/admin/accounts/{id}/mfa-recovery", RelayIdentity);
 identityRoutes.MapPost("/admin/accounts/{id}/mfa-recovery/{requestId:guid}/complete", RelayIdentity);
 identityRoutes.MapGet("/admin/audit-events", RelayIdentity);
 
-var checkoutRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Customer"));
+var checkoutRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Customer")).WithMetadata(new Moda.Infrastructure.ContractAudience("public"));
 static Task RelayCheckout(HttpContext context, CheckoutGateway checkout) => checkout.Relay(context);
 checkoutRoutes.MapGet("/cart", RelayCheckout);
 checkoutRoutes.MapMethods("/cart/items/{offerId:guid}", ["PUT", "DELETE"], RelayCheckout);
@@ -323,17 +327,17 @@ checkoutRoutes.MapPost("/customer/addresses", RelayIdentity);
 checkoutRoutes.MapPut("/customer/addresses/{id:guid}", RelayIdentity);
 checkoutRoutes.MapDelete("/customer/addresses/{id:guid}", RelayIdentity);
 checkoutRoutes.MapPost("/orders/{id:guid}/payment-attempts", RelayCheckout);
-checkoutRoutes.MapPost("/orders/{id:guid}/payment-attempts/{attemptId:guid}/simulate", RelayCheckout);
-checkoutRoutes.MapPost("/orders/{id:guid}/payment-attempts/{attemptId:guid}/simulate-failure", RelayCheckout);
+checkoutRoutes.MapPost("/orders/{id:guid}/payment-attempts/{attemptId:guid}/simulate", RelayCheckout).WithMetadata(new Moda.Infrastructure.ContractAudience("excluded"));
+checkoutRoutes.MapPost("/orders/{id:guid}/payment-attempts/{attemptId:guid}/simulate-failure", RelayCheckout).WithMetadata(new Moda.Infrastructure.ContractAudience("excluded"));
 
-var sellerOrderRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Seller"));
+var sellerOrderRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Seller")).WithMetadata(new Moda.Infrastructure.ContractAudience("public"));
 sellerOrderRoutes.MapGet("/seller/orders", RelayCheckout);
 static Task RelayFulfillment(HttpContext context, FulfillmentGateway fulfillment) => fulfillment.Relay(context);
 sellerOrderRoutes.MapPost("/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments", RelayFulfillment);
 sellerOrderRoutes.MapGet("/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments", RelayFulfillment);
 sellerOrderRoutes.MapPost("/seller/orders/{orderId:guid}/{sellerOrderId:guid}/shipments/{shipmentId:guid}/delivered", RelayFulfillment);
 
-var customerFulfillmentRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Customer"));
+var customerFulfillmentRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Customer")).WithMetadata(new Moda.Infrastructure.ContractAudience("public"));
 customerFulfillmentRoutes.MapGet("/orders/{orderId:guid}/shipments", RelayFulfillment);
 customerFulfillmentRoutes.MapGet("/orders/{orderId:guid}/returns", RelayFulfillment);
 customerFulfillmentRoutes.MapPost("/orders/{orderId:guid}/returns", RelayFulfillment);
@@ -363,7 +367,7 @@ settlementRoutes.MapGet("/runs/{startDate}/{endDate}", async (string startDate, 
         Uri.EscapeDataString(endDate);
     await gateway.Relay(context, user, target);
 });
-app.MapGet("/api/v1/admin/payment-exceptions", async (HttpContext context, ClaimsPrincipal user,
+publicContractRoutes.MapGet("/api/v1/admin/payment-exceptions", async (HttpContext context, ClaimsPrincipal user,
     PaymentExceptionsGateway gateway, IAdminGrantAuthorization authorization) =>
 {
     // This endpoint intentionally authenticates without letting the authorization
@@ -408,15 +412,15 @@ app.MapGet("/api/v1/admin/payment-exceptions", async (HttpContext context, Claim
     }
     await gateway.RelayRead(context, user, reasonCode);
 }).RequireRateLimiting("payment-exceptions-admin").RequireAuthorization().AllowAnonymous();
-app.MapGet("/api/v1/admin/payments/audit-events", async (HttpContext context, ClaimsPrincipal user,
+publicContractRoutes.MapGet("/api/v1/admin/payments/audit-events", async (HttpContext context, ClaimsPrincipal user,
     AdminServiceAuditGateway gateway, IAdminGrantAuthorization authorization) =>
     await gateway.ReadAsync("payments", context, user, authorization))
     .RequireRateLimiting("admin-service-audit-search").RequireAuthorization().AllowAnonymous();
-app.MapGet("/api/v1/admin/fulfillment/audit-events", async (HttpContext context, ClaimsPrincipal user,
+publicContractRoutes.MapGet("/api/v1/admin/fulfillment/audit-events", async (HttpContext context, ClaimsPrincipal user,
     AdminServiceAuditGateway gateway, IAdminGrantAuthorization authorization) =>
     await gateway.ReadAsync("fulfillment", context, user, authorization))
     .RequireRateLimiting("admin-service-audit-search").RequireAuthorization().AllowAnonymous();
-app.MapGet("/api/v1/admin/return-requests", async (HttpContext context, ClaimsPrincipal user,
+publicContractRoutes.MapGet("/api/v1/admin/return-requests", async (HttpContext context, ClaimsPrincipal user,
     AdminReturnRequestsGateway gateway, IAdminGrantAuthorization authorization) =>
 {
     if (user.Identity?.IsAuthenticated != true)
@@ -464,10 +468,10 @@ app.MapGet("/api/v1/admin/return-requests", async (HttpContext context, ClaimsPr
 
     await gateway.RelayRead(context, user, limit, cursor, caseReference);
 }).RequireRateLimiting("admin-return-requests").RequireAuthorization().AllowAnonymous();
-app.MapPost("/internal/v1/catalog/variants", CheckoutCatalog.ReadVariants);
-app.MapPost("/internal/v1/promotions/targets", CatalogShareTargets.Read);
+contractRoutes.MapPost("/internal/v1/catalog/variants", CheckoutCatalog.ReadVariants);
+contractRoutes.MapPost("/internal/v1/promotions/targets", CatalogShareTargets.Read);
 
-app.MapPost("/api/v1/admin/products", async (PublishProduct input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+publicContractRoutes.MapPost("/api/v1/admin/products", async (PublishProduct input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
 {
     if (!authorization.HasGlobal(user, "catalog.products.create"))
         return await DenyCatalogAdmin(context, user, catalog, "catalog.products.create", "direct-publish", "product", null, "global", null);
@@ -486,7 +490,7 @@ app.MapPost("/api/v1/admin/products", async (PublishProduct input, ClaimsPrincip
         return Results.Conflict();
     }
 }).RequireAuthorization(p => p.RequireRole("Admin"));
-app.MapGet("/api/v1/admin/products", async (ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+publicContractRoutes.MapGet("/api/v1/admin/products", async (ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
 {
     var global = authorization.HasGlobal(user, "catalog.products.read");
     var productScopes = authorization.ScopedIds(user, "catalog.products.read", "product");
@@ -499,7 +503,7 @@ app.MapGet("/api/v1/admin/products", async (ClaimsPrincipal user, HttpContext co
     return Results.Ok(new { items });
 })
     .RequireAuthorization(p => p.RequireRole("Admin"));
-app.MapPut("/api/v1/admin/products/{id:guid}", async (Guid id, UpdateProductTranslations input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+publicContractRoutes.MapPut("/api/v1/admin/products/{id:guid}", async (Guid id, UpdateProductTranslations input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
 {
     if (!authorization.Has(user, "catalog.products.edit", "product", id.ToString("D")))
         return await DenyCatalogAdmin(context, user, catalog, "catalog.products.edit", "translations-edit", "product", id.ToString("D"), "product", id.ToString("D"));
@@ -509,7 +513,7 @@ app.MapPut("/api/v1/admin/products/{id:guid}", async (Guid id, UpdateProductTran
     await AuditCatalogFailure(catalog, audit, "not-found");
     return Results.NotFound();
 }).RequireAuthorization(p => p.RequireRole("Admin"));
-app.MapPost("/api/v1/admin/products/drafts", async (ProductDraftInput input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+publicContractRoutes.MapPost("/api/v1/admin/products/drafts", async (ProductDraftInput input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
 {
     if (!authorization.HasGlobal(user, "catalog.products.create"))
         return await DenyCatalogAdmin(context, user, catalog, "catalog.products.create", "draft-create", "product", null, "global", null);
@@ -529,7 +533,7 @@ app.MapPost("/api/v1/admin/products/drafts", async (ProductDraftInput input, Cla
         return Results.Conflict();
     }
 }).RequireAuthorization(p => p.RequireRole("Admin"));
-app.MapPut("/api/v1/admin/products/{id:guid}/draft", async (Guid id, ProductDraftInput input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+publicContractRoutes.MapPut("/api/v1/admin/products/{id:guid}/draft", async (Guid id, ProductDraftInput input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
 {
     if (!authorization.Has(user, "catalog.products.edit", "product", id.ToString("D")))
         return await DenyCatalogAdmin(context, user, catalog, "catalog.products.edit", "draft-save", "product", id.ToString("D"), "product", id.ToString("D"));
@@ -548,7 +552,7 @@ app.MapPut("/api/v1/admin/products/{id:guid}/draft", async (Guid id, ProductDraf
             return Results.NoContent();
     }
 }).RequireAuthorization(p => p.RequireRole("Admin"));
-app.MapGet("/api/v1/admin/products/{id:guid}/preview", async (Guid id, string? lang, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+publicContractRoutes.MapGet("/api/v1/admin/products/{id:guid}/preview", async (Guid id, string? lang, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
 {
     if (!authorization.Has(user, "catalog.products.read", "product", id.ToString("D")))
         return await DenyCatalogAdmin(context, user, catalog, "catalog.products.read", "draft-preview", "product", id.ToString("D"), "product", id.ToString("D"));
@@ -568,7 +572,7 @@ app.MapGet("/api/v1/admin/products/{id:guid}/preview", async (Guid id, string? l
     }
     return Results.Ok(CatalogQueries.Preview(preview.Product));
 }).RequireAuthorization(p => p.RequireRole("Admin"));
-app.MapPost("/api/v1/admin/products/{id:guid}/publish", async (Guid id, AdminActionReason input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+publicContractRoutes.MapPost("/api/v1/admin/products/{id:guid}/publish", async (Guid id, AdminActionReason input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
 {
     if (!authorization.Has(user, "catalog.products.publish", "product", id.ToString("D")))
         return await DenyCatalogAdmin(context, user, catalog, "catalog.products.publish", "draft-publish", "product", id.ToString("D"), "product", id.ToString("D"));
@@ -595,7 +599,7 @@ app.MapPost("/api/v1/admin/products/{id:guid}/publish", async (Guid id, AdminAct
         return Results.Conflict();
     }
 }).RequireAuthorization(p => p.RequireRole("Admin"));
-app.MapPost("/api/v1/admin/products/{id:guid}/archive", async (Guid id, AdminActionReason input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
+publicContractRoutes.MapPost("/api/v1/admin/products/{id:guid}/archive", async (Guid id, AdminActionReason input, ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
 {
     if (!authorization.Has(user, "catalog.products.publish", "product", id.ToString("D")))
         return await DenyCatalogAdmin(context, user, catalog, "catalog.products.publish", "archive", "product", id.ToString("D"), "product", id.ToString("D"));
@@ -607,7 +611,7 @@ app.MapPost("/api/v1/admin/products/{id:guid}/archive", async (Guid id, AdminAct
 })
     .RequireAuthorization(p => p.RequireRole("Admin"));
 
-app.MapGet("/api/v1/admin/catalog/audit-events", async (
+publicContractRoutes.MapGet("/api/v1/admin/catalog/audit-events", async (
     string? actorUserId, string? action, string? targetType, string? targetId, string? outcome,
     string? correlationId, DateTimeOffset? from, DateTimeOffset? until, string? cursor, int? limit,
     ClaimsPrincipal user, HttpContext context, ICatalog catalog, IAdminGrantAuthorization authorization) =>
@@ -629,44 +633,44 @@ app.MapGet("/api/v1/admin/catalog/audit-events", async (
     catch (ArgumentException) { return Results.BadRequest(); }
     return Results.Ok(new { service = "catalog", items = result.Items, nextCursor = EncodeCatalogAuditCursor(result.NextCursor) });
 }).RequireAuthorization(p => p.RequireRole("Admin"));
-app.MapPost("/api/v1/seller/offers", async (NewOffer input, ClaimsPrincipal user, ICatalog catalog, IInventory inventory) =>
+publicContractRoutes.MapPost("/api/v1/seller/offers", async (NewOffer input, ClaimsPrincipal user, ICatalog catalog, IInventory inventory) =>
 {
     if (!await catalog.HasVariant(input.VariantId)) return Results.NotFound();
     return await inventory.Create(input, user.FindFirstValue("moda:seller-id")!, user.Identity!.Name!);
 }).RequireAuthorization(p => p.RequireRole("Seller"));
-app.MapPut("/api/v1/seller/offers/{id:guid}", (Guid id, OfferChange input, ClaimsPrincipal user, IInventory inventory) =>
+publicContractRoutes.MapPut("/api/v1/seller/offers/{id:guid}", (Guid id, OfferChange input, ClaimsPrincipal user, IInventory inventory) =>
     inventory.Edit(id, input, user.FindFirstValue("moda:seller-id")!)).RequireAuthorization(p => p.RequireRole("Seller"));
 
-app.MapGet("/api/v1/seller/share-links", (HttpContext context, ClaimsPrincipal user, PromotionsGateway promotions) =>
+publicContractRoutes.MapGet("/api/v1/seller/share-links", (HttpContext context, ClaimsPrincipal user, PromotionsGateway promotions) =>
     promotions.RelaySeller(context, user)).RequireAuthorization(p => p.RequireRole("Seller"));
-app.MapPost("/api/v1/seller/share-links", (HttpContext context, ClaimsPrincipal user,
+publicContractRoutes.MapPost("/api/v1/seller/share-links", (HttpContext context, ClaimsPrincipal user,
     ShareLinkCreateRequest input, PromotionsGateway promotions) => promotions.Create(context, user, input))
     .RequireAuthorization(p => p.RequireRole("Seller"));
-app.MapPost("/api/v1/seller/share-links/{id:guid}/revoke", (Guid id, HttpContext context,
+publicContractRoutes.MapPost("/api/v1/seller/share-links/{id:guid}/revoke", (Guid id, HttpContext context,
     ClaimsPrincipal user, PromotionsGateway promotions) => promotions.Revoke(context, user, id))
     .RequireAuthorization(p => p.RequireRole("Seller"));
-app.MapPost("/api/v1/share-links/views", (ShareLinkViewRequest input, HttpContext context, PromotionsGateway promotions) =>
+publicContractRoutes.MapPost("/api/v1/share-links/views", (ShareLinkViewRequest input, HttpContext context, PromotionsGateway promotions) =>
     promotions.RelayView(context, input)).AllowAnonymous();
-app.MapPost("/api/v1/share-links/interactions/size-selection", (CampaignInteractionRequest input,
+publicContractRoutes.MapPost("/api/v1/share-links/interactions/size-selection", (CampaignInteractionRequest input,
     HttpContext context, PromotionsGateway promotions) => promotions.RelayInteraction(context, input, "size-selection")).AllowAnonymous();
-app.MapPost("/api/v1/share-links/interactions/measurement-guide-open", (CampaignInteractionRequest input,
+publicContractRoutes.MapPost("/api/v1/share-links/interactions/measurement-guide-open", (CampaignInteractionRequest input,
     HttpContext context, PromotionsGateway promotions) => promotions.RelayInteraction(context, input, "measurement-guide-open")).AllowAnonymous();
 
-app.MapGet("/api/v1/products", async (string? q, string? lang, ICatalog catalog, IInventory inventory,
+publicContractRoutes.MapGet("/api/v1/products", async (string? q, string? lang, ICatalog catalog, IInventory inventory,
     IActiveSellerDirectory sellers, CancellationToken cancellationToken) =>
 {
     if (!CatalogRules.TryNormalizeLanguage(lang, out var language))
         return Results.BadRequest(new { error = "lang must be 'tr' or 'en'." });
     return Results.Ok(new { items = await CatalogQueries.Browse(catalog, inventory, sellers, q?.Trim() ?? "", language, cancellationToken) });
 });
-app.MapGet("/api/catalog/products", async (string? lang, ICatalog catalog, IInventory inventory,
+publicContractRoutes.MapGet("/api/catalog/products", async (string? lang, ICatalog catalog, IInventory inventory,
     IActiveSellerDirectory sellers, CancellationToken cancellationToken) =>
 {
     if (!CatalogRules.TryNormalizeLanguage(lang, out var language))
         return Results.BadRequest(new { error = "lang must be 'tr' or 'en'." });
     return Results.Ok(await CatalogQueries.Browse(catalog, inventory, sellers, "", language, cancellationToken));
 });
-app.MapGet("/api/v1/seller/products", async (string? q, string? lang, ClaimsPrincipal user, ICatalog catalog,
+publicContractRoutes.MapGet("/api/v1/seller/products", async (string? q, string? lang, ClaimsPrincipal user, ICatalog catalog,
     IInventory inventory, IActiveSellerDirectory sellers, CancellationToken cancellationToken) =>
 {
     if (!CatalogRules.TryNormalizeLanguage(lang, out var language))
@@ -674,7 +678,7 @@ app.MapGet("/api/v1/seller/products", async (string? q, string? lang, ClaimsPrin
     return Results.Ok(new { items = await CatalogQueries.Browse(catalog, inventory, sellers, q?.Trim() ?? "", language,
         cancellationToken, sellerId: user.FindFirstValue("moda:seller-id")) });
 }).RequireAuthorization(p => p.RequireRole("Seller"));
-app.MapGet("/api/catalog/products/{slug}", async (string slug, string? lang, ICatalog catalog, IInventory inventory,
+publicContractRoutes.MapGet("/api/catalog/products/{slug}", async (string slug, string? lang, ICatalog catalog, IInventory inventory,
     IActiveSellerDirectory sellers, CancellationToken cancellationToken) =>
 {
     if (!CatalogRules.TryNormalizeLanguage(lang, out var language))
