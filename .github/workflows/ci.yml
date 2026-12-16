@@ -12,7 +12,7 @@ jobs:
   compose-smoke:
     name: Compose build and smoke tests
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       MODA_RESERVATION_TTL_SECONDS: '8'
       MODA_AUTH_RATE_LIMIT: '100'
@@ -20,6 +20,7 @@ jobs:
       MODA_TEST_SLUG: ci-boutique-jacket
       COMPOSE_PROJECT_NAME: moda-backup-restore-${{ github.run_id }}-${{ github.run_attempt }}
       MODA_BACKUP_RESTORE_CONFIRM_SYNTHETIC_ONLY: 'YES'
+      MODA_MIGRATIONS_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
       MODA_PAYMENT_SIMULATOR_ENABLED: 'true'
       MODA_SYNTHETIC_SHIPPING_ENABLED: 'true'
       MODA_SYNTHETIC_SHIPPING_FEE_MINOR: '6000'
@@ -29,6 +30,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Generate isolated Staging smoke-test secrets
         shell: bash
         run: |
@@ -50,7 +52,8 @@ jobs:
             printf 'MODA_BOOTSTRAP_ADMIN_EMAIL=admin@example.test\n'
             printf 'MODA_BOOTSTRAP_ADMIN_PASSWORD=MODA-CI-Admin!%s\n' "$(openssl rand -hex 24)"
           } > "$RUNNER_TEMP/moda-staging.env"
-      - name: Verify Staging hardening
+      - name: Verify Staging migration safety and hardening
+        timeout-minutes: 35
         shell: bash
         run: |
           set -euo pipefail
@@ -59,6 +62,7 @@ jobs:
           set +a
           compose=(docker compose --env-file "$RUNNER_TEMP/moda-staging.env" --project-name moda-staging-hardening -f compose.yaml -f compose.staging.yaml)
           "${compose[@]}" config --quiet
+          bash tests/migrations.sh "${compose[@]}"
           "${compose[@]}" up --build --wait --wait-timeout 120
           node tests/staging-security.mjs
       - name: Stop Staging hardening stack
