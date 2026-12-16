@@ -27,9 +27,6 @@ ModaTelemetry.Configure(builder, "moda-api");
 var adminServiceAuditRateLimit = builder.Configuration.GetValue("AdminServiceAuditRateLimit", 10);
 if (adminServiceAuditRateLimit is < 1 or > 100)
     throw new InvalidOperationException("AdminServiceAuditRateLimit must be between 1 and 100.");
-var adminServiceAuditRateLimit = builder.Configuration.GetValue("AdminServiceAuditRateLimit", 10);
-if (adminServiceAuditRateLimit is < 1 or > 100)
-    throw new InvalidOperationException("AdminServiceAuditRateLimit must be between 1 and 100.");
 
 
 const string localCheckoutAdminKey = "local-checkout-admin-gateway-key-please-rotate-0001";
