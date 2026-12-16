@@ -35,7 +35,9 @@ public sealed class ReservationWorker(
             }
             catch (Exception exception)
             {
-                logger.LogError("Checkout background pass failed ({ExceptionType}).", exception.GetType().Name);
+                logger.LogError(
+                    "Checkout background pass failed (EventCode={EventCode}, ExceptionType={ExceptionType}).",
+                    "checkout_reservation_worker_pass_failed", exception.GetType().Name);
             }
 
             try { await Task.Delay(TimeSpan.FromMilliseconds(options.WorkerPollMilliseconds), stoppingToken); }
@@ -58,8 +60,9 @@ public sealed class ReservationWorker(
                 {
                     await store.FailReservationAsync(work.OrderId, failure, cancellationToken);
                     outcome = "rejected";
-                    logger.LogInformation("Pre-reservation checks rejected order {OrderId} with code {FailureCode}.",
-                        work.OrderId, failure);
+                    logger.LogInformation(
+                        "Pre-reservation validation rejected work (EventCode={EventCode}, FailureCode={FailureCode}).",
+                        "checkout_pre_reservation_rejected", failure);
                     return;
                 }
                 result = await inventory.ReserveAsync(work.Command, cancellationToken);
@@ -68,7 +71,9 @@ public sealed class ReservationWorker(
             {
                 await store.FailReservationAsync(work.OrderId, "reservation_conflict", cancellationToken);
                 outcome = "conflict";
-                logger.LogError("Inventory idempotency fingerprint conflicted for order {OrderId}.", work.OrderId);
+                logger.LogError(
+                    "Inventory reservation idempotency conflict (EventCode={EventCode}, StatusCode={StatusCode}).",
+                    "inventory_reservation_idempotency_conflict", 409);
                 return;
             }
             if (!MatchesCommand(work.Command, result))
@@ -82,7 +87,9 @@ public sealed class ReservationWorker(
         {
             await store.FailReservationAsync(work.OrderId, failure.Code, cancellationToken);
             outcome = failure.StatusCode == 409 ? "conflict" : "rejected";
-            logger.LogWarning("Inventory rejected reservation for order {OrderId} with code {FailureCode}.", work.OrderId, failure.Code);
+            logger.LogWarning(
+                "Inventory rejected reservation work (EventCode={EventCode}, StatusCode={StatusCode}).",
+                "inventory_reservation_rejected", failure.StatusCode);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -93,8 +100,9 @@ public sealed class ReservationWorker(
         {
             await store.RetryReservationAsync(work.OrderId, exception.GetType().Name, cancellationToken);
             outcome = "retry";
-            logger.LogWarning("Reservation delivery will retry for order {OrderId} after {ExceptionType}.",
-                work.OrderId, exception.GetType().Name);
+            logger.LogWarning(
+                "Reservation delivery will retry (EventCode={EventCode}, ExceptionType={ExceptionType}).",
+                "checkout_reservation_delivery_retry", exception.GetType().Name);
         }
         finally
         {
@@ -114,7 +122,9 @@ public sealed class ReservationWorker(
                 if (string.Equals(reservation.Status, "expired", StringComparison.OrdinalIgnoreCase))
                 {
                     await store.MarkOrderExpiredAsync(orderId, reservation.ReservationId, cancellationToken);
-                    logger.LogInformation("Reconciled expired reservation for order {OrderId}.", orderId);
+                    logger.LogInformation(
+                        "Expired reservation reconciled (EventCode={EventCode}).",
+                        "checkout_reservation_expiry_reconciled");
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -123,8 +133,9 @@ public sealed class ReservationWorker(
             }
             catch (Exception exception)
             {
-                logger.LogWarning("Reservation expiry reconciliation will retry for order {OrderId} after {ExceptionType}.",
-                    orderId, exception.GetType().Name);
+                logger.LogWarning(
+                    "Reservation expiry reconciliation will retry (EventCode={EventCode}, ExceptionType={ExceptionType}).",
+                    "checkout_reservation_expiry_retry", exception.GetType().Name);
             }
         }
     }

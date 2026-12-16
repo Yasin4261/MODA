@@ -15,31 +15,34 @@ public sealed class AccountEmailDelivery(IConfiguration configuration, IWebHostE
     : IAccountEmailDelivery
 {
     public Task SendConfirmationAsync(string to, string displayName, string link, CancellationToken cancellationToken) =>
-        SendAsync(to, displayName, "Verify your MODA email", "Verify your email", link, cancellationToken);
+        SendAsync(to, displayName, "Verify your MODA email", "Verify your email", link,
+            "identity_email_verification", cancellationToken);
 
     public Task SendPasswordResetAsync(string to, string displayName, string link, CancellationToken cancellationToken) =>
-        SendAsync(to, displayName, "Reset your MODA password", "Reset your password", link, cancellationToken);
+        SendAsync(to, displayName, "Reset your MODA password", "Reset your password", link,
+            "identity_password_reset", cancellationToken);
 
     public Task SendMfaRecoveryChallengeAsync(
         string to, string displayName, string caseReference, string code, CancellationToken cancellationToken) =>
         SendMessageAsync(to, displayName, "Confirm MODA account recovery",
             $"Hello {displayName},\n\nMODA support requested an MFA recovery for your account (case {caseReference}).\n\n" +
             $"One-time code: {code}\nThis code expires in 10 minutes. Share it only with the MODA support agent handling this case.\n\n" +
-            "If you did not request this, do not share the code and contact MODA support.", cancellationToken,
-            suppressDevelopmentBodyLogging: true);
+            "If you did not request this, do not share the code and contact MODA support.",
+            "identity_mfa_recovery_challenge", cancellationToken);
 
     public Task SendMfaRecoveryNoticeAsync(
         string to, string displayName, string caseReference, CancellationToken cancellationToken) =>
         SendMessageAsync(to, displayName, "MODA account security update",
             $"Hello {displayName},\n\nMODA support completed an MFA reset for your account (case {caseReference}).\n\n" +
             "All previous authenticator and recovery codes were revoked. Your next sign-in requires fresh authenticator enrollment.\n\n" +
-            "If you did not request this, contact MODA support immediately and secure your email account.", cancellationToken);
+            "If you did not request this, contact MODA support immediately and secure your email account.",
+            "identity_mfa_recovery_notice", cancellationToken);
 
-    private async Task SendAsync(string to, string displayName, string subject, string intro, string link, CancellationToken cancellationToken)
+    private async Task SendAsync(string to, string displayName, string subject, string intro, string link,
+        string eventCode, CancellationToken cancellationToken)
     {
         var body = $"Hello {displayName},\n\n{intro}:\n{link}\n\nIf you did not request this, you can ignore this message.";
-        await SendMessageAsync(to, displayName, subject, body, cancellationToken,
-            suppressDevelopmentBodyLogging: subject == "Reset your MODA password");
+        await SendMessageAsync(to, displayName, subject, body, eventCode, cancellationToken);
     }
 
     private async Task SendMessageAsync(
@@ -47,8 +50,8 @@ public sealed class AccountEmailDelivery(IConfiguration configuration, IWebHostE
         string displayName,
         string subject,
         string body,
-        CancellationToken cancellationToken,
-        bool suppressDevelopmentBodyLogging = false)
+        string eventCode,
+        CancellationToken cancellationToken)
     {
         var provider = configuration["Email:Provider"];
         if (string.IsNullOrWhiteSpace(provider))
@@ -58,10 +61,9 @@ public sealed class AccountEmailDelivery(IConfiguration configuration, IWebHostE
         {
             if (!environment.IsDevelopment())
                 throw new InvalidOperationException("Console email delivery is allowed only in Development.");
-            if (suppressDevelopmentBodyLogging)
-                logger.LogInformation("Local email for {Address}: {Subject}", to, subject);
-            else
-                logger.LogInformation("Local email for {Address}: {Subject}\n{Body}", to, subject, body);
+            logger.LogInformation(
+                "Development email delivery completed (EventCode={EventCode}, Status={Status}).",
+                eventCode, "emulated");
             return;
         }
         if (!provider.Equals("Smtp", StringComparison.OrdinalIgnoreCase))
