@@ -14,6 +14,7 @@ Use the [project brief](project-brief.md) and [open decisions](decisions.md) to 
 | Cart, quote, order and stock reservation milestone | [Checkout milestone contracts](checkout-milestone.md) |
 | Delivery totals, payment attempts and late confirmations | [Proposed payment contract](payment-milestone.md) |
 | Issues, branching, pull requests and releases | [GitHub workflow](github-workflow.md) |
+| CI/CD checks, deployment and recovery rules | [CI/CD rules](ci-cd.md) |
 | Testing, release and operations | [Delivery and verification](delivery.md) |
 | Metrics, tracing and telemetry safety | [Observability](observability.md) |
 | Implementation order and acceptance | [Roadmap](roadmap.md) |

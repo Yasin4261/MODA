@@ -1,5 +1,7 @@
 # Delivery and verification
 
+Use the [CI/CD rules](ci-cd.md) when changing checks or preparing a deployment.
+
 | Stage | Evidence |
 | --- | --- |
 | Feature brief | Actor, workflow, acceptance examples, data changes, permissions, and ownership of open decisions. |

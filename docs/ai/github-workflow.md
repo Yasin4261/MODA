@@ -1,5 +1,7 @@
 # GitHub development workflow
 
+Follow the [CI/CD rules](ci-cd.md) for verification, deployment and recovery practices.
+
 Use GitHub Issues to track feature scope, acceptance examples, and decisions. Keep implementation notes and test results on the linked pull request.
 
 1. Start a short-lived branch from current `main`, such as `feat/123-catalog-persistence`, `fix/124-stock-reservation`, or `docs/125-setup`.

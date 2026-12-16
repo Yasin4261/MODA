@@ -1,0 +1,20 @@
+# CI/CD rules
+
+## Continuous integration
+
+- Run the affected checks locally before opening or updating a pull request. Review the [CI workflow](../../.github/workflows/ci.yml) for the full integration sequence and wait for required checks on the latest commit before merging.
+- Validate Compose configuration and build the stack with `docker compose up --build -d`, then inspect `docker compose ps`. Check storefront and API integration through `http://localhost:5173` and API liveness at `http://localhost:5080/health`.
+- Run relevant business-rule, PostgreSQL, authorization and browser journey tests. For service tests, use the isolated [service test procedure](service-tests.md). Verify affected UI flows at mobile, tablet and desktop widths.
+- Keep CI fixtures synthetic and credentials isolated. Never commit secrets or expose production credentials to pull-request jobs. Preserve least-privilege workflow permissions and clean up test stacks and volumes only when they are isolated test resources.
+- Keep failure diagnostics useful without exposing secrets. Preserve readiness failure-injection isolation and the separate short checkout and longer payment reservation windows documented in [delivery](delivery.md).
+- When changing a workflow, validate its configuration and exercise the affected paths. Document any checks that could not run and why.
+
+## Continuous delivery
+
+- Require reviewed pull requests and passing Compose smoke checks on `main`. Follow the [GitHub workflow](github-workflow.md) for squash merges, version selection and release notes.
+- Promote the same immutable build through staging to production. Keep environment credentials in the deployment secret store and use environment-specific configuration. Require staging verification before production rollout.
+- Start database services and wait for readiness, build service images, then run each service's `--migrate` command before starting application services. Stop rollout on any migration failure. Follow the [delivery recovery procedure](delivery.md) for partially migrated environments.
+- After deployment, run smoke and readiness checks and verify key customer, seller and admin flows. Retain the previous compatible image and verified backups. Roll back only after confirming schema compatibility; otherwise use a documented fix-forward or recovery plan.
+- Publish each candidate and release with a unique annotated SemVer tag on the exact verified commit and matching GitHub Release notes. Verify the remote tag target. Never move, delete or reuse published tags.
+
+These are delivery requirements. The repository's current GitHub Actions workflow provides CI verification; deployment automation must be configured and verified separately before claiming an environment is deployed.
