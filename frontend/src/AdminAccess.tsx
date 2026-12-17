@@ -75,6 +75,7 @@ const capabilityOptions: GrantCapability[] = [
   { name: 'fulfillment.returns.read', scopes: ['global'] },
   { name: 'fulfillment.audit.read', scopes: ['global'] },
   { name: 'orders.timeline.read', scopes: ['global'] },
+  { name: 'engagement.reviews.moderate', scopes: ['global'] },
 ]
 
 const emptyFilters: AuditFilters = {

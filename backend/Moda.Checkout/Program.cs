@@ -254,6 +254,12 @@ contractRoutes.MapGet("/api/v1/orders/{orderId:guid}", async (
     return order is null ? Results.NotFound() : Results.Ok(order);
 });
 
+contractRoutes.MapGet("/internal/v1/review-eligibility/{orderItemId:guid}", async (
+    Guid orderItemId, HttpContext context, CheckoutApplication checkout, CancellationToken ct) =>
+{
+    var variant = await checkout.ReviewVariantAsync(RequireCustomer(context), orderItemId, ct);
+    return variant is null ? Results.NotFound() : Results.Ok(new { variantId = variant });
+});
 contractRoutes.MapGet("/api/v1/seller/orders", async (
     HttpContext context,
     CheckoutApplication checkout,

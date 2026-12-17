@@ -20,6 +20,7 @@ public static class AdminCapabilities
     public const string PaymentsAuditRead = "payments.audit.read";
     public const string FulfillmentReturnsRead = "fulfillment.returns.read";
     public const string FulfillmentAuditRead = "fulfillment.audit.read";
+    public const string EngagementReviewsModerate = "engagement.reviews.moderate";
     public const string OrdersTimelineRead = "orders.timeline.read";
 
     private static readonly IReadOnlyDictionary<string, AdminCapabilityDefinition> Registry =
@@ -43,6 +44,7 @@ public static class AdminCapabilities
             [PaymentsAuditRead] = new(PaymentsAuditRead, [AdminScopes.Global], true),
             [FulfillmentReturnsRead] = new(FulfillmentReturnsRead, [AdminScopes.Global], true),
             [FulfillmentAuditRead] = new(FulfillmentAuditRead, [AdminScopes.Global], true),
+            [EngagementReviewsModerate] = new(EngagementReviewsModerate, [AdminScopes.Global], true),
             [OrdersTimelineRead] = new(OrdersTimelineRead, [AdminScopes.Global], true),
         };
 

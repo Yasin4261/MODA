@@ -2,7 +2,7 @@ namespace Moda.Engagement;
 
 sealed class FavoriteApplication(IFavoriteStore store)
 {
-    public static bool IsValidCustomer(string id) => id.Length is >= 1 and <= 450;
+    public static bool IsValidCustomer(string? id) => !string.IsNullOrWhiteSpace(id) && id.Length <= 450 && !id.Any(char.IsControl);
 
     public async Task<FavoritePage> List(string customerId, Guid? cursor, CancellationToken ct)
     {

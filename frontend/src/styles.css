@@ -298,3 +298,12 @@ fieldset button { min-width: 44px; }
 .favorites-page ul { list-style: none; padding: 0; }
 .favorites-page li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: 1rem 0; border-bottom: 1px solid #d7d7d7; }
 .favorites-page a { overflow-wrap: anywhere; }
+
+.review-panel { margin-block: 2rem; max-width: 60rem; }
+.review-panel ul { list-style: none; padding: 0; }
+.review-panel li, .review-editor { border-bottom: 1px solid #d7d7d7; padding-block: 1rem; overflow-wrap: anywhere; }
+.review-editor summary { cursor: pointer; }
+.review-editor form { display: grid; gap: .75rem; max-width: 32rem; margin-block: 1rem; }
+.review-editor label { display: grid; gap: .4rem; }
+.review-editor textarea { min-height: 6rem; width: 100%; }
+.review-panel button { margin-inline-end: .5rem; }
