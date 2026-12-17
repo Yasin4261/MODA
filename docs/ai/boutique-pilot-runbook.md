@@ -16,6 +16,31 @@ The following public sources were reviewed on 18 December 2026. These are resear
 
 The owner can replace any lead with a boutique better suited to the pilot. Record invitations, responses and permissions in the approved workspace. Link only the decision and evidence references in #28. No invitation or partnership is recorded by this list.
 
+## Invitation and intake
+
+The marketplace owner can adapt this invitation for an approved business contact. Confirm the sender and proposed trial scope before sending.
+
+> Hello,
+>
+> We are preparing MODA, a marketplace for boutiques. We would like to discuss a small trial with your team using selected products and a shared shopping experience. Would you be interested in a short conversation about your assortment, stock updates, shipping and returns?
+>
+> If you are interested, please let us know who can discuss product photo permissions and operational requirements. Participation and commercial terms would need a separate agreement.
+>
+> Thank you,
+> MODA
+
+For interested boutiques, the pilot coordinator records the following in the approved workspace.
+
+| Question | Evidence to collect |
+| --- | --- |
+| Does the boutique want to participate, and in what scope? | Owner decision, date and reference to the agreed scope |
+| Which products and sizes can be listed? | Approved product references, current stock source and measurement owner |
+| May MODA display the images and descriptions? | Written permission and any limits on channels, duration or reuse |
+| Who handles dispatch and returns? | Agreed dispatch promise, delivery and return costs, tracking process and escalation owner |
+| Who handles customer support and pilot incidents? | Assigned support and recovery owners with the approved escalation route |
+
+Record a decline or missing permission as an open recruitment item and choose another lead with the marketplace owner. Confirm commercial and legal terms through #18 before any live transaction.
+
 ## Prepare the pilot
 
 | Owner | Input and completion evidence | If missing |
