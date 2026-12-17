@@ -33,3 +33,5 @@ The `rc.9` baseline (`b8afc817`, PR #37) passed full Compose run #69 and include
 [PR #105](https://github.com/Yasin4261/MODA/pull/105) combines customer favorites (#93), category-based related products (#95), verified reviews and moderation (#100), shareable search (#102), and the dependency patches in #97 and #98. The combined branch requires full Compose CI and review before merging. The source PRs remain available for focused review.
 
 Personalized recommendations and live campaign validation remain future work. Prioritize further changes using observed abandonment and support reasons. Record setup and business-rule evidence on the relevant PR. See the [UX plan](ui-ux.md), [decision register](decisions.md) and [delivery checks](delivery.md).
+
+Use the [boutique pilot runbook](boutique-pilot-runbook.md) to prepare the operational evidence for #26 and #28. Real pilot results require named owners and approved inputs.
