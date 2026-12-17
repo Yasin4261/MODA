@@ -1,6 +1,6 @@
 # MODA
 
-MODA is a multi-seller marketplace starter with ASP.NET Core 10 Catalog, Inventory, Identity, Checkout, Payments, Fulfillment, Promotions, and Customer Engagement services, separate PostgreSQL stores, and a React storefront. Customers search published products and compare offers in TRY by size.
+MODA is a marketplace exclusively for boutiques. Customers browse and search published products in TRY, select a size and buy from boutiques. The starter includes ASP.NET Core 10 Catalog, Inventory, Identity, Checkout, Payments, Fulfillment, Promotions, and Customer Engagement services, separate PostgreSQL stores, and a React storefront.
 
 ## Run with Docker
 
@@ -20,7 +20,7 @@ Nginx forwards same-origin API requests to Catalog. Catalog reads matching publi
 
 ### Try the boutique workflow
 
-Browse as a visitor or select **Sign in**. Compose enables development-only staff accounts. Use `admin` with `admin-local` to publish a product with comma-separated sizes. Use `deniz` with `deniz-local` and `kiyi` with `kiyi-local` to list the same size from separate boutiques. Sign out and search by product name to compare both offers. Sellers can update their own prices and stock. A stale version or mismatched owner returns a conflict and preserves the stored offer.
+Browse as a visitor or select **Sign in**. Compose enables development-only staff accounts. Use `admin` with `admin-local` to publish a product with comma-separated sizes. Use `deniz` with `deniz-local` and `kiyi` with `kiyi-local` to list the same size from separate boutiques. Sign out and search by product name to see the published listings. Sellers can update their own prices and stock. A stale version or mismatched owner returns a conflict and preserves the stored offer.
 
 Development services apply their numbered SQL migrations automatically at startup. Staging and Production services never apply schema changes during normal startup: run each service once with `--migrate` before starting the applications. Migration history is recorded in the owning database in the same transaction as its SQL. The initial migrations preserve the three starter products. The service databases persist across `docker compose down`. The payment simulator and synthetic shipping are opt-in local test fixtures, disabled by default and blocked outside Development. The TRY 60 per-boutique amount is a synthetic test fee, not a carrier quote or production rate. Delivery amounts are shown separately and remain unallocated in seller settlement until the fee bearer is decided. Neither fixture accepts live money or enables a real pilot.
 
@@ -97,7 +97,7 @@ Sign in as a customer, open a product, and add an available boutique offer to th
 
 ### Instagram and TikTok share links
 
-An approved boutique can open **Social links** on `/seller`, select one of its active offers, and create an Instagram or TikTok link. The link opens the shared product with its selected variant; shoppers can compare every active boutique offer. The random campaign code is shown once. Copy it before leaving the screen, because later reports cannot recover it. A customer can register or sign in and return to that product link safely.
+An approved boutique can open **Social links** on `/seller`, select one of its active offers, and create an Instagram or TikTok link. The link opens the shared product with its selected variant. The random campaign code is shown once. Copy it before leaving the screen, because later reports cannot recover it. A customer can register or sign in and return to that product link safely.
 
 Seller reports count raw valid product-page load events, not unique people. A conversion appears only after local payment capture and order confirmation, with aggregate counts split between the source boutique and purchased boutiques. The purchased-boutique breakdown counts seller-order rows in Checkout; it does not indicate shipment or delivery. Reports contain no buyer/order details. This is synthetic-only measurement: callers can replay a raw view, so the count is not billable reach. Keep real social campaigns and live orders gated until payment/provider, support, shipping/return, and image-rights decisions are complete. See [social campaign scope and pilot gates](docs/ai/social-campaigns.md).
 

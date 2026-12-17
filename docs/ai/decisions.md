@@ -2,6 +2,10 @@
 
 The proposals below support planning. Treat them as assumptions until confirmed; the dated entries below are owner decisions. The market and channel strategy is in [competitive-position.md](competitive-position.md).
 
+## Marketplace positioning, 18 December 2026
+
+The marketplace owner confirmed a shopping marketplace comparable in experience to Trendyol or Hepsiburada, with boutiques as the only seller type. Prioritize browsing, search, product discovery, checkout and order tracking. Comparing offers for identical products is outside the current product priorities. Existing catalog and seller ownership rules remain in place.
+
 | Decision | Proposed starting point | Needed before |
 | --- | --- | --- |
 | Launch market and users | TRY is confirmed. Turkey, Turkish copy, and responsive web are the planning assumptions. | Scope and copy approval |

@@ -1,6 +1,6 @@
 # Working on MODA
 
-MODA is a multi-seller marketplace. The ASP.NET Core API lives in `backend/Moda.Api`, and the React and TypeScript storefront lives in `frontend`. Read the [README](README.md) for the Docker workflow and PostgreSQL schema plan.
+MODA is a marketplace exclusively for boutiques. Prioritize marketplace browsing, search, checkout and order tracking. Comparing offers for identical products is outside current product priorities. The ASP.NET Core API lives in `backend/Moda.Api`, and the React and TypeScript storefront lives in `frontend`. Read the [README](README.md) for the Docker workflow and PostgreSQL schema plan.
 
 ## AI agent preferences
 

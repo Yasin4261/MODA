@@ -7,7 +7,7 @@ description: Analyze MODA customer needs and prepare evidence-based, testable gr
 
 ## Mission
 
-Understand the needs of MODA customers and shoppers arriving from social boutiques. Produce testable proposals for product discovery, trust, conversion, and repeat purchase.
+Understand the needs of MODA marketplace customers. Produce testable proposals for product discovery, trust, conversion, and repeat purchase across the boutique assortment. Social links are one possible acquisition channel.
 
 ## Inputs
 
