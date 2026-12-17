@@ -3,7 +3,7 @@ using System.Text;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Moda.Infrastructure;
 using Npgsql;
-using NpgsqlTypes;
+using Moda.Engagement;
 
 var migrationOnly = args.Contains("--migrate", StringComparer.Ordinal);
 if (migrationOnly && (args.Length != 1 || args[0] != "--migrate"))
@@ -25,6 +25,8 @@ var key = ServiceSecrets.RequireWithDevelopmentDefault("ServiceKey", builder.Con
 ServiceSecrets.RequireDistinct(isDevelopment, ("StoreDatabasePassword", password), ("ServiceKey", key));
 ModaTelemetry.Configure(builder, "moda-engagement");
 builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));
+builder.Services.AddSingleton<IFavoriteStore, PostgresFavoriteStore>();
+builder.Services.AddSingleton<FavoriteApplication>();
 builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 var expectedKey = Encoding.UTF8.GetBytes(key);
 var app = builder.Build();
@@ -61,50 +63,26 @@ app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false }
 app.MapHealthChecks("/ready");
 var routes = app.MapGroup("/internal/v1/customers/{customerId}/favorites")
     .WithMetadata(new ContractAudience("internal"));
-routes.MapGet("", async (string customerId, Guid? cursor, CancellationToken ct) =>
+routes.MapGet("", async (string customerId, Guid? cursor, FavoriteApplication favorites, CancellationToken ct) =>
 {
-    if (customerId.Length is < 1 or > 450) return Results.BadRequest();
-    await using var command = db.CreateCommand("""
-        SELECT product_id FROM customer_favorites
-        WHERE customer_id=$1 AND ($2::uuid IS NULL OR product_id>$2)
-        ORDER BY product_id LIMIT 101
-        """);
-    command.Parameters.AddWithValue(customerId);
-    command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = (object?)cursor ?? DBNull.Value });
-    var ids = new List<Guid>();
-    await using var reader = await command.ExecuteReaderAsync(ct);
-    while (await reader.ReadAsync(ct)) ids.Add(reader.GetGuid(0));
-    return Results.Ok(new FavoritePage(ids.Take(100).ToArray(), ids.Count > 100 ? ids[99] : null));
+    if (!FavoriteApplication.IsValidCustomer(customerId)) return Results.BadRequest();
+    return Results.Ok(await favorites.List(customerId, cursor, ct));
 });
-routes.MapGet("/{productId:guid}", async (string customerId, Guid productId, CancellationToken ct) =>
+routes.MapGet("/{productId:guid}", async (string customerId, Guid productId, FavoriteApplication favorites, CancellationToken ct) =>
 {
-    if (customerId.Length is < 1 or > 450) return Results.BadRequest();
-    await using var command = db.CreateCommand("SELECT EXISTS(SELECT FROM customer_favorites WHERE customer_id=$1 AND product_id=$2)");
-    command.Parameters.AddWithValue(customerId);
-    command.Parameters.AddWithValue(productId);
-    return Results.Ok(new { saved = await command.ExecuteScalarAsync(ct) is true });
+    if (!FavoriteApplication.IsValidCustomer(customerId)) return Results.BadRequest();
+    return Results.Ok(new { saved = await favorites.Contains(customerId, productId, ct) });
 });
-routes.MapPut("/{productId:guid}", async (string customerId, Guid productId, CancellationToken ct) =>
+routes.MapPut("/{productId:guid}", async (string customerId, Guid productId, FavoriteApplication favorites, CancellationToken ct) =>
 {
-    if (customerId.Length is < 1 or > 450) return Results.BadRequest();
-    await using var command = db.CreateCommand("""
-        INSERT INTO customer_favorites(customer_id,product_id) VALUES($1,$2)
-        ON CONFLICT DO NOTHING
-        """);
-    command.Parameters.AddWithValue(customerId);
-    command.Parameters.AddWithValue(productId);
-    await command.ExecuteNonQueryAsync(ct);
+    if (!FavoriteApplication.IsValidCustomer(customerId)) return Results.BadRequest();
+    await favorites.Save(customerId, productId, ct);
     return Results.NoContent();
 });
-routes.MapDelete("/{productId:guid}", async (string customerId, Guid productId, CancellationToken ct) =>
+routes.MapDelete("/{productId:guid}", async (string customerId, Guid productId, FavoriteApplication favorites, CancellationToken ct) =>
 {
-    if (customerId.Length is < 1 or > 450) return Results.BadRequest();
-    await using var command = db.CreateCommand("DELETE FROM customer_favorites WHERE customer_id=$1 AND product_id=$2");
-    command.Parameters.AddWithValue(customerId);
-    command.Parameters.AddWithValue(productId);
-    await command.ExecuteNonQueryAsync(ct);
+    if (!FavoriteApplication.IsValidCustomer(customerId)) return Results.BadRequest();
+    await favorites.Remove(customerId, productId, ct);
     return Results.NoContent();
 });
 app.Run();
-
-record FavoritePage(Guid[] ProductIds, Guid? NextCursor);

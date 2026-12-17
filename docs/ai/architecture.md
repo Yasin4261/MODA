@@ -26,6 +26,10 @@ Each service owns its PostgreSQL database, migrations and credentials. Local Doc
 
 Catalog serves the browser edge in Compose and requests current offers for matching variants in one synchronous Inventory call. Inventory is internal and accepts requests with a service credential. Catalog derives seller identity from a signed session. Inventory enforces ownership and optimistic concurrency in the write statement. An unavailable Inventory response fails the combined read. The database adapter and inventory HTTP adapter implement service ports. The original milestone used local identity fixtures. The current Identity service supports verified accounts, boutique approval and revocable sessions as described below.
 
+## Customer favorites
+
+Customer Engagement stores unique Identity subject and Catalog product ID pairs in its own database. The gateway validates the Customer session and checks Catalog publication before saving. Catalog supplies localized names for published favorites. The service exposes a persistence port through its application layer and has no cross-service foreign keys. See the [service contract](../../backend/Moda.Engagement/README.md).
+
 ## Managed accounts and checkout
 
 Identity owns account credentials, verification, boutique applications, memberships, and revocable sessions in its own PostgreSQL store. Catalog relays public account requests and validates the session with Identity before evaluating a protected Catalog or Checkout route. Public catalog reads include offers only from approved active boutiques.

@@ -323,7 +323,12 @@ identityRoutes.MapPost("/admin/accounts/{id}/mfa-recovery/{requestId:guid}/compl
 identityRoutes.MapGet("/admin/audit-events", RelayIdentity);
 
 var favoriteRoutes = app.MapGroup("/api/v1/me/favorites").RequireAuthorization(p => p.RequireRole("Customer"))
-    .WithMetadata(new ContractAudience("public"));
+    .WithMetadata(new ContractAudience("public"))
+    .AddEndpointFilter(async (context, next) =>
+    {
+        context.HttpContext.Response.Headers.CacheControl = "no-store";
+        return await next(context);
+    });
 favoriteRoutes.MapGet("", (ClaimsPrincipal user, Guid? cursor, string? lang, FavoritesGateway gateway, CancellationToken ct) =>
     gateway.List(user, cursor, lang, ct));
 favoriteRoutes.MapGet("/{id:guid}", (ClaimsPrincipal user, Guid id, FavoritesGateway gateway, CancellationToken ct) =>

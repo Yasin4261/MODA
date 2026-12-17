@@ -1,6 +1,6 @@
 # MODA
 
-MODA is a multi-seller marketplace starter with ASP.NET Core 10 Catalog, Inventory, Identity, Checkout, Payments, and Fulfillment services, separate PostgreSQL stores, and a React storefront. Customers search published products and compare offers in TRY by size.
+MODA is a multi-seller marketplace starter with ASP.NET Core 10 Catalog, Inventory, Identity, Checkout, Payments, Fulfillment, Promotions, and Customer Engagement services, separate PostgreSQL stores, and a React storefront. Customers search published products and compare offers in TRY by size.
 
 ## Run with Docker
 
@@ -36,6 +36,8 @@ Set distinct `FULFILLMENT_KEY` and `FULFILLMENT_ADMIN_KEY` deployment secrets. `
 
 Set distinct `CHECKOUT_KEY` and `CHECKOUT_ADMIN_KEY` deployment secrets. `CHECKOUT_ADMIN_KEY` must contain at least 32 UTF-8 bytes and is required outside Development. It is provided only to the API gateway and Checkout service.
 
+Customer favorites use the Customer Engagement service and its own `ENGAGEMENT_PASSWORD` and `ENGAGEMENT_KEY`. The gateway derives customer identity from the session and checks Catalog publication before saving. See the [favorites contract](backend/Moda.Engagement/README.md).
+
 Promotions uses its own `PROMOTIONS_PASSWORD` database secret and `PROMOTIONS_KEY` service credential. Outside Development, `PROMOTIONS_KEY` and the separate `CHECKOUT_PROMOTIONS_KEY` (for the narrow paid-order aggregate read) must each be at least 32 bytes and must not use local defaults. Keep all three distinct from other service credentials.
 
 Support-assisted MFA recovery defaults to enabled in Development and disabled in Staging/Production. In Compose, set `MODA_SUPPORT_MFA_RECOVERY_ENABLED=true` only after the marketplace owner approves the independent identity-check methods and evidence-retention policy in [the security decisions](docs/ai/decisions.md).
@@ -67,9 +69,9 @@ EOF
 printf 'MODA_BOOTSTRAP_ADMIN_PASSWORD=!%s\n' "$(openssl rand -base64 48)" >> .env.staging.local
 compose=(docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml)
 "${compose[@]}" config --quiet
-"${compose[@]}" build api checkout fulfillment identity inventory payments promotions storefront
-"${compose[@]}" up -d --wait db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db
-for service in api checkout fulfillment identity inventory payments promotions; do
+"${compose[@]}" build api checkout engagement fulfillment identity inventory payments promotions storefront
+"${compose[@]}" up -d --wait db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db engagement-db
+for service in api checkout engagement fulfillment identity inventory payments promotions; do
   "${compose[@]}" run --rm --no-deps "$service" --migrate
 done
 "${compose[@]}" up -d --wait

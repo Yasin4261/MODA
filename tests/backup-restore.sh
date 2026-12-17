@@ -528,4 +528,4 @@ for index in "${!database_services[@]}"; do
   probe_restored_application "${application_services[$index]}" "$service" "$owner" "$restore_database"
 done
 
-printf 'All seven synthetic Development database restore, readiness, and representative-record checks passed. No dump files were written.\n'
+printf 'All eight synthetic Development database restore, readiness, and representative-record checks passed. No dump files were written.\n'
