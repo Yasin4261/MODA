@@ -37,6 +37,7 @@ var checkoutAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("CheckoutAdm
     builder.Configuration["CheckoutAdminKey"], localCheckoutAdminKey, isDevelopment,
     requireMinimumLengthInDevelopment: true);
 var checkoutServiceKey = ServiceSecrets.Require("CheckoutKey", builder.Configuration["CheckoutKey"], isDevelopment);
+var engagementServiceKey = ServiceSecrets.Require("EngagementKey", builder.Configuration["EngagementKey"], isDevelopment);
 var promotionsServiceKey = ServiceSecrets.Require("PromotionsKey", builder.Configuration["PromotionsKey"], isDevelopment);
 var paymentsAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("PaymentsAdminKey",
     builder.Configuration["PaymentsAdminKey"], localPaymentsAdminKey, isDevelopment,
@@ -51,7 +52,7 @@ var identityServiceKey = ServiceSecrets.Require("IdentityKey", builder.Configura
 ServiceSecrets.RequireDistinct(isDevelopment,
     ("StoreDatabasePassword", databasePassword),
     ("CheckoutAdminKey", checkoutAdminKey), ("CheckoutKey", checkoutServiceKey),
-    ("PromotionsKey", promotionsServiceKey), ("PaymentsAdminKey", paymentsAdminKey),
+    ("PromotionsKey", promotionsServiceKey), ("EngagementKey", engagementServiceKey), ("PaymentsAdminKey", paymentsAdminKey),
     ("PaymentsKey", paymentsServiceKey), ("FulfillmentKey", fulfillmentServiceKey),
     ("FulfillmentAdminKey", fulfillmentAdminKey), ("InventoryKey", inventoryServiceKey),
     ("IdentityKey", identityServiceKey));
@@ -77,6 +78,12 @@ builder.Services.AddHttpClient<CheckoutGateway>(client =>
     client.BaseAddress = new Uri(builder.Configuration["CheckoutUrl"]!);
     client.Timeout = TimeSpan.FromSeconds(10);
     client.DefaultRequestHeaders.Add("X-Service-Key", checkoutServiceKey);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient<FavoritesGateway>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["EngagementUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(8);
+    client.DefaultRequestHeaders.Add("X-Service-Key", engagementServiceKey);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
 builder.Services.AddHttpClient<PromotionsGateway>(client =>
 {
@@ -314,6 +321,22 @@ identityRoutes.MapPut("/admin/accounts/{id}/grants", RelayIdentity);
 identityRoutes.MapPost("/admin/accounts/{id}/mfa-recovery", RelayIdentity);
 identityRoutes.MapPost("/admin/accounts/{id}/mfa-recovery/{requestId:guid}/complete", RelayIdentity);
 identityRoutes.MapGet("/admin/audit-events", RelayIdentity);
+
+var favoriteRoutes = app.MapGroup("/api/v1/me/favorites").RequireAuthorization(p => p.RequireRole("Customer"))
+    .WithMetadata(new ContractAudience("public"))
+    .AddEndpointFilter(async (context, next) =>
+    {
+        context.HttpContext.Response.Headers.CacheControl = "no-store";
+        return await next(context);
+    });
+favoriteRoutes.MapGet("", (ClaimsPrincipal user, Guid? cursor, string? lang, FavoritesGateway gateway, CancellationToken ct) =>
+    gateway.List(user, cursor, lang, ct));
+favoriteRoutes.MapGet("/{id:guid}", (ClaimsPrincipal user, Guid id, FavoritesGateway gateway, CancellationToken ct) =>
+    gateway.Status(user, id, ct));
+favoriteRoutes.MapPut("/{id:guid}", (ClaimsPrincipal user, Guid id, FavoritesGateway gateway, CancellationToken ct) =>
+    gateway.Set(user, id, true, ct));
+favoriteRoutes.MapDelete("/{id:guid}", (ClaimsPrincipal user, Guid id, FavoritesGateway gateway, CancellationToken ct) =>
+    gateway.Set(user, id, false, ct));
 
 var checkoutRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Customer")).WithMetadata(new Moda.Infrastructure.ContractAudience("public"));
 static Task RelayCheckout(HttpContext context, CheckoutGateway checkout) => checkout.Relay(context);

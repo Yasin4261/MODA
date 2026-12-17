@@ -5,11 +5,11 @@ set +x
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-database_services=(db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db)
-database_names=(moda inventory identity checkout payments fulfillment promotions)
-database_users=(moda inventory identity checkout payments fulfillment promotions)
-database_volumes=(postgres-data inventory-data identity-data checkout-data payments-data fulfillment-data promotions-data)
-application_services=(api inventory identity checkout payments fulfillment promotions)
+database_services=(db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db engagement-db)
+database_names=(moda inventory identity checkout payments fulfillment promotions engagement)
+database_users=(moda inventory identity checkout payments fulfillment promotions engagement)
+database_volumes=(postgres-data inventory-data identity-data checkout-data payments-data fulfillment-data promotions-data engagement-data)
+application_services=(api inventory identity checkout payments fulfillment promotions engagement)
 
 restore_services=()
 restore_databases=()
@@ -528,4 +528,4 @@ for index in "${!database_services[@]}"; do
   probe_restored_application "${application_services[$index]}" "$service" "$owner" "$restore_database"
 done
 
-printf 'All seven synthetic Development database restore, readiness, and representative-record checks passed. No dump files were written.\n'
+printf 'All eight synthetic Development database restore, readiness, and representative-record checks passed. No dump files were written.\n'

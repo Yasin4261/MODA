@@ -258,6 +258,14 @@ async function verifyPromotions(baseUrl, fixtures) {
     'Promotions fixture is missing the S/M fit aggregate snapshots')
 }
 
+async function verifyEngagement(baseUrl, fixtures) {
+  const page = await requestJson(baseUrl, '/internal/v1/customers/backup-restore-favorites/favorites', {
+    headers: { 'X-Service-Key': requireServiceKey(process.env.ENGAGEMENT_KEY, 'ENGAGEMENT_KEY') },
+  })
+  requireValue(Array.isArray(page.productIds) && page.productIds.includes(fixtures.product.productId),
+    'Engagement restored read did not find the synthetic favorite')
+}
+
 async function main() {
   const mode = process.argv[2]
   const fixtures = await loadFixtures()
@@ -267,7 +275,7 @@ async function main() {
   }
 
   const baseUrl = process.argv[3]
-  requireValue(['api', 'inventory', 'identity', 'checkout', 'payments', 'fulfillment', 'promotions'].includes(mode),
+  requireValue(['api', 'inventory', 'identity', 'checkout', 'payments', 'fulfillment', 'promotions', 'engagement'].includes(mode),
     'Unknown backup-restore app service')
   requireValue(typeof baseUrl === 'string' && /^http:\/\/\d+\.\d+\.\d+\.\d+:8080$/.test(baseUrl),
     'Temporary app base URL must be a Compose-network IPv4 address on port 8080')
@@ -280,6 +288,7 @@ async function main() {
     payments: verifyPayments,
     fulfillment: verifyFulfillment,
     promotions: verifyPromotions,
+    engagement: verifyEngagement,
   }[mode]
   await verify(baseUrl, fixtures)
   console.log(`Verified ${mode} can read its restored synthetic domain records.`)

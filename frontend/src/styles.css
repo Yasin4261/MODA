@@ -292,3 +292,9 @@ fieldset button { min-width: 44px; }
 .gallery-thumbnail { width: clamp(2.75rem, 12vw, 4.25rem); min-width: 44px; min-height: 44px; aspect-ratio: 4 / 5; padding: 0; overflow: hidden; }
 .gallery-thumbnail .product-photo { width: 100%; height: 100%; aspect-ratio: auto; object-fit: cover; }
 .gallery-thumbnail-empty { display: block; width: 100%; height: 100%; background: #f4f4f2; }
+
+.favorite-action { margin-block: 1rem; }
+.favorites-page { max-width: 52rem; margin: 1.5rem auto; }
+.favorites-page ul { list-style: none; padding: 0; }
+.favorites-page li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: 1rem 0; border-bottom: 1px solid #d7d7d7; }
+.favorites-page a { overflow-wrap: anywhere; }

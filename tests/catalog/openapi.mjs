@@ -9,6 +9,7 @@ const expected = {
   'checkout-internal': ['checkout', 'internal', '/internal/v1/campaign-conversions'],
   'payments-internal': ['payments', 'internal', '/internal/v1/attempts'],
   'fulfillment-internal': ['fulfillment', 'internal', '/internal/v1/admin/return-requests'],
+  'engagement-internal': ['engagement', 'internal', '/internal/v1/customers/{customerId}/favorites'],
   'promotions-internal': ['promotions', 'internal', '/internal/v1/share-links/resolve'],
 };
 
@@ -20,6 +21,7 @@ const keys = {
   payments: process.env.PAYMENTS_KEY,
   fulfillment: process.env.FULFILLMENT_KEY,
   promotions: process.env.PROMOTIONS_KEY,
+  engagement: process.env.ENGAGEMENT_KEY,
 };
 for (const [name, [service, audience, requiredPath]] of Object.entries(expected)) {
   if (keys[service] !== undefined) assert.ok(keys[service], `${service}: missing service key`);

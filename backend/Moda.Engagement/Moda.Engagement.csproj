@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.0" />
+    <PackageReference Include="Microsoft.OpenApi" Version="2.7.5" />
+    <Compile Include="../Infrastructure/ContractOpenApi.cs" />
+    <PackageReference Include="Npgsql" Version="10.0.2" />
+    <Compile Include="../Infrastructure/Observability.cs" Link="Infrastructure/Observability.cs" />
+    <Compile Include="../Infrastructure/DatabaseReadinessCheck.cs" />
+    <Compile Include="../Infrastructure/Migrations.cs" />
+    <Compile Include="../Infrastructure/ServiceSecrets.cs" />
+    <Content Include="Migrations/*.sql" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

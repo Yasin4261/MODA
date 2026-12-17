@@ -1,6 +1,6 @@
 # MODA
 
-MODA is a multi-seller marketplace starter with ASP.NET Core 10 Catalog, Inventory, Identity, Checkout, Payments, and Fulfillment services, separate PostgreSQL stores, and a React storefront. Customers search published products and compare offers in TRY by size.
+MODA is a multi-seller marketplace starter with ASP.NET Core 10 Catalog, Inventory, Identity, Checkout, Payments, Fulfillment, Promotions, and Customer Engagement services, separate PostgreSQL stores, and a React storefront. Customers search published products and compare offers in TRY by size.
 
 ## Run with Docker
 
@@ -36,6 +36,8 @@ Set distinct `FULFILLMENT_KEY` and `FULFILLMENT_ADMIN_KEY` deployment secrets. `
 
 Set distinct `CHECKOUT_KEY` and `CHECKOUT_ADMIN_KEY` deployment secrets. `CHECKOUT_ADMIN_KEY` must contain at least 32 UTF-8 bytes and is required outside Development. It is provided only to the API gateway and Checkout service.
 
+Customer favorites use the Customer Engagement service and its own `ENGAGEMENT_PASSWORD` and `ENGAGEMENT_KEY`. The gateway derives customer identity from the session and checks Catalog publication before saving. See the [favorites contract](backend/Moda.Engagement/README.md).
+
 Promotions uses its own `PROMOTIONS_PASSWORD` database secret and `PROMOTIONS_KEY` service credential. Outside Development, `PROMOTIONS_KEY` and the separate `CHECKOUT_PROMOTIONS_KEY` (for the narrow paid-order aggregate read) must each be at least 32 bytes and must not use local defaults. Keep all three distinct from other service credentials.
 
 Support-assisted MFA recovery defaults to enabled in Development and disabled in Staging/Production. In Compose, set `MODA_SUPPORT_MFA_RECOVERY_ENABLED=true` only after the marketplace owner approves the independent identity-check methods and evidence-retention policy in [the security decisions](docs/ai/decisions.md).
@@ -50,8 +52,8 @@ The staging overlay requires deployment-provided values and rejects missing or w
 umask 077
 for name in \
   POSTGRES_PASSWORD INVENTORY_PASSWORD IDENTITY_PASSWORD CHECKOUT_PASSWORD \
-  PAYMENTS_PASSWORD FULFILLMENT_PASSWORD PROMOTIONS_PASSWORD \
-  INVENTORY_KEY IDENTITY_KEY CHECKOUT_KEY PROMOTIONS_KEY FULFILLMENT_KEY PAYMENTS_KEY \
+  PAYMENTS_PASSWORD FULFILLMENT_PASSWORD PROMOTIONS_PASSWORD ENGAGEMENT_PASSWORD \
+  INVENTORY_KEY IDENTITY_KEY CHECKOUT_KEY PROMOTIONS_KEY FULFILLMENT_KEY PAYMENTS_KEY ENGAGEMENT_KEY \
   CHECKOUT_ADMIN_KEY FULFILLMENT_ADMIN_KEY PAYMENTS_ADMIN_KEY \
   CHECKOUT_PROMOTIONS_KEY PAYMENT_WEBHOOK_SECRET; do
   printf '%s=%s\n' "$name" "$(openssl rand -hex 32)"
@@ -67,15 +69,15 @@ EOF
 printf 'MODA_BOOTSTRAP_ADMIN_PASSWORD=!%s\n' "$(openssl rand -base64 48)" >> .env.staging.local
 compose=(docker compose --env-file .env.staging.local -p moda-staging -f compose.yaml -f compose.staging.yaml)
 "${compose[@]}" config --quiet
-"${compose[@]}" build api checkout fulfillment identity inventory payments promotions storefront
-"${compose[@]}" up -d --wait db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db
-for service in api checkout fulfillment identity inventory payments promotions; do
+"${compose[@]}" build api checkout engagement fulfillment identity inventory payments promotions storefront
+"${compose[@]}" up -d --wait db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db engagement-db
+for service in api checkout engagement fulfillment identity inventory payments promotions; do
   "${compose[@]}" run --rm --no-deps "$service" --migrate
 done
 "${compose[@]}" up -d --wait
 ```
 
-The required secret names are the seven database passwords and eleven service/admin/webhook keys shown in the generation loop. The staging command starts only PostgreSQL first, builds service images, applies each service's migrations, then starts the application stack. Normal Staging and Production startup requires the applied filename set to exactly match the service image; an older image fails closed against newer history. If a migration fails, stop before application startup; the failing database transaction is rolled back, while earlier service databases may already have advanced. Use a compatible fix-forward migration or restore the approved backup if compatibility cannot be maintained. `MODA_PUBLIC_BASE_URL`, `MODA_EMAIL_FROM_ADDRESS`, `MODA_SMTP_HOST`, `MODA_SMTP_PORT`, and `MODA_BOOTSTRAP_ADMIN_EMAIL` are also required. Set `MODA_BOOTSTRAP_ADMIN_PASSWORD` for the initial Admin creation, then remove it after confirming access; Staging Compose allows later restarts without it. Configure SMTP credentials when the relay requires them. Put a TLS reverse proxy in front of the loopback-bound storefront and use its HTTPS origin for `MODA_PUBLIC_BASE_URL`. Staging disables payment and shipping simulators, does not start Mailpit or the catalog test fixture, removes development demo passwords and the MFA fixture secret, and requires secure session cookies. Persist the Identity data-protection volume and keep the same Compose project name across deploys.
+The required secret names are the eight database passwords and twelve service/admin/webhook keys shown in the generation loop. The staging command starts only PostgreSQL first, builds service images, applies each service's migrations, then starts the application stack. Normal Staging and Production startup requires the applied filename set to exactly match the service image; an older image fails closed against newer history. If a migration fails, stop before application startup; the failing database transaction is rolled back, while earlier service databases may already have advanced. Use a compatible fix-forward migration or restore the approved backup if compatibility cannot be maintained. `MODA_PUBLIC_BASE_URL`, `MODA_EMAIL_FROM_ADDRESS`, `MODA_SMTP_HOST`, `MODA_SMTP_PORT`, and `MODA_BOOTSTRAP_ADMIN_EMAIL` are also required. Set `MODA_BOOTSTRAP_ADMIN_PASSWORD` for the initial Admin creation, then remove it after confirming access; Staging Compose allows later restarts without it. Configure SMTP credentials when the relay requires them. Put a TLS reverse proxy in front of the loopback-bound storefront and use its HTTPS origin for `MODA_PUBLIC_BASE_URL`. Staging disables payment and shipping simulators, does not start Mailpit or the catalog test fixture, removes development demo passwords and the MFA fixture secret, and requires secure session cookies. Persist the Identity data-protection volume and keep the same Compose project name across deploys.
 
 ### Bilingual catalog
 

@@ -3,6 +3,14 @@ import { createContext, useCallback, useContext } from 'react'
 export type Language = 'tr' | 'en'
 export const LanguageContext = createContext<Language>('tr')
 const turkish: Record<string, string> = {
+  'Favorites': 'Favoriler',
+  'Add to favorites': 'Favorilere ekle',
+  'Remove from favorites': 'Favorilerden çıkar',
+  'Favorites are unavailable. Please try again.': 'Favorilere erişilemiyor. Lütfen tekrar deneyin.',
+  'No favorites yet.': 'Henüz favoriniz yok.',
+  'Loading…': 'Yükleniyor…',
+  'Retry': 'Tekrar dene',
+  'Load more': 'Daha fazla yükle',
   'Cart': 'Sepet',
   'Order': 'Sipariş',
   'Payment': 'Ödeme',

@@ -39,8 +39,8 @@ jobs:
           {
             for name in \
               POSTGRES_PASSWORD INVENTORY_PASSWORD IDENTITY_PASSWORD CHECKOUT_PASSWORD \
-              PAYMENTS_PASSWORD FULFILLMENT_PASSWORD PROMOTIONS_PASSWORD \
-              INVENTORY_KEY IDENTITY_KEY CHECKOUT_KEY PROMOTIONS_KEY FULFILLMENT_KEY PAYMENTS_KEY \
+              PAYMENTS_PASSWORD FULFILLMENT_PASSWORD PROMOTIONS_PASSWORD ENGAGEMENT_PASSWORD \
+              INVENTORY_KEY IDENTITY_KEY CHECKOUT_KEY PROMOTIONS_KEY FULFILLMENT_KEY PAYMENTS_KEY ENGAGEMENT_KEY \
               CHECKOUT_ADMIN_KEY FULFILLMENT_ADMIN_KEY PAYMENTS_ADMIN_KEY \
               CHECKOUT_PROMOTIONS_KEY PAYMENT_WEBHOOK_SECRET; do
               printf '%s=%s\n' "$name" "$(openssl rand -hex 32)"
@@ -110,6 +110,7 @@ jobs:
             'payments payments-db'
             'fulfillment fulfillment-db'
             'promotions promotions-db'
+            'engagement engagement-db'
           )
           for mapping in "${services[@]}"; do
             read -r service database <<< "$mapping"
@@ -167,6 +168,8 @@ jobs:
           docker compose run --rm --entrypoint node catalog-test admin-customers.mjs
           docker compose run --rm --entrypoint node catalog-test product-details.mjs
           docker compose run --rm -e MODA_TEST_SLUG=catalog-requests-ci --entrypoint node catalog-test catalog-requests.mjs
+      - name: Verify customer favorites
+        run: docker compose run --rm --entrypoint node catalog-test favorites.mjs
       - name: Verify Inventory reservations
         run: docker compose run --rm --entrypoint node catalog-test inventory.mjs
       - name: Verify customer checkout
@@ -401,11 +404,21 @@ jobs:
             exit 0
           fi
           run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$BASE_SHA&event=push&status=success" --jq '.workflow_runs[0].id // empty')
+          artifact="openapi-$BASE_SHA"
           if [ -z "$run_id" ]; then
-            echo "A successful main CI run is required for the base contract."
-            exit 1
+            # A stacked PR can use the successful CI contract of its exact base head.
+            run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$BASE_SHA&event=pull_request&status=success" --jq '.workflow_runs[0].id // empty')
+            if [ -z "$run_id" ]; then
+              echo "A successful CI run is required for the exact base commit."
+              exit 1
+            fi
+            artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" --jq '[.artifacts[] | select(.expired == false and (.name | startswith("openapi-")))] | if length == 1 then .[0].name else empty end')
+            if [ -z "$artifact" ]; then
+              echo "The base CI run must contain exactly one unexpired OpenAPI artifact."
+              exit 1
+            fi
           fi
-          gh run download "$run_id" --name "openapi-$BASE_SHA" --dir "$RUNNER_TEMP/openapi-base"
+          gh run download "$run_id" --name "$artifact" --dir "$RUNNER_TEMP/openapi-base"
           node tests/openapi-compatibility.mjs "$RUNNER_TEMP/openapi-base/contracts.json" "$RUNNER_TEMP/openapi/contracts.json" "$BASE_SHA"
       - name: Publish versioned OpenAPI contracts
         uses: actions/upload-artifact@v7
