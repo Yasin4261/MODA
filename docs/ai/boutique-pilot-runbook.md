@@ -4,6 +4,18 @@ Use this working checklist for [the purchase and return rehearsal](https://githu
 
 The synthetic rehearsal has already been exercised in Compose. The real pilot remains open. The owners below must confirm the inputs and record evidence before reporting real results. Keep personal data, credentials, customer addresses and bank details out of GitHub. Use references to approved records when evidence contains private information.
 
+## Potential boutique partners
+
+The following public sources were reviewed on 18 December 2026. These are research leads only. Participation, current capacity, marketplace terms and permission to use photos remain unconfirmed.
+
+| Lead | Public evidence | Next step for the marketplace owner |
+| --- | --- | --- |
+| Ecemi | Its [about page](https://ecemi.com/hakkimizda) lists dresses and trousers and links its [Instagram account](https://www.instagram.com/ecemi.co/). | Check interest in a small trial and whether it can supply licensed photos and size data. |
+| Ebruli Butik Moda | Its [about page](https://www.ebrulibutikmoda.com/hakkimizda) describes its Instagram boutique origins and lists dresses and trousers in the catalog. | Confirm its current social channel, pilot capacity and product data rights through its [business contact page](https://www.ebrulibutikmoda.com/iletisim). |
+| Mine Tan Butik | Its [about page](https://www.minetanbutik.com.tr/hakkimizda) describes its Instagram origins and lists dresses and trousers. It also describes an established retail operation. | Check whether a larger retailer fits the trial and confirm the business contact and available assortment. |
+
+The owner can replace any lead with a boutique better suited to the pilot. Record invitations, responses and permissions in the approved workspace. Link only the decision and evidence references in #28. No invitation or partnership is recorded by this list.
+
 ## Prepare the pilot
 
 | Owner | Input and completion evidence | If missing |
