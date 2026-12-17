@@ -11,6 +11,7 @@ export function FavoriteButton({ productId }: { productId: string }) {
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
+  const [revision, setRevision] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -21,7 +22,7 @@ export function FavoriteButton({ productId }: { productId: string }) {
         if (!controller.signal.aborted) { setSaved(value.saved); setReady(true) }
       }).catch(() => { if (!controller.signal.aborted) setError(true) })
     return () => controller.abort()
-  }, [productId])
+  }, [productId, revision])
 
   async function toggle() {
     setBusy(true)
@@ -36,7 +37,8 @@ export function FavoriteButton({ productId }: { productId: string }) {
     <button type="button" aria-pressed={saved} disabled={!ready || busy} onClick={() => void toggle()}>
       {t(saved ? 'Remove from favorites' : 'Add to favorites')}
     </button>
-    {error && <p role="alert">{t('Favorites are unavailable. Please try again.')}</p>}
+    {error && <p role="alert">{t('Favorites are unavailable. Please try again.')} <button type="button"
+      onClick={() => setRevision(value => value + 1)}>{t('Retry')}</button></p>}
   </div>
 }
 

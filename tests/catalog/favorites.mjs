@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { chromium } from 'playwright'
+import { Pool } from 'pg'
 import { signInPage } from './mfa.mjs'
 
 const headers = { 'X-Moda-Request': '1' }
@@ -9,6 +10,10 @@ const password = 'Local-favorites-password-1!'
 const run = randomUUID().slice(0, 8)
 const slug = process.env.MODA_TEST_SLUG
 assert.ok(slug)
+const db = new Pool({
+  host: 'engagement-db', database: 'engagement', user: 'engagement', password: process.env.ENGAGEMENT_TEST_DB_PASSWORD,
+})
+const pagingCustomer = 'favorites-pagination-' + run
 const browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] })
 
 async function createCustomer(label) {
@@ -61,7 +66,7 @@ try {
   assert.deepEqual(await (await first.request.get(path)).json(), { saved: true })
   await first.getByRole('link', { name: 'Favorites', exact: true }).click()
   await first.getByRole('link', { name: product.name, exact: true }).waitFor()
-  for (const width of [390, 768, 1440]) {
+  for (const width of [320, 768, 1440]) {
     await first.setViewportSize({ width, height: 900 })
     assert.ok(await first.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
       'Favorites fits the viewport')
@@ -72,6 +77,19 @@ try {
   assert.equal((await first.request.delete(path, { headers })).status(), 204, 'repeat removal is idempotent')
   assert.deepEqual(await (await first.request.get(path)).json(), { saved: false })
 
+  const internalBase = 'http://engagement:8080/internal/v1/customers/' + pagingCustomer + '/favorites'
+  assert.equal((await fetch(internalBase)).status, 401, 'internal routes require a service key')
+  await db.query(`INSERT INTO customer_favorites(customer_id,product_id)
+    SELECT $1,gen_random_uuid() FROM generate_series(1,101)`, [pagingCustomer])
+  const internalHeaders = { 'X-Service-Key': process.env.ENGAGEMENT_KEY }
+  const firstPage = await (await fetch(internalBase, { headers: internalHeaders })).json()
+  assert.equal(firstPage.productIds.length, 100)
+  assert.ok(firstPage.nextCursor)
+  const lastPage = await (await fetch(internalBase + '?cursor=' + firstPage.nextCursor, { headers: internalHeaders })).json()
+  assert.equal(lastPage.productIds.length, 1)
+  assert.equal(lastPage.nextCursor, null)
+  assert.equal(new Set([...firstPage.productIds, ...lastPage.productIds]).size, 101)
+
   // Seed a synthetic internal record for the isolated backup/restore rehearsal.
   const fixture = JSON.parse(await readFile('/teststate/product-details-social.json', 'utf8'))
   const internal = 'http://engagement:8080/internal/v1/customers/backup-restore-favorites/favorites/' + fixture.productId
@@ -80,4 +98,7 @@ try {
   console.log('Customer favorites, isolation, idempotency and responsive views verified.')
 } finally {
   await browser.close()
+  try {
+    await db.query('DELETE FROM customer_favorites WHERE customer_id=$1', [pagingCustomer])
+  } finally { await db.end() }
 }
