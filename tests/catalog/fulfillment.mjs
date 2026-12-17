@@ -971,25 +971,31 @@ try {
       await editor.locator('summary').click()
       await editor.getByText('Review status: pending').waitFor()
       checkpoint('Reviews: approve and verify public display')
-      await adminPage.goto('/admin')
-      await adminPage.getByRole('button', { name: 'Load pending reviews' }).click()
+      await adminPage.goto('/admin', { waitUntil: 'domcontentloaded', timeout: 15000 })
+      checkpoint('Reviews: Admin page loaded')
+      await adminPage.getByRole('button', { name: 'Load pending reviews' }).click({ timeout: 15000 })
+      checkpoint('Reviews: pending queue requested')
       const reviewRow = adminPage.locator('.review-panel li').filter({ hasText: reviewInput.comment })
-      await reviewRow.waitFor()
+      await reviewRow.waitFor({ timeout: 15000 })
+      checkpoint('Reviews: pending row visible')
       for (const width of [320, 768, 1440]) {
         await adminPage.setViewportSize({ width, height: 900 })
         assert.ok(await reviewRow.getByRole('button', { name: 'Approve review' }).isVisible())
       }
       await adminPage.setViewportSize({ width: 390, height: 844 })
-      const approvalResponse = adminPage.waitForResponse(response =>
-        response.url().includes('/api/v1/admin/reviews/' + review.id + '/decisions') && response.request().method() === 'POST')
-      await reviewRow.getByRole('button', { name: 'Approve review' }).click()
-      const approved = await approvalResponse
+      const [approved] = await Promise.all([
+        adminPage.waitForResponse(response =>
+          response.url().includes('/api/v1/admin/reviews/' + review.id + '/decisions') && response.request().method() === 'POST',
+        { timeout: 15000 }),
+        reviewRow.getByRole('button', { name: 'Approve review' }).click({ timeout: 15000 }),
+      ])
       assert.equal(approved.status(), 200)
+      checkpoint('Reviews: approval response received')
       const approvedReview = await approved.json()
       const published = await (await customer.request.get(publicReviewPath)).json()
       const publicReview = published.items.find(item => item.id === review.id)
-      await customer.goto('/products/' + slug)
-      await customer.getByText(reviewInput.comment, { exact: true }).waitFor()
+      await customer.goto('/products/' + slug, { waitUntil: 'domcontentloaded', timeout: 15000 })
+      await customer.getByText(reviewInput.comment, { exact: true }).waitFor({ timeout: 15000 })
       assert.ok(publicReview)
       assert.deepEqual(Object.keys(publicReview).sort(), ['comment', 'createdAt', 'id', 'rating'], 'public response omits private IDs')
       checkpoint('Reviews: verify version conflicts, editing and deletion')
