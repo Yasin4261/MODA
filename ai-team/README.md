@@ -25,6 +25,7 @@ All documentation, code, skill instructions, reports committed to the repository
 
 - Use [open decisions](../docs/ai/decisions.md) for confirmed decisions and unresolved assumptions.
 - Use the [project brief](../docs/ai/project-brief.md), [competitive position](../docs/ai/competitive-position.md), and [roadmap](../docs/ai/roadmap.md) for product direction.
+- For repository changes and software handoffs, follow the [CI/CD rules](../docs/ai/ci-cd.md) and [GitHub workflow](../docs/ai/github-workflow.md). Record pending checks and their owners in the relevant issue.
 - Do not present unresolved payment, legal, return, or live-pilot topics as approved.
 - When a decision is approved, record its owner, date, scope, and evidence in `docs/ai/decisions.md`; do not silently turn a proposal in this directory into a project decision.
 

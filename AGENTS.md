@@ -11,6 +11,7 @@ Follow the model and delegation preferences in [MODA AI memory](docs/ai/memory.m
 - Follow the [hexagonal microservice plan](docs/ai/architecture.md) for new backend features. Keep service data ownership and port boundaries explicit.
 
 - Use the [GitHub workflow](docs/ai/github-workflow.md) for issue tracking, branches, pull requests, testing, documentation, and releases.
+- Follow the [CI/CD rules](docs/ai/ci-cd.md) for verification, deployment and recovery. Push independent work while recording pending checks on the relevant issue or pull request.
 - Admins own shared product pages and variants. Boutique sellers manage their own offers, prices, and stock in TRY.
 
 - Use Docker Compose from the repository root for integrated development. Start with `docker compose up --build -d` and inspect service status with `docker compose ps`.
