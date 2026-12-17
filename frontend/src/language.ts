@@ -32,6 +32,8 @@ const turkish: Record<string, string> = {
   'Loading…': 'Yükleniyor…',
   'Retry': 'Tekrar dene',
   'Load more': 'Daha fazla yükle',
+  'More in this category': 'Bu kategorideki diğer ürünler',
+  'Related products are unavailable.': 'İlgili ürünlere erişilemiyor.',
   'Cart': 'Sepet',
   'Order': 'Sipariş',
   'Payment': 'Ödeme',

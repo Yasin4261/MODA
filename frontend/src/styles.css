@@ -309,3 +309,7 @@ fieldset button { min-width: 44px; }
 .review-editor label { display: grid; gap: .4rem; }
 .review-editor textarea { min-height: 6rem; width: 100%; }
 .review-panel button { margin-inline-end: .5rem; }
+.related-products { margin-block: 2rem; }
+.related-products ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); gap: 1rem; list-style: none; padding: 0; }
+.related-products a { display: grid; gap: .5rem; height: 100%; overflow-wrap: anywhere; }
+.related-products img { width: 100%; aspect-ratio: 4 / 5; object-fit: cover; border-radius: .4rem; }

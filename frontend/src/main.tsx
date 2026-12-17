@@ -8,6 +8,7 @@ import { AddToCart, CartPage, OrderPage, SellerOrders } from './Checkout'
 import { ProductGallery } from './ProductGallery'
 import { FavoriteButton, FavoritesPage } from './Favorites'
 import { AdminReviews, ProductReviews } from './Reviews'
+import { RelatedProducts } from './RelatedProducts'
 import { CatalogFilters } from './CatalogFilterPanel'
 import { catalogSizeOptions, filterCatalogProducts, readCatalogFilters, writeCatalogFilters, type CatalogFilterState } from './catalogFilters'
 import { readCatalogSearch, writeCatalogSearch } from './catalogSearch'
@@ -379,6 +380,10 @@ function Storefront({ language, select }: { language: Language; select: (value: 
           </div></>}
         </article>})}
       </div>)}
+      {!seller && productSlug && status === 'ready' && product && <>
+        <ProductReviews key={'reviews-' + product.id} productId={product.id} />
+        <RelatedProducts key={'related-' + product.id} productId={product.id} language={language} />
+      </>}
       </>}
       </>}
     </main>

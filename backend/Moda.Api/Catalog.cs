@@ -44,6 +44,7 @@ interface ICatalog
     Task<Guid?> PublishedProductForVariant(Guid variant, CancellationToken ct);
     Task<Dictionary<Guid, string>> PublishedSlugs(Guid[] ids);
     Task<Dictionary<Guid, FavoriteItem>> PublishedFavorites(Guid[] ids, string language);
+    Task<RelatedProduct[]?> Related(Guid id, string language, CancellationToken ct);
     Task<Guid> Publish(PublishProduct product, AdminAuditContext audit);
     Task<List<AdminProduct>> AdminProducts(AdminAuditContext audit, Guid[]? allowedProductIds = null);
     Task<bool> UpdateTranslations(Guid id, Dictionary<string, ProductTextInput?> translations, AdminAuditContext audit);
