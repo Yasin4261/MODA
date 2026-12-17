@@ -127,7 +127,9 @@ export function AdminReviews() {
   async function decide(review: Review, decision: 'approved' | 'rejected') {
     setBusy(true); setError(false)
     try {
-      await request('admin/reviews/' + review.id + '/decisions', 'POST', { decision, version: review.version })
+      const response = await request('admin/reviews/' + review.id + '/decisions', 'POST', { decision, version: review.version })
+      const updated: Review = await response.json()
+      if (updated.id !== review.id || updated.status !== decision) throw new Error('Unexpected review response')
       setItems(previous => previous.filter(item => item.id !== review.id))
     } catch { setError(true) } finally { setBusy(false) }
   }
