@@ -559,6 +559,12 @@ try {
   const accepted = await orderResponse.json()
   const awaitingPayment = await waitForOrder(customer, accepted.orderId, 'awaiting_payment')
   assert.deepEqual(awaitingPayment.sellerOrders.map(order => order.sellerId).sort(), ['deniz', 'kiyi'])
+  const unpaidItem = awaitingPayment.sellerOrders[0].lines[0].orderItemId
+  const unpaidReview = await customer.request.post('/api/v1/order-items/' + unpaidItem + '/review', {
+    headers, data: { rating: 5, comment: 'Unpaid review must be denied' },
+  })
+  assert.equal(unpaidReview.status(), 404, 'unpaid orders cannot be reviewed')
+
 
   const paymentAttempt = await customer.request.post(`/api/v1/orders/${accepted.orderId}/payment-attempts`, {
     headers: { ...headers, 'Idempotency-Key': randomUUID() },
@@ -933,6 +939,81 @@ try {
     await signInPage(adminPage, 'admin', process.env.MODA_ADMIN_PASSWORD || 'admin-local')
     await signInPage(operatorPage, 'operator', process.env.MODA_OPERATOR_PASSWORD || 'operator-local')
     checkpoint('Admin and operator: sign-in complete; open Admin UI')
+    // A paid order item can be reviewed only by its customer. Moderation controls publication.
+    const reviewPath = '/api/v1/order-items/' + denizLine.orderItemId + '/review'
+    const reviewInput = { rating: 4, comment: 'Synthetic verified review ' + runId }
+    const crossReview = await otherCustomer.request.post(reviewPath, { headers, data: reviewInput })
+    assert.equal(crossReview.status(), 404)
+    const invalidReview = await customer.request.post(reviewPath, { headers, data: { rating: 6, comment: 'Invalid' } })
+    assert.equal(invalidReview.status(), 400)
+    const createdReview = await customer.request.post(reviewPath, { headers, data: reviewInput })
+    assert.equal(createdReview.status(), 200)
+    const review = await createdReview.json()
+    assert.equal(review.status, 'pending')
+    const replayReview = await customer.request.post(reviewPath, { headers, data: reviewInput })
+    assert.equal((await replayReview.json()).id, review.id, 'replay returns the same review')
+    assert.equal((await otherCustomer.request.put('/api/v1/me/reviews/' + review.id, {
+      headers, data: { ...reviewInput, version: review.version },
+    })).status(), 404)
+    assert.equal((await otherCustomer.request.delete('/api/v1/me/reviews/' + review.id, { headers })).status(), 404)
+    assert.equal((await operatorPage.request.get('/api/v1/admin/reviews', { headers })).status(), 403)
+    const pendingReviews = await adminPage.request.get('/api/v1/admin/reviews', { headers })
+    assert.equal(pendingReviews.status(), 200)
+    assert.ok((await pendingReviews.json()).items.some(item => item.id === review.id))
+    const publicReviewPath = '/api/v1/products/' + review.productId + '/reviews'
+    const beforeReview = await (await customer.request.get(publicReviewPath)).json()
+    assert.ok(!beforeReview.items.some(item => item.id === review.id), 'pending reviews are private')
+    await customer.goto('/orders/' + accepted.orderId)
+    const editor = customer.locator('details.review-editor').first()
+    await editor.locator('summary').click()
+    await editor.getByText('Review status: pending').waitFor()
+    await adminPage.goto('/admin')
+    await adminPage.getByRole('button', { name: 'Load pending reviews' }).click()
+    const reviewRow = adminPage.locator('.review-panel li').filter({ hasText: reviewInput.comment })
+    await reviewRow.waitFor()
+    for (const width of [320, 768, 1440]) {
+      await adminPage.setViewportSize({ width, height: 900 })
+      assert.ok(await reviewRow.getByRole('button', { name: 'Approve review' }).isVisible())
+    }
+    await adminPage.setViewportSize({ width: 390, height: 844 })
+    const approvalResponse = adminPage.waitForResponse(response =>
+      response.url().includes('/api/v1/admin/reviews/' + review.id + '/decisions') && response.request().method() === 'POST')
+    await reviewRow.getByRole('button', { name: 'Approve review' }).click()
+    const approved = await approvalResponse
+    assert.equal(approved.status(), 200)
+    const approvedReview = await approved.json()
+    const published = await (await customer.request.get(publicReviewPath)).json()
+    const publicReview = published.items.find(item => item.id === review.id)
+    await customer.goto('/products/' + slug)
+    await customer.getByText(reviewInput.comment, { exact: true }).waitFor()
+    assert.ok(publicReview)
+    assert.deepEqual(Object.keys(publicReview).sort(), ['comment', 'createdAt', 'id', 'rating'], 'public response omits private IDs')
+    const staleDecision = await adminPage.request.post('/api/v1/admin/reviews/' + review.id + '/decisions', {
+      headers, data: { decision: 'rejected', version: review.version },
+    })
+    assert.equal(staleDecision.status(), 409)
+    const edited = await customer.request.put('/api/v1/me/reviews/' + review.id, {
+      headers, data: { rating: 5, comment: 'Edited ' + runId, version: approvedReview.version },
+    })
+    assert.equal(edited.status(), 200)
+    const editedReview = await edited.json()
+    assert.equal(editedReview.status, 'pending')
+    const afterEdit = await (await customer.request.get(publicReviewPath)).json()
+    assert.ok(!afterEdit.items.some(item => item.id === review.id), 'edits require fresh moderation')
+    const rejected = await adminPage.request.post('/api/v1/admin/reviews/' + review.id + '/decisions', {
+      headers, data: { decision: 'rejected', version: editedReview.version },
+    })
+    assert.equal(rejected.status(), 200)
+    assert.equal((await customer.request.delete('/api/v1/me/reviews/' + review.id, { headers })).status(), 204)
+    assert.equal((await customer.request.get('/api/v1/me/reviews/by-order-item/' + denizLine.orderItemId)).status(), 404)
+    const reviewDb = new pg.Client({ host: 'engagement-db', database: 'engagement', user: 'engagement',
+      password: process.env.ENGAGEMENT_TEST_DB_PASSWORD })
+    await reviewDb.connect()
+    try {
+      const audit = await reviewDb.query('SELECT decision FROM review_moderation_events WHERE review_id=$1 ORDER BY review_version', [review.id])
+      assert.deepEqual(audit.rows.map(row => row.decision), ['approved', 'rejected'])
+    } finally { await reviewDb.end() }
+
     await adminPage.goto('/admin', { waitUntil: 'domcontentloaded' })
     await operatorPage.locator('.admin-access').waitFor()
     await adminPage.locator('.admin-access').waitFor()

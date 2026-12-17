@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ApiError, money, request, type Offer } from './catalog'
 import { useText, type Language } from './language'
+import { OrderItemReview } from './Reviews'
 
 type CartLine = {
   id: string
@@ -671,6 +672,11 @@ export function OrderPage({ id, language }: { id: string; language: Language }) 
         {paymentAttempt?.status === 'reconciliation_required' && <p role="alert">{t('Payment is being reconciled. Contact support before retrying.')}</p>}
         {paymentAttempt?.status === 'captured' && <p role="status">{t('Payment recorded. Waiting for order confirmation…')}</p>}
         {paymentMessage && <p className="local-payment-message" role="status">{t(paymentMessage)}</p>}
+      </section>}
+      {order.status === 'confirmed' && <section className="review-panel" aria-labelledby="order-reviews-title">
+        <h3 id="order-reviews-title">{t('Review your products')}</h3>
+        {order.sellerOrders.flatMap(group => group.lines).map(line =>
+          <OrderItemReview key={line.orderItemId} itemId={line.orderItemId} name={line.productName} />)}
       </section>}
       {order.status === 'confirmed' && <section className="fulfillment-panel" aria-labelledby="tracking-title">
         <p className="section-eyebrow">{t('After checkout')}</p>

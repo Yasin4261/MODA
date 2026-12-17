@@ -27,6 +27,8 @@ ModaTelemetry.Configure(builder, "moda-engagement");
 builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));
 builder.Services.AddSingleton<IFavoriteStore, PostgresFavoriteStore>();
 builder.Services.AddSingleton<FavoriteApplication>();
+builder.Services.AddSingleton<IReviewStore, PostgresReviewStore>();
+builder.Services.AddSingleton<ReviewApplication>();
 builder.Services.AddHealthChecks().AddCheck<DatabaseReadinessCheck>("database");
 var expectedKey = Encoding.UTF8.GetBytes(key);
 var app = builder.Build();
@@ -85,4 +87,5 @@ routes.MapDelete("/{productId:guid}", async (string customerId, Guid productId, 
     await favorites.Remove(customerId, productId, ct);
     return Results.NoContent();
 });
+ReviewEndpoints.Map(app);
 app.Run();

@@ -7,6 +7,7 @@ import { AdminAccess } from './AdminAccess'
 import { AddToCart, CartPage, OrderPage, SellerOrders } from './Checkout'
 import { ProductGallery } from './ProductGallery'
 import { FavoriteButton, FavoritesPage } from './Favorites'
+import { AdminReviews, ProductReviews } from './Reviews'
 import { CatalogFilters } from './CatalogFilterPanel'
 import { catalogSizeOptions, filterCatalogProducts, readCatalogFilters, writeCatalogFilters, type CatalogFilterState } from './catalogFilters'
 import { SellerCatalogRequests } from './SellerCatalogRequests'
@@ -229,6 +230,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
             <AdminReturnsQueue language={language} />}
           {hasGlobalAdminGrant(session, 'orders.timeline.read') && <AdminOrderTimeline session={session} />}
           {hasGlobalAdminGrant(session, 'payments.settlements.simulate') && <AdminSettlementSimulation />}
+          {hasGlobalAdminGrant(session, 'engagement.reviews.moderate') && <AdminReviews />}
           <AdminAccess session={session} />
         </> : <a href="/sign-in">{t('Sign in as an admin')}</a>
       ) : seller && session.role !== 'Seller' ? <a href="/sign-in">{t('Sign in as a seller')}</a> : <>

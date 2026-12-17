@@ -185,6 +185,9 @@ public sealed class CheckoutApplication(
             options.PaymentSimulatorEnabled, cancellationToken);
     }
 
+    public Task<Guid?> ReviewVariantAsync(string customerId, Guid orderItemId, CancellationToken ct) =>
+        store.ReviewVariantAsync(customerId, orderItemId, ct);
+
     public Task<OrderView?> GetOrderAsync(string customerId, Guid orderId, CancellationToken cancellationToken) =>
         store.GetOrderAsync(customerId, orderId, cancellationToken);
 

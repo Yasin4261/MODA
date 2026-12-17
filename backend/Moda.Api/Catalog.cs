@@ -41,6 +41,7 @@ interface ICatalog
     Task<List<Product>> Browse(string search, string language);
     Task<Product?> BySlug(string slug, string language);
     Task<bool> HasVariant(Guid id);
+    Task<Guid?> PublishedProductForVariant(Guid variant, CancellationToken ct);
     Task<Dictionary<Guid, string>> PublishedSlugs(Guid[] ids);
     Task<Dictionary<Guid, FavoriteItem>> PublishedFavorites(Guid[] ids, string language);
     Task<Guid> Publish(PublishProduct product, AdminAuditContext audit);
@@ -163,6 +164,16 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) result.Add(reader.GetGuid(0), reader.GetString(1));
         return result;
+    }
+
+    public async Task<Guid?> PublishedProductForVariant(Guid variant, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand("""
+            SELECT p.id FROM variants v JOIN products p ON p.id=v.product_id
+            WHERE v.id=$1 AND p.status='published'
+            """);
+        command.Parameters.AddWithValue(variant);
+        return await command.ExecuteScalarAsync(ct) is Guid id ? id : null;
     }
 
     public async Task<bool> HasVariant(Guid id)
