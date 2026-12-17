@@ -6,6 +6,7 @@ import { AccountLinks, AccountPage, BoutiqueApplications, accountPages, type Acc
 import { AdminAccess } from './AdminAccess'
 import { AddToCart, CartPage, OrderPage, SellerOrders } from './Checkout'
 import { ProductGallery } from './ProductGallery'
+import { RelatedProducts } from './RelatedProducts'
 import { CatalogFilters } from './CatalogFilterPanel'
 import { catalogSizeOptions, filterCatalogProducts, readCatalogFilters, writeCatalogFilters, type CatalogFilterState } from './catalogFilters'
 import { SellerCatalogRequests } from './SellerCatalogRequests'
@@ -344,6 +345,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
           </div></>}
         </article>})}
       </div>)}
+      {!seller && productSlug && status === 'ready' && product && <RelatedProducts key={product.id} productId={product.id} language={language} />}
       </>}
       </>}
     </main>

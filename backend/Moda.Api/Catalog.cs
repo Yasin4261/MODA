@@ -41,6 +41,7 @@ interface ICatalog
     Task<List<Product>> Browse(string search, string language);
     Task<Product?> BySlug(string slug, string language);
     Task<bool> HasVariant(Guid id);
+    Task<RelatedProduct[]?> Related(Guid id, string language, CancellationToken ct);
     Task<Guid> Publish(PublishProduct product, AdminAuditContext audit);
     Task<List<AdminProduct>> AdminProducts(AdminAuditContext audit, Guid[]? allowedProductIds = null);
     Task<bool> UpdateTranslations(Guid id, Dictionary<string, ProductTextInput?> translations, AdminAuditContext audit);
