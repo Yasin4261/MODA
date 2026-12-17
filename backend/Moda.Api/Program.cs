@@ -656,6 +656,13 @@ publicContractRoutes.MapPost("/api/v1/share-links/interactions/size-selection", 
 publicContractRoutes.MapPost("/api/v1/share-links/interactions/measurement-guide-open", (CampaignInteractionRequest input,
     HttpContext context, PromotionsGateway promotions) => promotions.RelayInteraction(context, input, "measurement-guide-open")).AllowAnonymous();
 
+publicContractRoutes.MapGet("/api/v1/products/{id:guid}/related", async (Guid id, string? lang, ICatalog catalog, CancellationToken ct) =>
+{
+    if (!CatalogRules.TryNormalizeLanguage(lang, out var language))
+        return Results.BadRequest(new { code = "invalid_language" });
+    var products = await catalog.Related(id, language, ct);
+    return products is null ? Results.NotFound() : Results.Ok(new { items = products });
+});
 publicContractRoutes.MapGet("/api/v1/products", async (string? q, string? lang, ICatalog catalog, IInventory inventory,
     IActiveSellerDirectory sellers, CancellationToken cancellationToken) =>
 {

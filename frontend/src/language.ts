@@ -3,6 +3,9 @@ import { createContext, useCallback, useContext } from 'react'
 export type Language = 'tr' | 'en'
 export const LanguageContext = createContext<Language>('tr')
 const turkish: Record<string, string> = {
+  'More in this category': 'Bu kategorideki diğer ürünler',
+  'Related products are unavailable.': 'İlgili ürünlere erişilemiyor.',
+  'Retry': 'Tekrar dene',
   'Cart': 'Sepet',
   'Order': 'Sipariş',
   'Payment': 'Ödeme',
