@@ -45,3 +45,9 @@ Identity enables support-assisted recovery by default only in Development. Stagi
 Before enabling managed accounts, define suspension and grant rules. Proposed behavior hides a suspended boutique’s offers from public browsing, rejects new offers and purchases, and retains scoped support for existing paid orders. Recheck membership on writes made with existing sessions. Prohibit self-granted Admin permissions and test who may grant refund authority.
 
 Identity's Admin customer endpoints use `identity.customers.read` for global, case-relevant search or an exact `account` scope for details; search results mask email and phone. Every lookup requires a support case reference and reason and records a hashed query reference rather than the raw query. `identity.customers.status` allows only active/suspended transitions with a case reference and reason, rejects self-targets and privileged accounts, and revokes the target's sessions/security stamp. Grant managers may assign only the finite global or account scopes exposed in the Admin interface.
+
+## Dependency patch verification
+
+Issue [#97](https://github.com/Yasin4261/MODA/issues/97) pins Microsoft.OpenApi 2.7.5 for [GHSA-v5pm-xwqc-g5wc](https://github.com/advisories/GHSA-v5pm-xwqc-g5wc). The advisory concerns parsing untrusted OpenAPI documents. MODA generates contracts and does not accept uploaded OpenAPI documents.
+
+Issue [#98](https://github.com/Yasin4261/MODA/issues/98) updates Identity's EF integration to 10.0.16 for [GHSA-47j5-f64q-w7xc](https://github.com/advisories/GHSA-47j5-f64q-w7xc). Before deployment, verify the ASP.NET Core runtime in the built Identity image is 10.0.16 or later in the 10.0 line. Package updates alone do not update a previously built image. CI checks the Identity image runtime with `dotnet --list-runtimes`.

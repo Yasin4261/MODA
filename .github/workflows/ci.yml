@@ -82,6 +82,15 @@ jobs:
           sleep 2
       - name: Build and start the stack
         run: docker compose up --build --wait --wait-timeout 60
+      - name: Verify Identity image runtime security patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtimes=$(docker compose run --rm --no-deps --entrypoint dotnet identity --list-runtimes)
+          printf '%s\n' "$runtimes"
+          awk '$1 == "Microsoft.AspNetCore.App" && $2 ~ /^10\.0\.[0-9]+$/ {
+            split($2, version, "."); if (version[3] + 0 >= 16) patched = 1
+          } END { exit !patched }' <<< "$runtimes"
       - name: Verify storefront, catalog, and database
         run: |
           curl --fail --silent --show-error --retry 10 --retry-connrefused http://127.0.0.1:5080/health
@@ -401,11 +410,21 @@ jobs:
             exit 0
           fi
           run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$BASE_SHA&event=push&status=success" --jq '.workflow_runs[0].id // empty')
+          artifact="openapi-$BASE_SHA"
           if [ -z "$run_id" ]; then
-            echo "A successful main CI run is required for the base contract."
-            exit 1
+            # A stacked PR can use the successful CI contract of its exact base head.
+            run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$BASE_SHA&event=pull_request&status=success" --jq '.workflow_runs[0].id // empty')
+            if [ -z "$run_id" ]; then
+              echo "A successful CI run is required for the exact base commit."
+              exit 1
+            fi
+            artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" --jq '[.artifacts[] | select(.expired == false and (.name | startswith("openapi-")))] | if length == 1 then .[0].name else empty end')
+            if [ -z "$artifact" ]; then
+              echo "The base CI run must contain exactly one unexpired OpenAPI artifact."
+              exit 1
+            fi
           fi
-          gh run download "$run_id" --name "openapi-$BASE_SHA" --dir "$RUNNER_TEMP/openapi-base"
+          gh run download "$run_id" --name "$artifact" --dir "$RUNNER_TEMP/openapi-base"
           node tests/openapi-compatibility.mjs "$RUNNER_TEMP/openapi-base/contracts.json" "$RUNNER_TEMP/openapi/contracts.json" "$BASE_SHA"
       - name: Publish versioned OpenAPI contracts
         uses: actions/upload-artifact@v7
