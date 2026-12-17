@@ -300,7 +300,8 @@ try {
 
       await page.getByRole('button', { name: 'Türkçe' }).click()
       await page.getByRole('heading', { name: turkishName, exact: true }).first().waitFor()
-      await card.locator('a.card-link').click()
+      await page.locator('article').filter({ has: page.getByRole('heading', { name: turkishName, exact: true }) })
+        .first().locator('a.card-link').click()
       await page.getByRole('heading', { level: 1, name: turkishName, exact: true }).waitFor()
       await page.getByText(turkishCategory, { exact: true }).waitFor()
       await page.getByRole('heading', { name: 'Satıcı butik', exact: true }).waitFor()
