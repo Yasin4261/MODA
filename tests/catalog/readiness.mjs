@@ -8,12 +8,13 @@ const serviceUrls = {
   payments: 'http://payments:8080',
   fulfillment: 'http://fulfillment:8080',
   promotions: 'http://promotions:8080',
+  engagement: 'http://engagement:8080',
 }
 
 const [service, phase, ...extraArguments] = process.argv.slice(2)
 const allowedPhases = new Set(['healthy', 'down', 'recovered'])
 if (!serviceUrls[service] || !allowedPhases.has(phase) || extraArguments.length > 0) {
-  throw new Error('Usage: node readiness.mjs <api|checkout|identity|inventory|payments|fulfillment|promotions> <healthy|down|recovered>')
+  throw new Error('Usage: node readiness.mjs <api|checkout|identity|inventory|payments|fulfillment|promotions|engagement> <healthy|down|recovered>')
 }
 
 async function readStatus(path) {

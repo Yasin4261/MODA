@@ -5,11 +5,11 @@ set +x
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-database_services=(db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db)
-database_names=(moda inventory identity checkout payments fulfillment promotions)
-database_users=(moda inventory identity checkout payments fulfillment promotions)
-database_volumes=(postgres-data inventory-data identity-data checkout-data payments-data fulfillment-data promotions-data)
-application_services=(api inventory identity checkout payments fulfillment promotions)
+database_services=(db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db engagement-db)
+database_names=(moda inventory identity checkout payments fulfillment promotions engagement)
+database_users=(moda inventory identity checkout payments fulfillment promotions engagement)
+database_volumes=(postgres-data inventory-data identity-data checkout-data payments-data fulfillment-data promotions-data engagement-data)
+application_services=(api inventory identity checkout payments fulfillment promotions engagement)
 
 restore_services=()
 restore_databases=()

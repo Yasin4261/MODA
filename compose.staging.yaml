@@ -12,6 +12,7 @@ services:
       IdentityKey: ${IDENTITY_KEY:?IDENTITY_KEY is required}
       CheckoutKey: ${CHECKOUT_KEY:?CHECKOUT_KEY is required}
       PromotionsKey: ${PROMOTIONS_KEY:?PROMOTIONS_KEY is required}
+      EngagementKey: ${ENGAGEMENT_KEY:?ENGAGEMENT_KEY is required}
       CheckoutAdminKey: ${CHECKOUT_ADMIN_KEY:?CHECKOUT_ADMIN_KEY is required}
       FulfillmentKey: ${FULFILLMENT_KEY:?FULFILLMENT_KEY is required}
       FulfillmentAdminKey: ${FULFILLMENT_ADMIN_KEY:?FULFILLMENT_ADMIN_KEY is required}
@@ -34,6 +35,12 @@ services:
       SyntheticShippingEnabled: "false"
       SyntheticShippingFeeMinor: "6000"
       QuoteTtlSeconds: "300"
+
+  engagement:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Staging
+      ConnectionStrings__Store: Host=engagement-db;Database=engagement;Username=engagement;Password=${ENGAGEMENT_PASSWORD:?ENGAGEMENT_PASSWORD is required}
+      ServiceKey: ${ENGAGEMENT_KEY:?ENGAGEMENT_KEY is required}
 
   promotions:
     environment:
@@ -106,6 +113,10 @@ services:
   checkout-db:
     environment:
       POSTGRES_PASSWORD: ${CHECKOUT_PASSWORD:?CHECKOUT_PASSWORD is required}
+
+  engagement-db:
+    environment:
+      POSTGRES_PASSWORD: ${ENGAGEMENT_PASSWORD:?ENGAGEMENT_PASSWORD is required}
 
   promotions-db:
     environment:

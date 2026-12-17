@@ -31,7 +31,7 @@ const configurationResult = compose([
 assert.equal(configurationResult.status, 0, 'Staging Compose configuration did not resolve.');
 const configuration = JSON.parse(configurationResult.stdout);
 
-const applicationServices = ['api', 'checkout', 'identity', 'inventory', 'payments', 'fulfillment', 'promotions'];
+const applicationServices = ['api', 'checkout', 'identity', 'inventory', 'payments', 'fulfillment', 'promotions', 'engagement'];
 for (const serviceName of applicationServices) {
   const environment = configuration.services[serviceName]?.environment;
   assert.ok(environment, `Staging configuration is missing ${serviceName}.`);
@@ -63,9 +63,9 @@ for (const fixtureSetting of [
 
 const requiredSecretInputs = [
   'POSTGRES_PASSWORD', 'INVENTORY_PASSWORD', 'IDENTITY_PASSWORD', 'CHECKOUT_PASSWORD',
-  'PAYMENTS_PASSWORD', 'FULFILLMENT_PASSWORD', 'PROMOTIONS_PASSWORD',
+  'PAYMENTS_PASSWORD', 'FULFILLMENT_PASSWORD', 'PROMOTIONS_PASSWORD', 'ENGAGEMENT_PASSWORD',
   'INVENTORY_KEY', 'IDENTITY_KEY', 'CHECKOUT_KEY', 'PROMOTIONS_KEY', 'FULFILLMENT_KEY',
-  'PAYMENTS_KEY', 'CHECKOUT_ADMIN_KEY', 'FULFILLMENT_ADMIN_KEY', 'PAYMENTS_ADMIN_KEY',
+  'PAYMENTS_KEY', 'ENGAGEMENT_KEY', 'CHECKOUT_ADMIN_KEY', 'FULFILLMENT_ADMIN_KEY', 'PAYMENTS_ADMIN_KEY',
   'CHECKOUT_PROMOTIONS_KEY', 'PAYMENT_WEBHOOK_SECRET'
 ];
 const inputSecrets = requiredSecretInputs.map(name => {
@@ -127,12 +127,15 @@ const databaseCases = [
   ['inventory', 'inventory', 'inventory-local', 'INVENTORY_KEY', 'InventoryKey'],
   ['payments', 'payments', 'payments-local', 'PAYMENTS_KEY', 'ServiceKey'],
   ['fulfillment', 'fulfillment', 'fulfillment-local', 'FULFILLMENT_KEY', 'ServiceKey'],
+  ['engagement', 'engagement', 'engagement-local', 'ENGAGEMENT_KEY', 'ServiceKey'],
   ['promotions', 'promotions', 'promotions-local', 'PROMOTIONS_KEY', 'ServiceKey']
 ];
 
 const credentialCases = [
   ['api', 'CheckoutAdminKey', 'local-checkout-admin-gateway-key-please-rotate-0001', 'CheckoutAdminKey'],
   ['api', 'CheckoutKey', 'local-checkout-key', 'CheckoutKey'],
+  ['api', 'EngagementKey', 'local-engagement-key', 'EngagementKey'],
+  ['engagement', 'ServiceKey', 'local-engagement-key', 'ServiceKey'],
   ['api', 'PromotionsKey', 'local-promotions-key', 'PromotionsKey'],
   ['api', 'PaymentsAdminKey', 'local-payments-admin-gateway-key-please-rotate-0001', 'PaymentsAdminKey'],
   ['api', 'PaymentsKey', 'local-payments-key', 'PaymentsKey'],

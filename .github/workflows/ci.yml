@@ -39,8 +39,8 @@ jobs:
           {
             for name in \
               POSTGRES_PASSWORD INVENTORY_PASSWORD IDENTITY_PASSWORD CHECKOUT_PASSWORD \
-              PAYMENTS_PASSWORD FULFILLMENT_PASSWORD PROMOTIONS_PASSWORD \
-              INVENTORY_KEY IDENTITY_KEY CHECKOUT_KEY PROMOTIONS_KEY FULFILLMENT_KEY PAYMENTS_KEY \
+              PAYMENTS_PASSWORD FULFILLMENT_PASSWORD PROMOTIONS_PASSWORD ENGAGEMENT_PASSWORD \
+              INVENTORY_KEY IDENTITY_KEY CHECKOUT_KEY PROMOTIONS_KEY FULFILLMENT_KEY PAYMENTS_KEY ENGAGEMENT_KEY \
               CHECKOUT_ADMIN_KEY FULFILLMENT_ADMIN_KEY PAYMENTS_ADMIN_KEY \
               CHECKOUT_PROMOTIONS_KEY PAYMENT_WEBHOOK_SECRET; do
               printf '%s=%s\n' "$name" "$(openssl rand -hex 32)"
@@ -110,6 +110,7 @@ jobs:
             'payments payments-db'
             'fulfillment fulfillment-db'
             'promotions promotions-db'
+            'engagement engagement-db'
           )
           for mapping in "${services[@]}"; do
             read -r service database <<< "$mapping"

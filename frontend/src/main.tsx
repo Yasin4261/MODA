@@ -6,6 +6,7 @@ import { AccountLinks, AccountPage, BoutiqueApplications, accountPages, type Acc
 import { AdminAccess } from './AdminAccess'
 import { AddToCart, CartPage, OrderPage, SellerOrders } from './Checkout'
 import { ProductGallery } from './ProductGallery'
+import { FavoriteButton, FavoritesPage } from './Favorites'
 import { CatalogFilters } from './CatalogFilterPanel'
 import { catalogSizeOptions, filterCatalogProducts, readCatalogFilters, writeCatalogFilters, type CatalogFilterState } from './catalogFilters'
 import { SellerCatalogRequests } from './SellerCatalogRequests'
@@ -53,6 +54,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
   const signInReturnTo = signIn ? readSafeReturnTo(window.location.hash) : null
   const campaignCode = productSlug ? readCampaignCode(window.location.hash) : null
   const accountPath = Object.hasOwn(accountPages, path) ? path as AccountPath : null
+  const favorites = path === '/favorites'
   const cart = path === '/cart'
   const orderId = path.match(/^\/orders\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i)?.[1]
   function updateSession(value: Session) {
@@ -63,7 +65,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
     if (!value.role && (admin || seller)) window.location.assign('/')
   }
   const [session, changeSession] = useState<Session>(visitor)
-  const canBrowse = !admin && !signIn && !accountPath && !cart && !orderId && (!seller || session.role === 'Seller')
+  const canBrowse = !admin && !signIn && !accountPath && !cart && !favorites && !orderId && (!seller || session.role === 'Seller')
   const [query, setQuery] = useState('')
   const [size, setSize] = useState(() => new URLSearchParams(window.location.search).get('variant') ?? '')
   const campaignLinkVariantId = useRef(new URLSearchParams(window.location.search).get('campaignVariant') ??
@@ -175,13 +177,14 @@ function Storefront({ language, select }: { language: Language; select: (value: 
   }
 
   const pageTitle = accountPath ? accountPages[accountPath].title : signIn ? 'Sign in' : admin ? 'Admin'
-    : seller ? 'Seller offers' : cart ? 'Cart' : orderId ? 'Order' : productSlug ? 'Product' : 'Product catalog'
+    : seller ? 'Seller offers' : favorites ? 'Favorites' : cart ? 'Cart' : orderId ? 'Order' : productSlug ? 'Product' : 'Product catalog'
 
   return <>
     <header><div className="brand-nav"><a className="wordmark" href="/">MODA</a><nav aria-label={t('Main navigation')}>
       <a aria-current={path === "/" ? "page" : undefined} href="/">{t('Catalog')}</a>
       {session.role === 'Admin' && <a href="/admin">{t('Admin')}</a>}
       {session.role === 'Seller' && <a href="/seller">{t('Seller')}</a>}
+      {session.role === 'Customer' && <a aria-current={favorites ? 'page' : undefined} href="/favorites">{t('Favorites')}</a>}
       {session.role === 'Customer' && <a aria-current={cart ? 'page' : undefined} href="/cart">{t('Cart')}</a>}
     </nav></div><div className="header-tools">
       {!signIn && (session.id ? <Account session={session} change={updateSession} /> : <a className="staff-link" href="/sign-in">{t('Sign in')} <span aria-hidden="true">↗</span></a>)}
@@ -199,7 +202,11 @@ function Storefront({ language, select }: { language: Language; select: (value: 
           <input aria-label={t('Search products')} placeholder={t('Search products')} type="search" value={query} onChange={e => setQuery(e.target.value)} />
         </div>}
       </div>
-      {cart || orderId ? (
+      {favorites ? (
+        session.role === 'Customer' && session.id
+          ? <FavoritesPage language={language} />
+          : <a href="/sign-in">{t('Sign in as a customer')}</a>
+      ) : cart || orderId ? (
         session.role === 'Customer' && session.id
           ? (orderId ? <OrderPage id={orderId} language={language} /> : <CartPage key={session.id} customerId={session.id} language={language} />)
           : <a href="/sign-in">{t('Sign in as a customer')}</a>
@@ -271,6 +278,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
           <div className="product-details">
           <p className="category">{product.category}</p>{seller && <h2>{product.name}</h2>}
           {productSlug && <>
+            {session.role === 'Customer' && <FavoriteButton key={product.id} productId={product.id} />}
             {(product.color || product.material || product.description || product.measurementMethod) && <section className="product-specifications" aria-label={t('Product details')}>
               <h3>{t('Product details')}</h3>
               <dl className="product-specifications-list">
