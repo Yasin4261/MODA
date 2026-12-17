@@ -27,6 +27,8 @@ import './styles.css'
 import './product-detail.css'
 import './social-links.css'
 
+const editorialLogo = new URL('../../marketing/brand/moda-editorial.svg', import.meta.url).href
+
 function ProductPhoto({ images, name }: { images: ProductImage[]; name: string }) {
   const t = useText()
   const image = images[0]
@@ -226,7 +228,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
     : seller ? 'Seller offers' : favorites ? 'Favorites' : cart ? 'Cart' : orderId ? 'Order' : productSlug ? 'Product' : 'Product catalog'
 
   return <>
-    <header><div className="brand-nav"><a className="wordmark" href="/">MODA</a><nav aria-label={t('Main navigation')}>
+    <header><div className="brand-nav"><a className="wordmark" href="/"><img src={editorialLogo} alt="MODA" width="360" height="94" /></a><nav aria-label={t('Main navigation')}>
       <a aria-current={path === "/" ? "page" : undefined} href="/">{t('Catalog')}</a>
       {session.role === 'Admin' && <a href="/admin">{t('Admin')}</a>}
       {session.role === 'Seller' && <a href="/seller">{t('Seller')}</a>}

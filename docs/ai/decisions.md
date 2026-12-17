@@ -22,7 +22,7 @@ The marketplace owner confirmed a shopping marketplace comparable in experience 
 
 ## Brand direction, 15 December 2026
 
-The marketplace owner selected the Editorial direction for the next MODA logo-design round. This decision covers the visual direction only; it does not approve final artwork or clear the MODA name. See the [brand direction and preliminary trademark screening](../../marketing/brand/README.md). Keep the final logo, palette, font rights, and trademark review open until they are resolved.
+The marketplace owner selected the Editorial direction for the next MODA logo-design round. The storefront now uses the [editorial SVG](../../marketing/brand/moda-editorial.svg) from the brand source. Final brand approval and trademark clearance remain open. See the [brand direction and preliminary trademark screening](../../marketing/brand/README.md) for the scope and findings.
 
 ## Inputs for the first pilot
 

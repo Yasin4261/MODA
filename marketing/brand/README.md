@@ -6,6 +6,8 @@ The marketplace owner selected the Editorial direction on 15 December 2026 for t
 
 [logo-concepts-apple-editorial-v4.png](logo-concepts-apple-editorial-v4.png) contains the selected Editorial direction and two comparison directions. It applies broad design principles only and does not copy Apple or Zara logos, typefaces, spacing, or letterforms.
 
+The [editorial SVG](moda-editorial.svg) is the maintained wordmark for the current UI. Its letterforms are paths and do not require a font download. Software should import this file from its source location during the build. Update this file to change the wordmark across interfaces.
+
 | Direction | Intended meaning | Audience fit |
 | --- | --- | --- |
 | Editorial | A fashion-editorial masthead for curated boutique discovery. | Selected for the next design round. Stylish and premium; marketplace context must remain clear in customer-facing use. |
@@ -14,7 +16,7 @@ The marketplace owner selected the Editorial direction on 15 December 2026 for t
 
 ## Decision status and production gate
 
-The selected decision is the visual direction only. The final wordmark and icon, color palette, typeface and commercial license, ownership terms, and trademark clearance remain open. The board is an early visual concept, not final vector artwork. Do not use it as production artwork before those items are reviewed.
+The selected direction is in use in the UI through the editorial SVG. The final brand approval, icon, color palette, ownership terms, and trademark clearance remain open. The concept board is for reference. Review rights and trademark clearance before public brand launch.
 
 ### Preliminary trademark screening, 15 December 2026
 

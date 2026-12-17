@@ -20,7 +20,8 @@ header {
   border-bottom: 1px solid #ddd;
 }
 
-.wordmark { font-size: 1.55rem; font-weight: 500; letter-spacing: .24em; }
+.wordmark { display: inline-flex; align-items: center; min-height: 44px; flex: none; }
+.wordmark img { display: block; width: clamp(6.5rem, 13vw, 8.5rem); height: auto; }
 main { padding-block: clamp(2rem, 6vw, 6rem); }
 h1, h2, h3, p { margin: 0; }
 h1 { font-size: clamp(2.65rem, 6.5vw, 7rem); font-weight: 300; line-height: 1; letter-spacing: -.075em; }

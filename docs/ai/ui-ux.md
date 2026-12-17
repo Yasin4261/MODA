@@ -2,6 +2,8 @@
 
 Design a mobile-first storefront with its own MODA identity. The initial assumption is Turkish copy, TRY prices, and responsive desktop layouts for shoppers and seller operations.
 
+The header uses the editorial wordmark from [the brand source](../../marketing/brand/README.md). Import the maintained SVG during the storefront build and reuse it across interfaces that need the logo.
+
 Catalog searches can be submitted to a shareable URL alongside size, availability and price filters. Browser back and forward restore the submitted search and filters. Typing updates results after a short delay.
 
 | User | Journey | Screens and states |
