@@ -10,6 +10,7 @@ import { FavoriteButton, FavoritesPage } from './Favorites'
 import { AdminReviews, ProductReviews } from './Reviews'
 import { CatalogFilters } from './CatalogFilterPanel'
 import { catalogSizeOptions, filterCatalogProducts, readCatalogFilters, writeCatalogFilters, type CatalogFilterState } from './catalogFilters'
+import { readCatalogSearch, writeCatalogSearch } from './catalogSearch'
 import { SellerCatalogRequests } from './SellerCatalogRequests'
 import { AdminCatalogRequests } from './AdminCatalogRequests'
 import { AdminCustomers } from './AdminCustomers'
@@ -67,7 +68,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
   }
   const [session, changeSession] = useState<Session>(visitor)
   const canBrowse = !admin && !signIn && !accountPath && !cart && !favorites && !orderId && (!seller || session.role === 'Seller')
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(() => path === '/' ? readCatalogSearch(window.location.search) : '')
   const [size, setSize] = useState(() => new URLSearchParams(window.location.search).get('variant') ?? '')
   const campaignLinkVariantId = useRef(new URLSearchParams(window.location.search).get('campaignVariant') ??
     new URLSearchParams(window.location.search).get('variant') ?? '')
@@ -91,14 +92,27 @@ function Storefront({ language, select }: { language: Language; select: (value: 
     setCatalogFilters(filters)
     const url = new URL(window.location.href)
     url.search = writeCatalogFilters(url.search, filters)
-    window.history.pushState({}, '', url)
+    if (path === '/') url.search = writeCatalogSearch(url.search, query)
+    if (url.href !== window.location.href) window.history.pushState({}, '', url)
+  }
+
+  function commitCatalogSearch(value: string) {
+    const normalized = value.trim()
+    setQuery(normalized)
+    if (path !== '/') return
+    const url = new URL(window.location.href)
+    url.search = writeCatalogSearch(url.search, normalized)
+    if (url.href !== window.location.href) window.history.pushState({}, '', url)
   }
 
   useEffect(() => {
-    const syncFiltersFromUrl = () => setCatalogFilters(readCatalogFilters(window.location.search))
+    const syncFiltersFromUrl = () => {
+      setCatalogFilters(readCatalogFilters(window.location.search))
+      if (path === '/') setQuery(readCatalogSearch(window.location.search))
+    }
     window.addEventListener('popstate', syncFiltersFromUrl)
     return () => window.removeEventListener('popstate', syncFiltersFromUrl)
-  }, [])
+  }, [path])
 
   useEffect(() => {
     const syncVariantFromUrl = () => setSize(new URLSearchParams(window.location.search).get('variant') ?? '')
@@ -133,8 +147,8 @@ function Storefront({ language, select }: { language: Language; select: (value: 
         if (!controller.signal.aborted) setStatus('error')
       }
     }
-    void load()
-    return () => controller.abort()
+    const timer = window.setTimeout(() => void load(), query && !productSlug ? 250 : 0)
+    return () => { window.clearTimeout(timer); controller.abort() }
   }, [query, revision, productSlug, language, seller, canBrowse, requestProductsView])
 
   const product = productSlug ? products[0] : undefined
@@ -198,10 +212,21 @@ function Storefront({ language, select }: { language: Language; select: (value: 
         {path === '/' && <p className="page-description">{t('Compare prices and availability by size across boutiques.')}</p>}
         {session.role === 'SellerApplicant' && <p role="status">{t(session.sellerStatus === 'Rejected' ? 'Your boutique application was declined.' : 'Your boutique application is pending review.')}</p>}
         </div>
-        {canBrowse && !productSlug && <div role="search" className="product-search">
-          <span aria-hidden="true" className="search-icon" />
-          <input aria-label={t('Search products')} placeholder={t('Search products')} type="search" value={query} onChange={e => setQuery(e.target.value)} />
-        </div>}
+        {canBrowse && !productSlug && <form role="search" className="product-search" onSubmit={event => {
+          event.preventDefault()
+          commitCatalogSearch(query)
+        }}>
+          <div className="search-field">
+            <span aria-hidden="true" className="search-icon" />
+            <input aria-label={t('Search products')} placeholder={t('Search products')} type="search" value={query}
+              onChange={event => {
+                const value = event.target.value
+                if (!value) commitCatalogSearch('')
+                else setQuery(value)
+              }} />
+          </div>
+          <button type="submit">{t('Search')}</button>
+        </form>}
       </div>
       {favorites ? (
         session.role === 'Customer' && session.id

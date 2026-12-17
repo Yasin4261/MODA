@@ -149,8 +149,27 @@ try {
   async function verifyCatalogFilters() {
     const page = customer
     await chooseEnglish(page)
-    await page.getByLabel('Search products').fill(name)
+    const search = page.getByLabel('Search products')
+    await search.fill(name)
+    await search.press('Enter')
+    await page.waitForFunction(expected => new URL(location.href).searchParams.get('q') === expected, name)
     const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
+    await card.waitFor()
+
+    await search.fill('no-match-' + slug)
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await page.getByText('No matching products.', { exact: true }).waitFor()
+    await page.goBack()
+    assert.equal(await search.inputValue(), name, 'back restores the submitted search')
+    await card.waitFor()
+    await page.goForward()
+    assert.equal(await search.inputValue(), 'no-match-' + slug, 'forward restores the next search')
+    await search.fill('')
+    await page.waitForFunction(() => !new URL(location.href).searchParams.has('q'))
+    await page.goBack()
+    assert.equal(await search.inputValue(), 'no-match-' + slug, 'clearing search is reversible')
+    await page.goBack()
+    assert.equal(await search.inputValue(), name)
     await card.waitFor()
 
     const filters = page.getByRole('form', { name: 'Filters', exact: true })
@@ -201,7 +220,7 @@ try {
 
     const sharedFilterSearch = new URL(page.url()).search
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await page.getByLabel('Search products').fill(name)
+    assert.equal(await page.getByLabel('Search products').inputValue(), name, 'a shared URL restores the search')
     await page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) }).waitFor()
     assert.equal(await page.getByLabel('Size').inputValue(), 'M', 'a shared URL restores the selected size')
     assert.equal(await page.getByLabel('In stock').isChecked(), true, 'a shared URL restores availability')
@@ -228,6 +247,8 @@ try {
 
     await page.getByRole('button', { name: 'Türkçe', exact: true }).click()
     await page.getByLabel('Ürün ara').fill(turkishName)
+    await page.getByLabel('Ürün ara').press('Enter')
+    await page.waitForFunction(expected => new URL(location.href).searchParams.get('q') === expected, turkishName)
     const turkishCard = page.locator('article').filter({ has: page.getByRole('heading', { name: turkishName, exact: true }) })
     await turkishCard.waitFor()
     const turkishFilters = page.getByRole('form', { name: 'Filtreler', exact: true })

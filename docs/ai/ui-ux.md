@@ -2,6 +2,8 @@
 
 Design a mobile-first storefront with its own MODA identity. The initial assumption is Turkish copy, TRY prices, and responsive desktop layouts for shoppers and seller operations.
 
+Catalog searches can be submitted to a shareable URL alongside size, availability and price filters. Browser back and forward restore the submitted search and filters. Typing updates results after a short delay.
+
 | User | Journey | Screens and states |
 | --- | --- | --- |
 | Customer | Discover and compare | Home, category and search results, product detail with size and color selection, seller offer comparison, empty results and filter reset. |
