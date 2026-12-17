@@ -2118,25 +2118,32 @@ static string? SafeProductReturnPath(string? value)
     var slug = path["/products/".Length..];
     string? variantValue = null;
     string? campaignVariantValue = null;
+    string? sellerValue = null;
     var queryParts = query.Split('&', StringSplitOptions.None);
-    if (queryParts.Length is < 1 or > 2) return null;
+    if (queryParts.Length is < 1 or > 3) return null;
     foreach (var part in queryParts)
     {
         if (part.StartsWith("variant=", StringComparison.Ordinal) && variantValue is null)
             variantValue = part["variant=".Length..];
         else if (part.StartsWith("campaignVariant=", StringComparison.Ordinal) && campaignVariantValue is null)
             campaignVariantValue = part["campaignVariant=".Length..];
+        else if (part.StartsWith("seller=", StringComparison.Ordinal) && sellerValue is null)
+            sellerValue = part["seller=".Length..];
         else return null;
     }
     if (slug.Length is 0 or > 120 || slug[0] == '-' || slug[^1] == '-' || slug.Contains("--", StringComparison.Ordinal) ||
         slug.Any(character => !(char.IsAsciiLetterOrDigit(character) || character == '-')) ||
         !Guid.TryParseExact(variantValue, "D", out var variantId) ||
+        (sellerValue is not null && (sellerValue.Length is < 1 or > 128 ||
+            !char.IsAsciiLetterOrDigit(sellerValue[0]) ||
+            sellerValue.Any(character => !(char.IsAsciiLetterOrDigit(character) || character == '-')))) ||
         (campaignVariantValue is not null && !Guid.TryParseExact(campaignVariantValue, "D", out _))) return null;
     if (fragment.Length > 0 && (!fragment.StartsWith("campaign=", StringComparison.Ordinal) ||
         fragment["campaign=".Length..].Length != 43 ||
         fragment["campaign=".Length..].Any(character => !(char.IsAsciiLetterOrDigit(character) || character is '-' or '_')))) return null;
     if (campaignVariantValue is not null && fragment.Length == 0) return null;
     return "/products/" + slug + "?variant=" + variantId.ToString("D") +
+        (sellerValue is not null ? "&seller=" + sellerValue : "") +
         (campaignVariantValue is not null ? "&campaignVariant=" + Guid.ParseExact(campaignVariantValue, "D").ToString("D") : "") +
         (fragment.Length > 0 ? "#campaign=" + fragment["campaign=".Length..] : "");
 }

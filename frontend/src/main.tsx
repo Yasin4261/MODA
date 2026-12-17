@@ -21,11 +21,10 @@ import { AdminPaymentExceptions } from './AdminPaymentExceptions'
 import { AdminReturnsQueue } from './AdminReturnsQueue'
 import { AdminOrderTimeline } from './AdminOrderTimeline'
 import { SellerSocialLinks } from './SellerSocialLinks'
-import { hasAdminCapability, hasGlobalAdminGrant, money, visitor, type Product, type ProductImage, type Session } from './catalog'
+import { hasAdminCapability, hasGlobalAdminGrant, money, visitor, type Offer, type Product, type ProductImage, type Session } from './catalog'
 import { readCampaignCode, readSafeReturnTo, safeProductReturnPath } from './socialLinks'
 import './styles.css'
 import './product-detail.css'
-import './offer-comparison.css'
 import './social-links.css'
 
 function ProductPhoto({ images, name }: { images: ProductImage[]; name: string }) {
@@ -37,14 +36,37 @@ function ProductPhoto({ images, name }: { images: ProductImage[]; name: string }
   return <img className="product-photo" src={image.url} alt={image.altText || name} onError={() => setFailed(true)} />
 }
 
-function OfferSummary({ product }: { product: Product }) {
+type BoutiqueListing = { product: Product; offer?: Offer; variantId?: string; varyingPrice?: boolean }
+
+function boutiqueListings(product: Product): BoutiqueListing[] {
+  const groups = new Map<string, { offer: Offer; variantId: string }[]>()
+  for (const variant of product.variants) {
+    for (const offer of variant.offers) {
+      const group = groups.get(offer.sellerId) ?? []
+      group.push({ offer, variantId: variant.id })
+      groups.set(offer.sellerId, group)
+    }
+  }
+  if (!groups.size) return []
+  return [...groups.values()].map(group => {
+    const available = group.filter(item => item.offer.stock > 0)
+    const candidates = available.length ? available : group
+    const representative = candidates.reduce((best, item) =>
+      item.offer.priceMinor < best.offer.priceMinor ? item : best)
+    return { product, ...representative, varyingPrice: candidates.some(item =>
+      item.offer.priceMinor !== representative.offer.priceMinor) }
+  }).sort((a, b) => a.offer.seller.localeCompare(b.offer.seller) || a.offer.sellerId.localeCompare(b.offer.sellerId))
+}
+
+function ListingSummary({ listing }: { listing: BoutiqueListing }) {
   const t = useText()
-  const offers = product.variants.flatMap(variant => variant.offers)
-  const available = offers.filter(offer => offer.stock > 0)
-  if (!available.length) return <p className="summary">{t(offers.length ? 'Out of stock' : 'No offers yet')}</p>
-  const boutiques = new Set(available.map(offer => offer.sellerId)).size
-  return <p className="summary"><strong>{t('From')} {money.format(Math.min(...available.map(o => o.priceMinor)) / 100)}</strong>
-    <span className="summary-boutiques">{boutiques} {t(boutiques === 1 ? 'boutique' : 'boutiques')}</span></p>
+  const offer = listing.offer
+  if (!offer) return <p className="summary">{t('No offers yet')}</p>
+  return <div className="summary">
+    <p className="listing-boutique">{offer.seller}</p>
+    <p><strong>{listing.varyingPrice ? t('From') + ' ' : ''}{money.format(offer.priceMinor / 100)}</strong></p>
+    {offer.stock === 0 && <p>{t('Out of stock')}</p>}
+  </div>
 }
 
 function Storefront({ language, select }: { language: Language; select: (value: Language) => void }) {
@@ -86,6 +108,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
   const displayedProducts = !seller && canBrowse && !productSlug
     ? filterCatalogProducts(visibleProducts, catalogFilters)
     : visibleProducts
+  const listings = !seller && !productSlug ? displayedProducts.flatMap(boutiqueListings) : []
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const refresh = () => setRevision(value => value + 1)
 
@@ -153,7 +176,13 @@ function Storefront({ language, select }: { language: Language; select: (value: 
   }, [query, revision, productSlug, language, seller, canBrowse, requestProductsView])
 
   const product = productSlug ? products[0] : undefined
-  const selectedProductVariant = product?.variants.find(variant => variant.id === size) ?? product?.variants[0]
+  const requestedSeller = new URLSearchParams(window.location.search).get('seller')
+  const defaultOffer = product?.variants.flatMap(variant => variant.offers).sort((a, b) =>
+    Number(b.stock > 0) - Number(a.stock > 0) || a.seller.localeCompare(b.seller, language) || a.sellerId.localeCompare(b.sellerId))[0]
+  const selectedSellerId = requestedSeller ?? defaultOffer?.sellerId
+  const selectedProductVariant = product?.variants.find(variant => variant.id === size) ??
+    product?.variants.find(variant => variant.offers.some(offer => offer.sellerId === selectedSellerId && offer.stock > 0)) ??
+    product?.variants.find(variant => variant.offers.some(offer => offer.sellerId === selectedSellerId)) ?? product?.variants[0]
 
   function recordCampaignInteraction(kind: 'size-selection' | 'measurement-guide-open', selectedVariantId: string) {
     if (!productSlug || !campaignCode || !campaignLinkVariantId.current) return
@@ -188,7 +217,8 @@ function Storefront({ language, select }: { language: Language; select: (value: 
     const campaignTarget = campaignCode && linkedVariant && linkedVariant !== variantId
       ? `&campaignVariant=${linkedVariant}`
       : ''
-    const safeCurrent = safeProductReturnPath(`/products/${productSlug}?variant=${variantId}${campaignTarget}${campaignCode ? `#campaign=${campaignCode}` : ''}`)
+    const sellerTarget = selectedSellerId ? `&seller=${encodeURIComponent(selectedSellerId)}` : ''
+    const safeCurrent = safeProductReturnPath(`/products/${productSlug}?variant=${variantId}${sellerTarget}${campaignTarget}${campaignCode ? `#campaign=${campaignCode}` : ''}`)
     if (safeCurrent) window.history.replaceState({}, '', safeCurrent)
   }
 
@@ -210,7 +240,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
     </div></header>
     <main className={signIn || accountPath ? 'sign-in-page' : productSlug ? 'detail-page' : undefined}>
       <div className="catalog-heading"><div><h1>{productSlug && products[0] ? products[0].name : t(pageTitle)}</h1>
-        {path === '/' && <p className="page-description">{t('Compare prices and availability by size across boutiques.')}</p>}
+        {path === '/' && <p className="page-description">{t('Discover products from boutiques on MODA.')}</p>}
         {session.role === 'SellerApplicant' && <p role="status">{t(session.sellerStatus === 'Rejected' ? 'Your boutique application was declined.' : 'Your boutique application is pending review.')}</p>}
         </div>
         {canBrowse && !productSlug && <form role="search" className="product-search" onSubmit={event => {
@@ -277,30 +307,26 @@ function Storefront({ language, select }: { language: Language; select: (value: 
         language={language}
         sizeOptions={catalogSizeOptions(visibleProducts, language)}
         filters={catalogFilters}
-        resultCount={displayedProducts.length}
+        resultCount={listings.length}
         onApply={applyCatalogFilters}
       />}
       {status === 'loading' && <p role="status">{t('Loading products…')}</p>}
       {status === 'error' && <div role="alert">{t('Catalog unavailable.')} <button onClick={refresh}>{t('Try again')}</button></div>}
-      {status === 'ready' && (displayedProducts.length === 0 ? <p>{t(productSlug ? 'Product not found.' : 'No matching products.')}</p> : <div className={seller ? "inventory" : "catalog"}>
-        {displayedProducts.map(product => {
-          const selectedVariant = productSlug
-            ? product.variants.find(variant => variant.id === size) ?? product.variants[0]
-            : undefined
-          const orderedOffers = selectedVariant
-            ? [...selectedVariant.offers].sort((a, b) => {
-              const availability = Number(b.stock > 0) - Number(a.stock > 0)
-              return availability || a.priceMinor - b.priceMinor || a.seller.localeCompare(b.seller, language)
-            })
-            : []
-          const availableOffers = orderedOffers.filter(offer => offer.stock > 0)
-          const lowestAvailablePrice = availableOffers.length > 1
-            ? Math.min(...availableOffers.map(offer => offer.priceMinor))
-            : null
-          return <article key={product.id} className="product">
-          {!productSlug && !seller ? <a className="card-link" aria-label={product.name} href={'/products/' + product.slug}>
+      {status === 'ready' && ((seller || productSlug ? displayedProducts.length : listings.length) === 0 ? <p>{t(productSlug ? 'Product not found.' : 'No matching products.')}</p> : <div className={seller ? "inventory" : "catalog"}>
+        {(seller || productSlug ? displayedProducts.map(product => ({ product } as BoutiqueListing)) : listings).map(listing => {
+          const { product } = listing
+          const selectedVariant = productSlug ? selectedProductVariant : undefined
+          const selectedOffer = selectedVariant?.offers.find(offer => offer.sellerId === selectedSellerId)
+          const listingPath = listing.offer && listing.variantId
+            ? `/products/${product.slug}?variant=${listing.variantId}&seller=${encodeURIComponent(listing.offer.sellerId)}`
+            : `/products/${product.slug}`
+          const returnPath = selectedVariant && selectedSellerId
+            ? safeProductReturnPath(`/products/${product.slug}?variant=${selectedVariant.id}&seller=${encodeURIComponent(selectedSellerId)}${campaignCode && campaignLinkVariantId.current && campaignLinkVariantId.current !== selectedVariant.id ? '&campaignVariant=' + campaignLinkVariantId.current : ''}${campaignCode ? '#campaign=' + campaignCode : ''}`)
+            : safeProductReturnPath(window.location.pathname + window.location.search + window.location.hash)
+          return <article key={product.id + '-' + (listing.offer?.sellerId ?? '')} className="product">
+          {!productSlug && !seller ? <a className="card-link" aria-label={product.name + (listing.offer ? ' · ' + listing.offer.seller : '')} href={listingPath}>
             <ProductPhoto images={product.images} name={product.name} />
-            <div className="product-details"><p className="category">{product.category}</p><h2>{product.name}</h2><OfferSummary product={product} /></div>
+            <div className="product-details"><p className="category">{product.category}</p><h2>{product.name}</h2><ListingSummary listing={listing} /></div>
           </a> : <>
           {productSlug && <ProductGallery images={product.images} name={product.name} />}
           <div className="product-details">
@@ -331,7 +357,7 @@ function Storefront({ language, select }: { language: Language; select: (value: 
                 </label>)}
               </div>
             </fieldset>
-            <h2 className="product-offers-title">{t('Boutique offers')}</h2>
+            <h2 className="product-offers-title">{t('Selling boutique')}</h2>
           </>}
           {product.variants.filter(v => productSlug ? v.id === selectedVariant?.id : !mine || v.offers.some(o => o.sellerId === session.id)).map(variant => <section key={variant.id} aria-label={variant.label}>
             <h3>{variant.label}</h3>
@@ -350,31 +376,31 @@ function Storefront({ language, select }: { language: Language; select: (value: 
                 </div>)}</dl>
               </div>
             </section> : null}
-            {variant.offers.length === 0 && <p>{t('No offers yet.')}</p>}
-            {productSlug && selectedVariant?.id === variant.id && orderedOffers.length > 0 && variant.offers.every(offer => offer.stock === 0) &&
-              <p className="product-sold-out" role="status">{t('This size is sold out across boutiques.')}</p>}
-            {productSlug && selectedVariant?.id === variant.id && variant.offers.length > 0 && <ul className="product-offer-comparison" aria-label={t('Boutique offers')}>
-              {orderedOffers.map(offer => <li className="product-offer" key={offer.id}>
-                <h4 className="product-offer-seller">{offer.seller}</h4>
-                {lowestAvailablePrice !== null && offer.stock > 0 && offer.priceMinor === lowestAvailablePrice &&
-                  <p className="offer-price-badge">{language === 'tr' ? 'En düşük ürün fiyatı' : 'Lowest item price'}</p>}
+            {productSlug && selectedVariant?.id === variant.id && !selectedOffer && <>
+              {selectedSellerId && <p>{product.variants.flatMap(item => item.offers).find(offer => offer.sellerId === selectedSellerId)?.seller}</p>}
+              <p role="status">{t('Not available for purchase')}</p>
+            </>}
+            {productSlug && selectedVariant?.id === variant.id && selectedOffer && <div className="product-purchase">
+              <div className="product-offer">
+                <h4 className="product-offer-seller">{selectedOffer.seller}</h4>
+                {selectedOffer.stock === 0 && <p className="product-sold-out" role="status">{t('Out of stock')}</p>}
                 <dl className="product-offer-details">
-                  <div><dt>{t('Price')}</dt><dd><strong>{money.format(offer.priceMinor / 100)}</strong></dd></div>
-                  <div><dt>{t('Stock')}</dt><dd><span className={offer.stock > 0 ? 'offer-stock' : 'offer-stock offer-stock--empty'}>
-                    {offer.stock ? offer.stock + ' ' + t('available') : t('Out of stock')}
+                  <div><dt>{t('Price')}</dt><dd><strong>{money.format(selectedOffer.priceMinor / 100)}</strong></dd></div>
+                  <div><dt>{t('Stock')}</dt><dd><span className={selectedOffer.stock > 0 ? 'offer-stock' : 'offer-stock offer-stock--empty'}>
+                    {selectedOffer.stock ? selectedOffer.stock + ' ' + t('available') : t('Out of stock')}
                   </span></dd></div>
                 </dl>
-                {session.role === 'Customer' && <AddToCart offer={offer} language={language} campaignCode={campaignCode ?? undefined} />}
-                {productSlug && !session.id && <div className="offer-cart-action">
-                  <a className="button-link" href={'/sign-in#returnTo=' + encodeURIComponent(safeProductReturnPath(window.location.pathname + window.location.search + window.location.hash) ?? '')}>
+                {session.role === 'Customer' && <AddToCart offer={selectedOffer} language={language} campaignCode={campaignCode ?? undefined} />}
+                {!session.id && <div className="offer-cart-action">
+                  <a className="button-link" href={'/sign-in#returnTo=' + encodeURIComponent(returnPath ?? '')}>
                     {t('Sign in as a customer')}
                   </a>
-                  <a className="offer-register-link" href={'/register#returnTo=' + encodeURIComponent(safeProductReturnPath(window.location.pathname + window.location.search + window.location.hash) ?? '')}>
+                  <a className="offer-register-link" href={'/register#returnTo=' + encodeURIComponent(returnPath ?? '')}>
                     {t('Create a customer account')}
                   </a>
                 </div>}
-              </li>)}
-            </ul>}
+              </div>
+            </div>}
             {seller && session.role === 'Seller' && session.id && <OfferEditor key={session.id} sellerId={session.id} variant={variant} refresh={refresh} />}
           </section>)}
           </div></>}

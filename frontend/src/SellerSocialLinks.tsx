@@ -121,7 +121,7 @@ export function SellerSocialLinks({ language }: { language: Language }) {
       <div>
         <p className="social-links-eyebrow">MODA · {t('Seller tools')}</p>
         <h2 id="social-links-title">{t('Social links')}</h2>
-        <p>{t('Create a reusable product link for Instagram or TikTok. Shoppers can compare all active boutique offers.')}</p>
+        <p>{t('Create a reusable product link for Instagram or TikTok.')}</p>
       </div>
       <div className="social-links-mark" aria-hidden="true"><span>↗</span><small>INSTAGRAM<br />TIKTOK</small></div>
     </header>

@@ -127,11 +127,16 @@ try {
   const publication = admin.waitForResponse(response => response.url().endsWith(editPath + '/publish'))
   await editor.getByRole('button', { name: 'Publish', exact: true }).click()
   assert.equal((await publication).status(), 204)
+  const publishedListing = await (await seller.request.get(publicProduct)).json()
+  const listing = await seller.request.post('/api/v1/seller/offers', {
+    headers, data: { variantId: publishedListing.variants[0].id, terms: { priceMinor: 10000, stock: 3 } },
+  })
+  assert.equal(listing.status(), 200, 'a boutique lists the published photo fixture')
 
   await mobile.goto('/')
   await mobile.getByRole('button', { name: 'English' }).click()
   await mobile.getByLabel('Search products').fill(name)
-  const card = mobile.locator('article').filter({ has: mobile.getByRole('heading', { name, exact: true }) })
+  const card = mobile.locator('article').filter({ has: mobile.getByRole('heading', { name, exact: true }) }).first()
   try {
     await card.locator('img').waitFor({ timeout: 10000 })
   } catch (error) {
@@ -142,7 +147,7 @@ try {
   assert.equal(await card.locator('img').getAttribute('src'), photo.url,
     'the catalog card uses the first photo after administrator sorting')
   assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
-  await card.getByRole('link', { name, exact: true }).click()
+  await card.locator('a.card-link').click()
   await mobile.getByRole('heading', { level: 1, name, exact: true }).waitFor()
   assert.equal(new URL(mobile.url()).pathname, '/products/' + slug, 'the gallery is checked on the product detail route')
   const gallery = mobile.getByRole('region', { name: 'Photo gallery', exact: true })
