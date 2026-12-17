@@ -82,6 +82,15 @@ jobs:
           sleep 2
       - name: Build and start the stack
         run: docker compose up --build --wait --wait-timeout 60
+      - name: Verify Identity image runtime security patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtimes=$(docker compose run --rm --no-deps --entrypoint dotnet identity --list-runtimes)
+          printf '%s\n' "$runtimes"
+          awk '$1 == "Microsoft.AspNetCore.App" && $2 ~ /^10\.0\.[0-9]+$/ {
+            split($2, version, "."); if (version[3] + 0 >= 16) patched = 1
+          } END { exit !patched }' <<< "$runtimes"
       - name: Verify storefront, catalog, and database
         run: |
           curl --fail --silent --show-error --retry 10 --retry-connrefused http://127.0.0.1:5080/health
