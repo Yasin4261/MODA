@@ -270,6 +270,7 @@ const turkish: Record<string, string> = {
   "Compare prices and availability by size across boutiques.": "Seçtiğiniz bedende hangi butikte stok olduğunu görün, fiyatları karşılaştırın.",
   "Sign in with your boutique or admin account.": "Butik veya yönetici hesabınızla giriş yapın.",
   "Search products": "Ürün ara",
+  "Search": "Ara",
   "Sign in as an admin": "Yönetici olarak giriş yap",
   "Sign in as a seller": "Satıcı olarak giriş yap",
   "My offers": "Tekliflerim",

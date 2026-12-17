@@ -13,6 +13,16 @@ const expected = {
   'promotions-internal': ['promotions', 'internal', '/internal/v1/share-links/resolve'],
 };
 
+const requiredReviewPaths = {
+  'api-public': [
+    '/api/v1/products/{id}/reviews',
+    '/api/v1/order-items/{id}/review',
+    '/api/v1/admin/reviews',
+  ],
+  'checkout-internal': ['/internal/v1/review-eligibility/{orderItemId}'],
+  'engagement-internal': ['/internal/v1/reviews/products/{product}', '/internal/v1/reviews/pending'],
+};
+
 const documents = {};
 const keys = {
   identity: process.env.IDENTITY_KEY,
@@ -31,6 +41,8 @@ for (const [name, [service, audience, requiredPath]] of Object.entries(expected)
   const document = await response.json();
   assert.match(document.openapi, /^3\./, `${name}: OpenAPI version`);
   assert.ok(document.paths?.[requiredPath], `${name}: missing ${requiredPath}`);
+  for (const path of requiredReviewPaths[name] ?? [])
+    assert.ok(document.paths?.[path], `${name}: missing ${path}`);
   for (const path of Object.keys(document.paths)) {
     assert.doesNotMatch(path, /(?:local-simulator|settlement-simulation|denied-read|\/simulate(?:-failure)?(?:\/|$)|\/openapi\/|\/health(?:\/|$))/i, `${name}: excluded route`);
     if (audience === 'public') {
