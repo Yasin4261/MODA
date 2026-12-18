@@ -68,7 +68,7 @@ Migration `003_customer_scoped_payment_idempotency.sql` checks for existing dupl
 
 ### Provider comparison to request
 
-This is a public-feature comparison, not a negotiated quote. The official provider pages were rechecked on 15 December 2026. They do not establish MODA's eligibility, contractual fees, exact transfer timing, merchant-of-record, or service-level commitments. No quote request has been sent; the marketplace owner's legal entity, production website, application contact, estimated monthly volume, and average basket value are not yet recorded.
+This is a public-feature comparison, not a negotiated quote. The official provider pages were rechecked on 15 December 2026. They do not establish MODA's eligibility, contractual fees, exact transfer timing, merchant-of-record, or service-level commitments. A preliminary PayTR test-access inquiry was sent, with no reply observed in that thread. No formal quote request has been sent. The marketplace owner's legal entity, production website, application contact, estimated monthly volume, and average basket value are still unavailable. Track the inquiry and formal application separately in [issue #77](https://github.com/Yasin4261/MODA/issues/77).
 
 | Provider | Current public marketplace information | Terms MODA must get in writing |
 | --- | --- | --- |
