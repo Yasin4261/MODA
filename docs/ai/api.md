@@ -1,6 +1,6 @@
 # MODA API plan
 
-The React storefront and Seller and Admin interfaces use the same-origin gateway under `/api/v1`. Each endpoint belongs to a hexagonal ASP.NET Core service. Publish OpenAPI contracts as increments are implemented. The starter’s `/api/catalog/products` route stays available during migration.
+The Vue storefront and Seller and Admin interfaces use the same-origin gateway under `/api/v1`. Each endpoint belongs to a hexagonal ASP.NET Core service. Publish OpenAPI contracts as increments are implemented. The starter’s `/api/catalog/products` route stays available during migration.
 
 In the table, **Public** means the route is available before sign-in. Seller access is scoped to the user’s boutique. Customer access is scoped to their own records. Admin permissions are checked for each operation.
 

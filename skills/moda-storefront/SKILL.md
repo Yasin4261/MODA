@@ -1,6 +1,6 @@
 ---
 name: moda-storefront
-description: Build or review React storefront features and API integration for the MODA marketplace.
+description: Build or review Vue storefront features and API integration for the MODA marketplace.
 ---
 
 # MODA storefront

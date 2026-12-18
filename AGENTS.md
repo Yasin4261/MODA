@@ -1,6 +1,6 @@
 # Working on MODA
 
-MODA is a marketplace exclusively for boutiques. Prioritize marketplace browsing, search, checkout and order tracking. Comparing offers for identical products is outside current product priorities. The ASP.NET Core API lives in `backend/Moda.Api`, and the React and TypeScript storefront lives in `frontend`. Read the [README](README.md) for the Docker workflow and PostgreSQL schema plan.
+MODA is a marketplace exclusively for boutiques. Prioritize marketplace browsing, search, checkout and order tracking. Comparing offers for identical products is outside current product priorities. The ASP.NET Core API lives in `backend/Moda.Api`, and the Vue and TypeScript storefront lives in `frontend`. Read the [README](README.md) for the Docker workflow and PostgreSQL schema plan.
 
 ## AI agent preferences
 
@@ -18,7 +18,7 @@ Follow the model and delegation preferences in [MODA AI memory](docs/ai/memory.m
 - A storefront feature that consumes API data should be checked through the Nginx proxy at `http://localhost:5173`. The API also exposes `/health` directly on port 5080.
 - Keep product variants, seller offers, and seller orders distinct. Treat the README schema plan as proposed until the relevant migrations exist.
 - Make customer, seller, and admin interfaces responsive. Follow the [UI and UX guidance](docs/ai/ui/responsive-design.md) and verify affected flows at mobile, tablet, and desktop widths.
-- Update both sides of an API contract when a feature changes it. Keep the React storefront build and the local Compose workflow usable.
+- Update both sides of an API contract when a feature changes it. Keep the Vue storefront build and the local Compose workflow usable.
 
 ## Repository skills
 
@@ -27,7 +27,7 @@ Read the relevant skill before starting work in its area.
 | Task | Skill |
 | --- | --- |
 | ASP.NET Core endpoint or API contract | [moda-api](skills/moda-api/SKILL.md) |
-| React storefront or UI integration | [moda-storefront](skills/moda-storefront/SKILL.md) |
+| Vue storefront or UI integration | [moda-storefront](skills/moda-storefront/SKILL.md) |
 | PostgreSQL schema, migrations, or checkout persistence | [moda-database](skills/moda-database/SKILL.md) |
 
 Follow the [AI development workflow](docs/ai/README.md) before implementing a feature. It links the project brief, roadmap, and task template.

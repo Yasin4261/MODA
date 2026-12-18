@@ -1,6 +1,6 @@
 # MODA
 
-MODA is a marketplace exclusively for boutiques. Customers browse and search published products in TRY, select a size and buy from boutiques. The starter includes ASP.NET Core 10 Catalog, Inventory, Identity, Checkout, Payments, Fulfillment, Promotions, and Customer Engagement services, separate PostgreSQL stores, and a React storefront.
+MODA is a marketplace exclusively for boutiques. Customers browse and search published products in TRY, select a size and buy from boutiques. The starter includes ASP.NET Core 10 Catalog, Inventory, Identity, Checkout, Payments, Fulfillment, Promotions, and Customer Engagement services, separate PostgreSQL stores, and a Vue storefront.
 
 ## Run with Docker
 

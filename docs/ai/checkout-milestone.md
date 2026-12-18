@@ -152,4 +152,4 @@ The planned reservation states remain `active`, `consumed`, `released`, and `exp
 
 ## Verification
 
-Run the API and PostgreSQL dependencies through Docker Compose, then exercise the same-offer contention, same-key replay, different-payload conflict, and expiry scenarios against PostgreSQL. Use a short test-only reservation TTL; do not make production expiration depend on application-host clocks or sleeps. Keep the API contract and its React consumers in sync, and record the targeted concurrency and replay results on issue #6's pull request following the [GitHub workflow](github-workflow.md).
+Run the API and PostgreSQL dependencies through Docker Compose, then exercise the same-offer contention, same-key replay, different-payload conflict, and expiry scenarios against PostgreSQL. Use a short test-only reservation TTL; do not make production expiration depend on application-host clocks or sleeps. Keep the API contract and its Vue consumers in sync, and record the targeted concurrency and replay results on issue #6's pull request following the [GitHub workflow](github-workflow.md).

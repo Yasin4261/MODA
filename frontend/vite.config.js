@@ -1,4 +1,3 @@
-import react from '@vitejs/plugin-react'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, searchForWorkspaceRoot } from 'vite'
@@ -11,7 +10,7 @@ const proxy = {
 }
 
 export default defineConfig({
-  plugins: [react(), vue()],
+  plugins: [vue()],
   server: { proxy, fs: { allow: [searchForWorkspaceRoot(frontendRoot), brandDirectory] } },
   preview: { proxy },
 })

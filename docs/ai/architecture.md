@@ -1,6 +1,6 @@
 # Hexagonal microservice architecture
 
-MODA will use independently deployable ASP.NET Core services. Each service applies hexagonal architecture. React provides customer, boutique seller, and admin interfaces. Nginx serves the frontend and routes same-origin API requests through an API gateway. Only the edge is public in production.
+MODA will use independently deployable ASP.NET Core services. Each service applies hexagonal architecture. Vue provides customer, boutique seller, and admin interfaces. Nginx serves the frontend and routes same-origin API requests through an API gateway. Only the edge is public in production.
 
 | Service | Owns |
 | --- | --- |

@@ -4,7 +4,7 @@ MODA is a shopping marketplace exclusively for boutiques, with a customer experi
 
 MODA has three user roles: Customer, Seller, and Admin. The [security plan](security.md#user-roles) defines their access.
 
-The starter uses ASP.NET Core, React with TypeScript, PostgreSQL, and Docker Compose. The target design is [hexagonal microservices](architecture.md). The first milestone supports Admin publishing, independent boutique offers and customer search with PostgreSQL persistence. The [database plan](../../README.md#postgresql-database-plan) describes the persistence model.
+The starter uses ASP.NET Core, Vue with TypeScript, PostgreSQL, and Docker Compose. The target design is [hexagonal microservices](architecture.md). The first milestone supports Admin publishing, independent boutique offers and customer search with PostgreSQL persistence. The [database plan](../../README.md#postgresql-database-plan) describes the persistence model.
 
 Admin approval and timed reservations are implemented on the boutique milestone branch. The next commercial gate is the first paid, fulfilled and reconcilable two-boutique order. Confirm delivery fees, payment provider, refund authority and settlement timing against the [launch roadmap](roadmap.md).
 
