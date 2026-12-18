@@ -73,7 +73,7 @@ export function Account({ session, change, expanded = false }: { session: Sessio
     const response = await fetch('/api/v1/' + (account.includes('@') ? 'auth/login' : 'session'), {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Moda-Request': '1' },
       body: JSON.stringify(account.includes('@') ? { email: account, password } : { account, password }),
-    })
+    }).catch(() => { throw new Error('The service is unavailable. Please try again.') })
     if (response.status === 428) {
       const enrollment = await request('auth/mfa/enrollment', 'POST')
       setSecret((await enrollment.json()).secret)
@@ -81,12 +81,13 @@ export function Account({ session, change, expanded = false }: { session: Sessio
       return
     }
     if (response.status === 202) { setMfa('challenge'); return }
-    if (!response.ok) throw new Error('Check your sign-in details and verify your email.')
+    if (!response.ok) throw new Error(response.status === 401 ? 'Check your sign-in details and verify your email.' : 'The service is unavailable. Please try again.')
     change(await response.json())
   }, '')}>
     <label>{t('Account')}<input name="account" autoComplete="username" required /></label>
     <label>{t('Password')}<input name="password" type="password" autoComplete="current-password" required /></label>
     <button disabled={busy}>{t('Sign in')}</button><span role="status">{t(message)}</span>
+    {message === 'Check your sign-in details and verify your email.' && <p>{t('Check your email and password. If you recently registered, open the verification link in your email and select Verify email before signing in.')}</p>}
   </form>
 }
 

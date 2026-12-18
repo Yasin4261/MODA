@@ -71,6 +71,19 @@ async function waitForEmail(email, subject) {
 }
 
 try {
+  const failure = await newAccountPage()
+  await failure.route('**/api/v1/auth/login', route => route.fulfill({ status: 401, body: '' }))
+  await failure.getByLabel('Account', { exact: true }).fill('unknown@example.test')
+  await failure.getByLabel('Password', { exact: true }).fill('irrelevant-test-password')
+  await failure.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await failure.getByText('Check your email and password. If you recently registered, open the verification link in your email and select Verify email before signing in.').waitFor()
+  await failure.unroute('**/api/v1/auth/login')
+  await failure.route('**/api/v1/auth/login', route => route.fulfill({ status: 503, body: '' }))
+  await failure.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await failure.getByText('The service is unavailable. Please try again.').waitFor()
+  assert.equal(await failure.getByText('Check your sign-in details and verify your email.').count(), 0)
+  await failure.close()
+
   const customer = await newAccountPage()
   const customerEmail = 'customer-' + accountRun + '@example.test'
   await customer.goto('/register')
@@ -79,6 +92,7 @@ try {
   await customer.getByLabel('New password').fill(password)
   await customer.getByRole('button', { name: 'Create account' }).click()
   await customer.getByText('Check your email to verify your account.').waitFor()
+  await customer.getByText('Open the verification link in your email and select Verify email before signing in. Check your spam folder or request another link if it does not arrive.').waitFor()
   await post(customer.request, 'auth/login', { email: customerEmail, password }, 401)
   await verifyEmail(customer, customerEmail)
   await signIn(customer, customerEmail, password)

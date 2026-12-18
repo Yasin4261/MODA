@@ -79,6 +79,8 @@ export function AccountPage({ path }: { path: AccountPath }) {
       <button disabled={status === 'submitting'}>{t(page.button)}</button>
     </form>}
     <p role="status">{t(message)}</p>
+    {registering && status === 'done' && <p>{t('Open the verification link in your email and select Verify email before signing in. Check your spam folder or request another link if it does not arrive.')}</p>}
+    {registering && status === 'done' && <a href="/verify-email/resend">{t('Resend verification email')}</a>}
     <a href={signInPath}>{t('Back to sign in')}</a>
   </section>
 }
