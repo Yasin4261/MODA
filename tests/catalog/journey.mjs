@@ -206,7 +206,7 @@ try {
     await waitForFilterParam('inStock', '1')
     await waitForFilterParam('minPrice', '760')
     await waitForFilterParam('maxPrice', '800')
-    await filters.getByRole('status').filter({ hasText: '1 product found' }).waitFor()
+    await filters.getByRole('status').filter({ hasText: '1 boutique listing found' }).waitFor()
     await card.getByText('Kıyı Studio', { exact: true }).waitFor()
     const matchingPrice = new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(795)
     assert.equal(await card.locator('.summary strong').textContent(), matchingPrice,
@@ -240,6 +240,7 @@ try {
     await listings.getByText('Atelier Deniz', { exact: true }).waitFor()
     await listings.getByText('Kıyı Studio', { exact: true }).waitFor()
     assert.equal(await listings.count(), 2, 'each boutique has its own catalog listing')
+    await filters.getByRole('status').filter({ hasText: '2 boutique listings found' }).waitFor()
 
     await page.getByRole('button', { name: 'Türkçe', exact: true }).click()
     await page.getByLabel('Ürün ara').fill(turkishName)
@@ -253,7 +254,7 @@ try {
     await turkishFilters.getByLabel('En düşük fiyat (TRY)').fill('900')
     await turkishFilters.getByLabel('En yüksek fiyat (TRY)').fill('950')
     await turkishFilters.getByRole('button', { name: 'Filtreleri uygula', exact: true }).click()
-    await turkishFilters.getByRole('status').filter({ hasText: '0 ürün bulundu' }).waitFor()
+    await turkishFilters.getByRole('status').filter({ hasText: '0 butik ilanı bulundu' }).waitFor()
     await page.getByText('Eşleşen ürün bulunamadı.', { exact: true }).waitFor()
     await turkishFilters.getByRole('button', { name: 'Filtreleri temizle', exact: true }).click()
     await turkishCard.waitFor()

@@ -23,13 +23,13 @@ export function CatalogFilters({
     ? {
       title: 'Filtreler', size: 'Beden', allSizes: 'Tüm bedenler', inStock: 'Stokta olanlar',
       minPrice: 'En düşük fiyat (TRY)', maxPrice: 'En yüksek fiyat (TRY)', apply: 'Filtreleri uygula',
-      clear: 'Filtreleri temizle', results: (count: number) => `${count} ürün bulundu`,
+      clear: 'Filtreleri temizle', results: (count: number) => `${count} butik ilanı bulundu`,
       invalid: 'Fiyatı kuruş hassasiyetinde girin.', range: 'En düşük fiyat en yüksek fiyattan büyük olamaz.',
     }
     : {
       title: 'Filters', size: 'Size', allSizes: 'All sizes', inStock: 'In stock',
       minPrice: 'Minimum price (TRY)', maxPrice: 'Maximum price (TRY)', apply: 'Apply filters',
-      clear: 'Clear filters', results: (count: number) => `${count} ${count === 1 ? 'product' : 'products'} found`,
+      clear: 'Clear filters', results: (count: number) => `${count} boutique ${count === 1 ? 'listing' : 'listings'} found`,
       invalid: 'Enter a price with up to two decimal places.', range: 'Minimum price must not exceed maximum price.',
     }
 
