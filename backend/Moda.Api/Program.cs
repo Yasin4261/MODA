@@ -37,6 +37,7 @@ var checkoutAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("CheckoutAdm
     builder.Configuration["CheckoutAdminKey"], localCheckoutAdminKey, isDevelopment,
     requireMinimumLengthInDevelopment: true);
 var checkoutServiceKey = ServiceSecrets.Require("CheckoutKey", builder.Configuration["CheckoutKey"], isDevelopment);
+var engagementServiceKey = ServiceSecrets.Require("EngagementKey", builder.Configuration["EngagementKey"], isDevelopment);
 var promotionsServiceKey = ServiceSecrets.Require("PromotionsKey", builder.Configuration["PromotionsKey"], isDevelopment);
 var paymentsAdminKey = ServiceSecrets.RequireWithDevelopmentDefault("PaymentsAdminKey",
     builder.Configuration["PaymentsAdminKey"], localPaymentsAdminKey, isDevelopment,
@@ -51,7 +52,7 @@ var identityServiceKey = ServiceSecrets.Require("IdentityKey", builder.Configura
 ServiceSecrets.RequireDistinct(isDevelopment,
     ("StoreDatabasePassword", databasePassword),
     ("CheckoutAdminKey", checkoutAdminKey), ("CheckoutKey", checkoutServiceKey),
-    ("PromotionsKey", promotionsServiceKey), ("PaymentsAdminKey", paymentsAdminKey),
+    ("PromotionsKey", promotionsServiceKey), ("EngagementKey", engagementServiceKey), ("PaymentsAdminKey", paymentsAdminKey),
     ("PaymentsKey", paymentsServiceKey), ("FulfillmentKey", fulfillmentServiceKey),
     ("FulfillmentAdminKey", fulfillmentAdminKey), ("InventoryKey", inventoryServiceKey),
     ("IdentityKey", identityServiceKey));
@@ -77,6 +78,24 @@ builder.Services.AddHttpClient<CheckoutGateway>(client =>
     client.BaseAddress = new Uri(builder.Configuration["CheckoutUrl"]!);
     client.Timeout = TimeSpan.FromSeconds(10);
     client.DefaultRequestHeaders.Add("X-Service-Key", checkoutServiceKey);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient("review-checkout", client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["CheckoutUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(8);
+    client.DefaultRequestHeaders.Add("X-Service-Key", checkoutServiceKey);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient<ReviewsGateway>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["EngagementUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(8);
+    client.DefaultRequestHeaders.Add("X-Service-Key", engagementServiceKey);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
+builder.Services.AddHttpClient<FavoritesGateway>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["EngagementUrl"]!);
+    client.Timeout = TimeSpan.FromSeconds(8);
+    client.DefaultRequestHeaders.Add("X-Service-Key", engagementServiceKey);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
 builder.Services.AddHttpClient<PromotionsGateway>(client =>
 {
@@ -314,6 +333,52 @@ identityRoutes.MapPut("/admin/accounts/{id}/grants", RelayIdentity);
 identityRoutes.MapPost("/admin/accounts/{id}/mfa-recovery", RelayIdentity);
 identityRoutes.MapPost("/admin/accounts/{id}/mfa-recovery/{requestId:guid}/complete", RelayIdentity);
 identityRoutes.MapGet("/admin/audit-events", RelayIdentity);
+
+var reviewPublic = app.MapGroup("/api/v1").WithMetadata(new ContractAudience("public"));
+reviewPublic.MapGet("/products/{id:guid}/reviews", (Guid id, Guid? cursor, ReviewsGateway reviews, CancellationToken ct) =>
+    reviews.Public(id, cursor, ct));
+var reviewCustomer = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Customer"))
+    .WithMetadata(new ContractAudience("public"))
+    .AddEndpointFilter(async (context, next) =>
+    {
+        context.HttpContext.Response.Headers.CacheControl = "no-store";
+        return await next(context);
+    });
+reviewCustomer.MapGet("/me/reviews/by-order-item/{id:guid}", (ClaimsPrincipal user, Guid id, ReviewsGateway reviews, CancellationToken ct) =>
+    reviews.ByOrderItem(user, id, ct));
+reviewCustomer.MapPost("/order-items/{id:guid}/review", (ClaimsPrincipal user, Guid id, ReviewInput input, ReviewsGateway reviews, CancellationToken ct) =>
+    reviews.Create(user, id, input, ct));
+reviewCustomer.MapPut("/me/reviews/{id:guid}", (ClaimsPrincipal user, Guid id, ReviewInput input, ReviewsGateway reviews, CancellationToken ct) =>
+    reviews.Edit(user, id, input, ct));
+reviewCustomer.MapDelete("/me/reviews/{id:guid}", (ClaimsPrincipal user, Guid id, ReviewsGateway reviews, CancellationToken ct) =>
+    reviews.Delete(user, id, ct));
+var reviewAdmin = app.MapGroup("/api/v1/admin/reviews").RequireAuthorization(p => p.RequireRole("Admin"))
+    .WithMetadata(new ContractAudience("public"))
+    .AddEndpointFilter(async (context, next) =>
+    {
+        context.HttpContext.Response.Headers.CacheControl = "no-store";
+        return await next(context);
+    });
+reviewAdmin.MapGet("", (ClaimsPrincipal user, Guid? cursor, ReviewsGateway reviews, CancellationToken ct) =>
+    reviews.Pending(user, cursor, ct));
+reviewAdmin.MapPost("/{id:guid}/decisions", (ClaimsPrincipal user, Guid id, ReviewDecisionInput input, ReviewsGateway reviews, CancellationToken ct) =>
+    reviews.Decide(user, id, input, ct));
+
+var favoriteRoutes = app.MapGroup("/api/v1/me/favorites").RequireAuthorization(p => p.RequireRole("Customer"))
+    .WithMetadata(new ContractAudience("public"))
+    .AddEndpointFilter(async (context, next) =>
+    {
+        context.HttpContext.Response.Headers.CacheControl = "no-store";
+        return await next(context);
+    });
+favoriteRoutes.MapGet("", (ClaimsPrincipal user, Guid? cursor, string? lang, FavoritesGateway gateway, CancellationToken ct) =>
+    gateway.List(user, cursor, lang, ct));
+favoriteRoutes.MapGet("/{id:guid}", (ClaimsPrincipal user, Guid id, FavoritesGateway gateway, CancellationToken ct) =>
+    gateway.Status(user, id, ct));
+favoriteRoutes.MapPut("/{id:guid}", (ClaimsPrincipal user, Guid id, FavoritesGateway gateway, CancellationToken ct) =>
+    gateway.Set(user, id, true, ct));
+favoriteRoutes.MapDelete("/{id:guid}", (ClaimsPrincipal user, Guid id, FavoritesGateway gateway, CancellationToken ct) =>
+    gateway.Set(user, id, false, ct));
 
 var checkoutRoutes = app.MapGroup("/api/v1").RequireAuthorization(p => p.RequireRole("Customer")).WithMetadata(new Moda.Infrastructure.ContractAudience("public"));
 static Task RelayCheckout(HttpContext context, CheckoutGateway checkout) => checkout.Relay(context);
@@ -656,6 +721,13 @@ publicContractRoutes.MapPost("/api/v1/share-links/interactions/size-selection", 
 publicContractRoutes.MapPost("/api/v1/share-links/interactions/measurement-guide-open", (CampaignInteractionRequest input,
     HttpContext context, PromotionsGateway promotions) => promotions.RelayInteraction(context, input, "measurement-guide-open")).AllowAnonymous();
 
+publicContractRoutes.MapGet("/api/v1/products/{id:guid}/related", async (Guid id, string? lang, ICatalog catalog, CancellationToken ct) =>
+{
+    if (!CatalogRules.TryNormalizeLanguage(lang, out var language))
+        return Results.BadRequest(new { code = "invalid_language" });
+    var products = await catalog.Related(id, language, ct);
+    return products is null ? Results.NotFound() : Results.Ok(new { items = products });
+});
 publicContractRoutes.MapGet("/api/v1/products", async (string? q, string? lang, ICatalog catalog, IInventory inventory,
     IActiveSellerDirectory sellers, CancellationToken cancellationToken) =>
 {

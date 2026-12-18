@@ -99,7 +99,7 @@ try {
             await expectRouteHeading(path, heading, visit)
             if (path === '/' || path.startsWith('/products/')) {
               const photos = page.locator('.product-photo')
-              const expectedCount = path === '/' ? 3 : 1
+              const expectedCount = path === '/' ? 4 : 1
               await photos.nth(expectedCount - 1).waitFor()
               assert.equal(await photos.count(), expectedCount, path + ' photo count at ' + viewport.name)
               for (const photo of await photos.all()) {
@@ -111,23 +111,17 @@ try {
                   path + ' photos preserve their color at ' + viewport.name)
               }
               if (path === '/products/canvas-tote') {
-                const offers = page.locator('.product-offer-comparison')
-                await offers.waitFor()
-                const cards = offers.getByRole('listitem')
-                assert.equal(await cards.count(), 2, 'the product detail compares both boutique offers at ' + viewport.name)
-                for (const seller of ['Atelier Deniz', 'Kıyı Studio']) {
-                  await cards.filter({ hasText: seller }).waitFor()
-                }
-                const lowestPriceBadge = offers.getByText('Lowest item price', { exact: true })
-                assert.equal(await lowestPriceBadge.count(), 1,
-                  'exactly one lowest-price cue is shown for unequal available offers at ' + viewport.name)
-                await cards.nth(0).getByText('Lowest item price', { exact: true }).waitFor()
-                const cardBounds = await cards.evaluateAll(items => items.map(item => {
-                  const { left, right, width } = item.getBoundingClientRect()
+                const purchase = page.locator('.product-purchase')
+                await purchase.waitFor()
+                assert.equal(await purchase.locator('.product-offer').count(), 1, 'one boutique is shown on the detail page')
+                await purchase.getByRole('heading', { name: 'Atelier Deniz', exact: true }).waitFor()
+                assert.equal(await page.getByText('Lowest item price', { exact: true }).count(), 0)
+                const bounds = await purchase.evaluate(element => {
+                  const { left, right, width } = element.getBoundingClientRect()
                   return { left, right, width }
-                }))
-                assert.ok(cardBounds.every(({ left, right, width }) => left >= 0 && width > 0 && right <= viewport.width),
-                  'comparison cards stay visible within the ' + viewport.name + ' viewport')
+                })
+                assert.ok(bounds.left >= 0 && bounds.width > 0 && bounds.right <= viewport.width,
+                  'purchase information fits ' + viewport.name)
               }
             }
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
@@ -142,15 +136,34 @@ try {
   async function find(page, path = '/') {
     await page.goto(path, { waitUntil: 'domcontentloaded' })
     await page.getByLabel('Search products').fill(name)
-    const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
+    const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) }).first()
     await card.waitFor()
     return card
   }
   async function verifyCatalogFilters() {
     const page = customer
     await chooseEnglish(page)
-    await page.getByLabel('Search products').fill(name)
-    const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
+    const search = page.getByLabel('Search products')
+    await search.fill(name)
+    await search.press('Enter')
+    await page.waitForFunction(expected => new URL(location.href).searchParams.get('q') === expected, name)
+    const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) }).first()
+    await card.waitFor()
+
+    await search.fill('no-match-' + slug)
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await page.getByText('No matching products.', { exact: true }).waitFor()
+    await page.goBack()
+    assert.equal(await search.inputValue(), name, 'back restores the submitted search')
+    await card.waitFor()
+    await page.goForward()
+    assert.equal(await search.inputValue(), 'no-match-' + slug, 'forward restores the next search')
+    await search.fill('')
+    await page.waitForFunction(() => !new URL(location.href).searchParams.has('q'))
+    await page.goBack()
+    assert.equal(await search.inputValue(), 'no-match-' + slug, 'clearing search is reversible')
+    await page.goBack()
+    assert.equal(await search.inputValue(), name)
     await card.waitFor()
 
     const filters = page.getByRole('form', { name: 'Filters', exact: true })
@@ -193,15 +206,15 @@ try {
     await waitForFilterParam('inStock', '1')
     await waitForFilterParam('minPrice', '760')
     await waitForFilterParam('maxPrice', '800')
-    await filters.getByRole('status').filter({ hasText: '1 product found' }).waitFor()
-    await card.getByText('1 boutique', { exact: true }).waitFor()
+    await filters.getByRole('status').filter({ hasText: '1 boutique listing found' }).waitFor()
+    await card.getByText('Kıyı Studio', { exact: true }).waitFor()
     const matchingPrice = new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(795)
-    assert.equal(await card.locator('.summary strong').textContent(), `From ${matchingPrice}`,
+    assert.equal(await card.locator('.summary strong').textContent(), matchingPrice,
       'size, stock, and price filters keep the matching Kıyı offer together')
 
     const sharedFilterSearch = new URL(page.url()).search
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await page.getByLabel('Search products').fill(name)
+    assert.equal(await page.getByLabel('Search products').inputValue(), name, 'a shared URL restores the search')
     await page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) }).waitFor()
     assert.equal(await page.getByLabel('Size').inputValue(), 'M', 'a shared URL restores the selected size')
     assert.equal(await page.getByLabel('In stock').isChecked(), true, 'a shared URL restores availability')
@@ -223,12 +236,17 @@ try {
     await page.getByRole('button', { name: 'Clear filters', exact: true }).click()
     await page.waitForFunction(() => ['size', 'inStock', 'minPrice', 'maxPrice'].every(key =>
       !new URL(location.href).searchParams.has(key)))
-    await page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
-      .getByText('2 boutiques', { exact: true }).waitFor()
+    const listings = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
+    await listings.getByText('Atelier Deniz', { exact: true }).waitFor()
+    await listings.getByText('Kıyı Studio', { exact: true }).waitFor()
+    assert.equal(await listings.count(), 2, 'each boutique has its own catalog listing')
+    await filters.getByRole('status').filter({ hasText: '2 boutique listings found' }).waitFor()
 
     await page.getByRole('button', { name: 'Türkçe', exact: true }).click()
     await page.getByLabel('Ürün ara').fill(turkishName)
-    const turkishCard = page.locator('article').filter({ has: page.getByRole('heading', { name: turkishName, exact: true }) })
+    await page.getByLabel('Ürün ara').press('Enter')
+    await page.waitForFunction(expected => new URL(location.href).searchParams.get('q') === expected, turkishName)
+    const turkishCard = page.locator('article').filter({ has: page.getByRole('heading', { name: turkishName, exact: true }) }).first()
     await turkishCard.waitFor()
     const turkishFilters = page.getByRole('form', { name: 'Filtreler', exact: true })
     await turkishFilters.getByLabel('Beden').selectOption('M')
@@ -236,7 +254,7 @@ try {
     await turkishFilters.getByLabel('En düşük fiyat (TRY)').fill('900')
     await turkishFilters.getByLabel('En yüksek fiyat (TRY)').fill('950')
     await turkishFilters.getByRole('button', { name: 'Filtreleri uygula', exact: true }).click()
-    await turkishFilters.getByRole('status').filter({ hasText: '0 ürün bulundu' }).waitFor()
+    await turkishFilters.getByRole('status').filter({ hasText: '0 butik ilanı bulundu' }).waitFor()
     await page.getByText('Eşleşen ürün bulunamadı.', { exact: true }).waitFor()
     await turkishFilters.getByRole('button', { name: 'Filtreleri temizle', exact: true }).click()
     await turkishCard.waitFor()
@@ -278,15 +296,16 @@ try {
       await page.getByRole('button', { name: 'Türkçe', pressed: true }).waitFor()
       await chooseEnglish(page)
       await page.getByLabel('Search products').fill(turkishName)
-      const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) })
+      const card = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) }).first()
       await card.getByText('Clothing', { exact: true }).waitFor()
 
       await page.getByRole('button', { name: 'Türkçe' }).click()
-      await page.getByRole('heading', { name: turkishName, exact: true }).waitFor()
-      await page.getByRole('link', { name: turkishName, exact: true }).click()
+      await page.getByRole('heading', { name: turkishName, exact: true }).first().waitFor()
+      await page.locator('article').filter({ has: page.getByRole('heading', { name: turkishName, exact: true }) })
+        .first().locator('a.card-link').click()
       await page.getByRole('heading', { level: 1, name: turkishName, exact: true }).waitFor()
       await page.getByText(turkishCategory, { exact: true }).waitFor()
-      await page.getByRole('heading', { name: 'Butik teklifleri', exact: true }).waitFor()
+      await page.getByRole('heading', { name: 'Satıcı butik', exact: true }).waitFor()
       await page.getByRole('radio', { name: 'M', exact: true }).click()
       const turkishOffers = page.getByRole('region', { name: 'M', exact: true })
       try {
@@ -392,6 +411,11 @@ try {
     assert.equal(missingEnglish.status(), 201)
     const first = await login('deniz')
     const second = await login('kiyi')
+    const fallbackProduct = await (await first.request.get('/api/catalog/products/' + slug + '-missing-en')).json()
+    const fallbackOffer = await first.request.post('/api/v1/seller/offers', {
+      headers, data: { variantId: fallbackProduct.variants[0].id, terms: { priceMinor: 10000, stock: 3 } },
+    })
+    assert.equal(fallbackOffer.status(), 200, 'a boutique lists the Turkish-only product')
     await saveOffer(first, '750', '8', 'Add offer')
     await saveOffer(second, '795', '4', 'Add offer')
     await saveOffer(first, '820', '2', 'Add offer', 'L')
@@ -426,7 +450,7 @@ try {
   await verifyCatalogFilters()
   await chooseEnglish(customer)
   const card = await find(customer)
-  await card.getByRole('link', { name, exact: true }).click()
+  await card.locator('a.card-link').click()
   const mediumSize = customer.getByRole('radio', { name: 'M', exact: true })
   await mediumSize.focus()
   const largeSize = customer.getByRole('radio', { name: 'L', exact: true })
@@ -434,21 +458,24 @@ try {
   assert.equal(await largeSize.isChecked(), true, 'arrow keys select the next size')
   await customer.getByRole('heading', { name: 'L', exact: true }).waitFor()
   const large = customer.getByRole('region', { name: 'L', exact: true })
-  const largeRows = large.getByRole('listitem')
-  assert.equal(await largeRows.count(), 1, 'a size with one boutique offer has one comparison card')
-  await largeRows.getByText('Atelier Deniz', { exact: true }).waitFor()
-  await largeRows.getByText(new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(820), { exact: true }).waitFor()
+  const largeRow = large.locator('.product-offer')
+  assert.equal(await largeRow.count(), 1, 'the selected boutique has one purchase panel')
+  await largeRow.getByText('Atelier Deniz', { exact: true }).waitFor()
+  await largeRow.getByText(new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(820), { exact: true }).waitFor()
   await customer.keyboard.press('ArrowRight')
   assert.equal(await mediumSize.isChecked(), true, 'arrow keys return to the prior size')
   const medium = customer.getByRole('region', { name: 'M', exact: true })
-  const rows = medium.getByRole('listitem')
-  assert.equal(await rows.count(), 2)
-  await rows.nth(0).getByRole('heading', { name: 'Atelier Deniz', exact: true }).waitFor()
-  for (const [seller, amount, stock] of [['Atelier Deniz', 750, 3], ['Kıyı Studio', 795, 4]]) {
-    const row = rows.filter({ hasText: seller })
-    await row.getByText(new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(amount), { exact: true }).waitFor()
-    await row.getByText(stock + ' available', { exact: true }).waitFor()
-  }
+  await medium.getByText('Atelier Deniz', { exact: true }).waitFor()
+  assert.equal(await medium.getByText('Kıyı Studio', { exact: true }).count(), 0)
+  await customer.goto('/products/' + slug + '?seller=kiyi')
+  await customer.getByRole('radio', { name: 'M', exact: true }).click()
+  const kiyi = customer.getByRole('region', { name: 'M', exact: true })
+  await kiyi.getByText('Kıyı Studio', { exact: true }).waitFor()
+  await kiyi.getByText(new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(795), { exact: true }).waitFor()
+  await kiyi.getByText('4 available', { exact: true }).waitFor()
+  await customer.goto('/products/' + slug + '?seller=deniz')
+  await customer.getByRole('radio', { name: 'M', exact: true }).click()
+  await customer.getByRole('region', { name: 'M', exact: true }).getByText('3 available', { exact: true }).waitFor()
   if (process.argv[2] !== 'verify-restart') {
     const denizSeller = await login('deniz')
     const kiyiSeller = await login('kiyi')
@@ -460,7 +487,7 @@ try {
       await mediumAfterReload.click()
       assert.equal(await mediumAfterReload.isChecked(), true, 'M is selected again after reloading the product page')
       const soldOut = customer.getByRole('region', { name: 'M', exact: true })
-      await soldOut.getByRole('status').filter({ hasText: 'This size is sold out across boutiques.' }).waitFor()
+      await soldOut.getByRole('status').filter({ hasText: 'Out of stock' }).waitFor()
       assert.equal(await soldOut.getByRole('button', { name: 'Add to cart', exact: true }).count(), 0,
         'anonymous visitors see availability but cannot add offers to cart')
       const soldOutStockLabels = soldOut.getByText('Out of stock', { exact: true })

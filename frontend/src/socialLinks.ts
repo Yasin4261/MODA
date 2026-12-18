@@ -1,5 +1,6 @@
 const campaignCodePattern = /^[A-Za-z0-9_-]{43}$/
 const variantIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+const sellerIdPattern = /^[a-z0-9][a-z0-9-]{0,127}$/i
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 export function safeProductReturnPath(value: string | null | undefined): string | null {
@@ -18,12 +19,16 @@ export function safeProductReturnPath(value: string | null | undefined): string 
   const parameters = new URLSearchParams(query)
   const variants = parameters.getAll('variant')
   const campaignVariants = parameters.getAll('campaignVariant')
+  const sellers = parameters.getAll('seller')
   const keys = [...parameters.keys()]
-  if (keys.length !== 1 + (campaignVariants.length ? 1 : 0) || keys.some(key => key !== 'variant' && key !== 'campaignVariant') ||
+  if (keys.some(key => key !== 'variant' && key !== 'campaignVariant' && key !== 'seller') ||
     variants.length !== 1 || !variantIdPattern.test(variants[0]) ||
+    campaignVariants.length > 1 || sellers.length > 1 ||
+    (sellers.length > 0 && !sellerIdPattern.test(sellers[0])) ||
     (campaignVariants.length > 0 && (!variantIdPattern.test(campaignVariants[0]) || !fragment))) return null
   if (fragment && !/^campaign=[A-Za-z0-9_-]{43}$/.test(fragment)) return null
   const safe = `/products/${slug}?variant=${variants[0].toLowerCase()}` +
+    (sellers.length ? `&seller=${sellers[0]}` : '') +
     (campaignVariants.length ? `&campaignVariant=${campaignVariants[0].toLowerCase()}` : '')
   return fragment ? `${safe}#${fragment}` : safe
 }

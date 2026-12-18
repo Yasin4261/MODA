@@ -601,7 +601,11 @@ try {
       'sign-in returns to the selected size')
     const alternateKiyiOffer = alternateVariant.offers.find(offer => offer.sellerId === 'kiyi')
     assert.ok(alternateKiyiOffer, 'the selected size has a Kiyi offer for the attribution add journey')
-    const sellerRow = anonymous.getByRole('listitem').filter({ hasText: 'Kıyı Studio' })
+    // Follow the same campaign to a separate boutique listing.
+    const kiyiListing = new URL(anonymous.url())
+    kiyiListing.searchParams.set('seller', 'kiyi')
+    await anonymous.goto(kiyiListing.href, { waitUntil: 'domcontentloaded' })
+    const sellerRow = anonymous.locator('.product-offer').filter({ hasText: 'Kıyı Studio' })
     await sellerRow.getByRole('button', { name: 'Add to cart', exact: true }).click()
     await sellerRow.getByText('Added to cart.', { exact: true }).waitFor()
     checkpoint('first-touch cart add completed')
@@ -780,10 +784,12 @@ try {
     assert.equal(beforeConversion.confirmedOrders, 0, 'a campaign has no paid conversion before checkout capture')
 
     const conversionView = waitForViewResponse(anonymous, 'Instagram conversion link')
-    await reloadDomContentLoaded(anonymous, instagram.shareUrl, 'Instagram conversion product')
+    const conversionPath = new URL(instagram.shareUrl, baseURL)
+    conversionPath.searchParams.set('seller', 'kiyi')
+    await reloadDomContentLoaded(anonymous, conversionPath.pathname + conversionPath.search + conversionPath.hash, 'Instagram conversion product')
     await waitForProductVariant(anonymous, 'M', 'Instagram conversion product')
     assert.equal((await conversionView).counted, true, 'the conversion shopper opens the active synthetic share link')
-    const conversionSellerRow = anonymous.getByRole('listitem').filter({ hasText: 'Kıyı Studio' })
+    const conversionSellerRow = anonymous.locator('.product-offer').filter({ hasText: 'Kıyı Studio' })
     const conversionAdd = anonymous.waitForResponse(response =>
       new URL(response.url()).pathname === '/api/v1/cart/items/' + kiyiOffer.id && response.request().method() === 'PUT',
     { timeout: 15000 })
@@ -910,8 +916,8 @@ try {
 
     const finalReport = await (await seller.request.get('/api/v1/seller/share-links', { headers })).json()
     const finalLink = finalReport.items.find(item => item.id === instagram.id)
-    assert.equal(finalLink.productPageLoads, 4,
-      'the initial link, selected-size reload, sign-in return and conversion visit count as raw page loads')
+    assert.equal(finalLink.productPageLoads, 5,
+      'the initial link, selected-size reload, sign-in return, second boutique listing and conversion visit count as raw page loads')
     assert.equal(finalLink.categoryId, categorySnapshot.categoryId, 'the stable category ID survives a localized category edit')
     assert.equal(finalLink.categoryName, 'Pantolon', 'the report retains the category label captured when the campaign was created')
     const fitBySize = Object.fromEntries(finalLink.fitVariants.map(item => [item.variantLabel, item]))

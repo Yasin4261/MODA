@@ -9,7 +9,18 @@ const expected = {
   'checkout-internal': ['checkout', 'internal', '/internal/v1/campaign-conversions'],
   'payments-internal': ['payments', 'internal', '/internal/v1/attempts'],
   'fulfillment-internal': ['fulfillment', 'internal', '/internal/v1/admin/return-requests'],
+  'engagement-internal': ['engagement', 'internal', '/internal/v1/customers/{customerId}/favorites'],
   'promotions-internal': ['promotions', 'internal', '/internal/v1/share-links/resolve'],
+};
+
+const requiredReviewPaths = {
+  'api-public': [
+    '/api/v1/products/{id}/reviews',
+    '/api/v1/order-items/{id}/review',
+    '/api/v1/admin/reviews',
+  ],
+  'checkout-internal': ['/internal/v1/review-eligibility/{orderItemId}'],
+  'engagement-internal': ['/internal/v1/reviews/products/{product}', '/internal/v1/reviews/pending'],
 };
 
 const documents = {};
@@ -20,6 +31,7 @@ const keys = {
   payments: process.env.PAYMENTS_KEY,
   fulfillment: process.env.FULFILLMENT_KEY,
   promotions: process.env.PROMOTIONS_KEY,
+  engagement: process.env.ENGAGEMENT_KEY,
 };
 for (const [name, [service, audience, requiredPath]] of Object.entries(expected)) {
   if (keys[service] !== undefined) assert.ok(keys[service], `${service}: missing service key`);
@@ -29,6 +41,8 @@ for (const [name, [service, audience, requiredPath]] of Object.entries(expected)
   const document = await response.json();
   assert.match(document.openapi, /^3\./, `${name}: OpenAPI version`);
   assert.ok(document.paths?.[requiredPath], `${name}: missing ${requiredPath}`);
+  for (const path of requiredReviewPaths[name] ?? [])
+    assert.ok(document.paths?.[path], `${name}: missing ${path}`);
   for (const path of Object.keys(document.paths)) {
     assert.doesNotMatch(path, /(?:local-simulator|settlement-simulation|denied-read|\/simulate(?:-failure)?(?:\/|$)|\/openapi\/|\/health(?:\/|$))/i, `${name}: excluded route`);
     if (audience === 'public') {

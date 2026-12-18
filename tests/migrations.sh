@@ -37,26 +37,26 @@ if [[ ! "$base_sha" =~ ^[0-9a-f]{40,64}$ ]]; then
   exit 2
 fi
 
-services=(api checkout fulfillment identity inventory payments promotions)
+services=(api checkout engagement fulfillment identity inventory payments promotions)
 declare -A db_service=(
   [api]=db [checkout]=checkout-db [fulfillment]=fulfillment-db
   [identity]=identity-db [inventory]=inventory-db [payments]=payments-db
-  [promotions]=promotions-db
+  [engagement]=engagement-db [promotions]=promotions-db
 )
 declare -A db_name=(
   [api]=moda [checkout]=checkout [fulfillment]=fulfillment
   [identity]=identity [inventory]=inventory [payments]=payments
-  [promotions]=promotions
+  [engagement]=engagement [promotions]=promotions
 )
 declare -A db_user=(
   [api]=moda [checkout]=checkout [fulfillment]=fulfillment
   [identity]=identity [inventory]=inventory [payments]=payments
-  [promotions]=promotions
+  [engagement]=engagement [promotions]=promotions
 )
 declare -A password_variable=(
   [api]=POSTGRES_PASSWORD [checkout]=CHECKOUT_PASSWORD [fulfillment]=FULFILLMENT_PASSWORD
   [identity]=IDENTITY_PASSWORD [inventory]=INVENTORY_PASSWORD [payments]=PAYMENTS_PASSWORD
-  [promotions]=PROMOTIONS_PASSWORD
+  [engagement]=ENGAGEMENT_PASSWORD [promotions]=PROMOTIONS_PASSWORD
 )
 declare -A migration_path=(
   [api]=backend/Moda.Api/Migrations
@@ -65,13 +65,14 @@ declare -A migration_path=(
   [identity]=backend/Moda.Identity/Migrations
   [inventory]=backend/Moda.Inventory/Migrations
   [payments]=backend/Moda.Payments/Migrations
+  [engagement]=backend/Moda.Engagement/Migrations
   [promotions]=backend/Moda.Promotions/Migrations
 )
 declare -A history_table=(
   [api]=schema_versions [checkout]=checkout_schema_versions
   [fulfillment]=fulfillment_schema_versions [identity]=identity_schema_versions
   [inventory]=schema_versions [payments]=payments_schema_versions
-  [promotions]=schema_versions
+  [engagement]=schema_versions [promotions]=schema_versions
 )
 declare -A current_files
 declare -A base_files
@@ -178,11 +179,11 @@ else
   echo "The exact base SQL set is a genuine upgrade starting point; only additive migration files are permitted."
 fi
 
-declare -a database_services=(db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db)
-echo "Starting only the seven isolated Staging PostgreSQL services."
+declare -a database_services=(db inventory-db identity-db checkout-db payments-db fulfillment-db promotions-db engagement-db)
+echo "Starting only the eight isolated Staging PostgreSQL services."
 "${compose[@]}" up -d --wait --wait-timeout 120 "${database_services[@]}"
 
-echo "Building the seven current packaged service images."
+echo "Building the eight current packaged service images."
 "${compose[@]}" build "${services[@]}"
 
 create_temp_database() {
@@ -396,4 +397,4 @@ for service in "${services[@]}"; do
   run_migrator "$service" "${db_name[$service]}" staging
   assert_exact_history "$service" "${db_name[$service]}" "$scratch_dir/$service.current-history"
 done
-echo "All seven Staging databases now have the exact packaged migration history; application services may start."
+echo "All eight Staging databases now have the exact packaged migration history; application services may start."

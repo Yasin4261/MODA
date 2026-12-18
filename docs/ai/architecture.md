@@ -1,6 +1,6 @@
 # Hexagonal microservice architecture
 
-MODA will use independently deployable ASP.NET Core services. Each service applies hexagonal architecture. React provides customer, boutique seller, and admin interfaces. Nginx serves the frontend and routes same-origin API requests through an API gateway. Only the edge is public in production.
+MODA will use independently deployable ASP.NET Core services. Each service applies hexagonal architecture. Vue provides customer, boutique seller, and admin interfaces. Nginx serves the frontend and routes same-origin API requests through an API gateway. Only the edge is public in production.
 
 | Service | Owns |
 | --- | --- |
@@ -25,6 +25,14 @@ Each service owns its PostgreSQL database, migrations and credentials. Local Doc
 ## First catalog release
 
 Catalog serves the browser edge in Compose and requests current offers for matching variants in one synchronous Inventory call. Inventory is internal and accepts requests with a service credential. Catalog derives seller identity from a signed session. Inventory enforces ownership and optimistic concurrency in the write statement. An unavailable Inventory response fails the combined read. The database adapter and inventory HTTP adapter implement service ports. The original milestone used local identity fixtures. The current Identity service supports verified accounts, boutique approval and revocable sessions as described below.
+
+## Verified product reviews
+
+Checkout owns paid-order eligibility and returns the purchased variant only for the authenticated customer. Catalog resolves the variant to a published product. Customer Engagement owns review content, versioned moderation state and append-only moderation events. The gateway enforces the separate global Admin moderation grant. Public review projections exclude customer and order identifiers.
+
+## Customer favorites
+
+Customer Engagement stores unique Identity subject and Catalog product ID pairs in its own database. The gateway validates the Customer session and checks Catalog publication before saving. Catalog supplies localized names for published favorites. The service exposes a persistence port through its application layer and has no cross-service foreign keys. See the [service contract](../../backend/Moda.Engagement/README.md).
 
 ## Managed accounts and checkout
 

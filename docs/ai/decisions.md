@@ -2,6 +2,10 @@
 
 The proposals below support planning. Treat them as assumptions until confirmed; the dated entries below are owner decisions. The market and channel strategy is in [competitive-position.md](competitive-position.md).
 
+## Marketplace positioning, 18 December 2026
+
+The marketplace owner confirmed a shopping marketplace comparable in experience to Trendyol or Hepsiburada, with boutiques as the only seller type. Prioritize browsing, search, product discovery, checkout and order tracking. Comparing offers for identical products is outside the current product priorities. Existing catalog and seller ownership rules remain in place.
+
 | Decision | Proposed starting point | Needed before |
 | --- | --- | --- |
 | Launch market and users | TRY is confirmed. Turkey, Turkish copy, and responsive web are the planning assumptions. | Scope and copy approval |
@@ -18,7 +22,7 @@ The proposals below support planning. Treat them as assumptions until confirmed;
 
 ## Brand direction, 15 December 2026
 
-The marketplace owner selected the Editorial direction for the next MODA logo-design round. This decision covers the visual direction only; it does not approve final artwork or clear the MODA name. See the [brand direction and preliminary trademark screening](../../marketing/brand/README.md). Keep the final logo, palette, font rights, and trademark review open until they are resolved.
+The marketplace owner selected the Editorial direction for the next MODA logo-design round. The storefront now uses the [editorial SVG](../../marketing/brand/moda-editorial.svg) from the brand source. Final brand approval and trademark clearance remain open. See the [brand direction and preliminary trademark screening](../../marketing/brand/README.md) for the scope and findings.
 
 ## Inputs for the first pilot
 
@@ -64,7 +68,7 @@ Migration `003_customer_scoped_payment_idempotency.sql` checks for existing dupl
 
 ### Provider comparison to request
 
-This is a public-feature comparison, not a negotiated quote. The official provider pages were rechecked on 15 December 2026. They do not establish MODA's eligibility, contractual fees, exact transfer timing, merchant-of-record, or service-level commitments. No quote request has been sent; the marketplace owner's legal entity, production website, application contact, estimated monthly volume, and average basket value are not yet recorded.
+This is a public-feature comparison, not a negotiated quote. The official provider pages were rechecked on 15 December 2026. They do not establish MODA's eligibility, contractual fees, exact transfer timing, merchant-of-record, or service-level commitments. On 18 December 2026, PayTR replied that test stores currently cannot process transactions. It directed MODA to the [merchant application](https://www.paytr.com/uye-isyeri-olun) for a store suited to its business model and indicated that pre-live-mode transactions could follow. The reply does not confirm eligibility, pricing, or marketplace test capabilities. No formal quote request or merchant application has been submitted. The marketplace owner's legal entity, production website, application contact, estimated monthly volume, and average basket value are still unavailable. Track the response and application separately in [issue #77](https://github.com/Yasin4261/MODA/issues/77).
 
 | Provider | Current public marketplace information | Terms MODA must get in writing |
 | --- | --- | --- |

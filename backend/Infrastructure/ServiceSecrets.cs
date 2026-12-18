@@ -14,6 +14,8 @@ internal static class ServiceSecrets
         "payments-local",
         "fulfillment-local",
         "promotions-local",
+        "engagement-local",
+        "local-engagement-key",
         "local-inventory-key",
         "local-identity-key",
         "local-identity-service-key",

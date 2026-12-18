@@ -652,6 +652,20 @@ public sealed class PostgresCheckoutStore(NpgsqlDataSource database)
         return new OrderAccepted(created, false);
     }
 
+    public async Task<Guid?> ReviewVariantAsync(string customerId, Guid orderItemId, CancellationToken ct)
+    {
+        await using var command = database.CreateCommand("""
+            SELECT i.variant_id FROM checkout_order_items i
+            JOIN seller_orders so ON so.id=i.seller_order_id
+            JOIN checkout_orders o ON o.id=so.order_id
+            WHERE i.id=$1 AND o.customer_id=$2 AND o.status='confirmed' AND o.paid_at IS NOT NULL
+                AND so.status='confirmed'
+            """);
+        command.Parameters.AddWithValue(orderItemId);
+        command.Parameters.AddWithValue(customerId);
+        return await command.ExecuteScalarAsync(ct) is Guid variantId ? variantId : null;
+    }
+
     public async Task<OrderView?> GetOrderAsync(string customerId, Guid orderId, CancellationToken cancellationToken)
     {
         await using var connection = await database.OpenConnectionAsync(cancellationToken);

@@ -32,6 +32,7 @@ services:
       - PAYMENTS_KEY=${PAYMENTS_KEY:-local-payments-key}
       - PAYMENTS_ADMIN_KEY=${PAYMENTS_ADMIN_KEY:-local-payments-admin-gateway-key-please-rotate-0001}
       - PAYMENT_WEBHOOK_SECRET=${PAYMENT_WEBHOOK_SECRET:-local-payments-webhook-secret-please-rotate-0001}
+      - ENGAGEMENT_KEY=${ENGAGEMENT_KEY:-local-engagement-key}
       - PROMOTIONS_KEY=${PROMOTIONS_KEY:-local-promotions-key}
       - CHECKOUT_PROMOTIONS_KEY=${CHECKOUT_PROMOTIONS_KEY:-local-checkout-promotions-read-key-please-rotate-0001}
       - FULFILLMENT_KEY=${FULFILLMENT_KEY:-local-fulfillment-key}
@@ -39,6 +40,7 @@ services:
       - CHECKOUT_TEST_DB_PASSWORD=${CHECKOUT_PASSWORD:-checkout-local}
       - CATALOG_TEST_DB_PASSWORD=${POSTGRES_PASSWORD:-moda-local}
       - INVENTORY_TEST_DB_PASSWORD=${INVENTORY_PASSWORD:-inventory-local}
+      - ENGAGEMENT_TEST_DB_PASSWORD=${ENGAGEMENT_PASSWORD:-engagement-local}
       - PROMOTIONS_TEST_DB_PASSWORD=${PROMOTIONS_PASSWORD:-promotions-local}
       - FULFILLMENT_TEST_DB_PASSWORD=${FULFILLMENT_PASSWORD:-fulfillment-local}
       - PAYMENTS_TEST_DB_PASSWORD=${PAYMENTS_PASSWORD:-payments-local}
@@ -74,6 +76,8 @@ services:
       CheckoutKey: ${CHECKOUT_KEY:-local-checkout-key}
       PromotionsUrl: http://promotions:8080/
       PromotionsKey: ${PROMOTIONS_KEY:-local-promotions-key}
+      EngagementUrl: http://engagement:8080/
+      EngagementKey: ${ENGAGEMENT_KEY:-local-engagement-key}
       CheckoutAdminKey: ${CHECKOUT_ADMIN_KEY:-local-checkout-admin-gateway-key-please-rotate-0001}
       FulfillmentUrl: http://fulfillment:8080/
       FulfillmentKey: ${FULFILLMENT_KEY:-local-fulfillment-key}
@@ -92,6 +96,8 @@ services:
       checkout:
         condition: service_healthy
       promotions:
+        condition: service_healthy
+      engagement:
         condition: service_healthy
       fulfillment:
         condition: service_healthy
@@ -134,6 +140,33 @@ services:
       promotions:
         condition: service_healthy
     healthcheck: *http-healthcheck
+
+  engagement:
+    build:
+      context: .
+      dockerfile: backend/Moda.Engagement/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${MODA_ASPNETCORE_ENVIRONMENT:-Development}
+      ConnectionStrings__Store: Host=engagement-db;Database=engagement;Username=engagement;Password=${ENGAGEMENT_PASSWORD:-engagement-local}
+      ServiceKey: ${ENGAGEMENT_KEY:-local-engagement-key}
+    depends_on:
+      engagement-db:
+        condition: service_healthy
+    healthcheck: *http-healthcheck
+
+  engagement-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: engagement
+      POSTGRES_USER: engagement
+      POSTGRES_PASSWORD: ${ENGAGEMENT_PASSWORD:-engagement-local}
+    volumes:
+      - engagement-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U engagement -d engagement -c 'SELECT 1' >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
 
   promotions:
     build:
@@ -357,3 +390,4 @@ volumes:
   inventory-data:
   postgres-data:
   promotions-data:
+  engagement-data:

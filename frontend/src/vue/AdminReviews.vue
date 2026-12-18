@@ -1,0 +1,10 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { request } from '../catalog'
+defineProps<{t:(s:string)=>string}>()
+type Review={id:string,productId:string,rating:number,comment:string,status:string,version:number}
+const items=ref<Review[]>([]),cursor=ref<string|null>(null),loaded=ref(false),busy=ref(false),error=ref(false)
+async function load(next?:string){busy.value=true;error.value=false;try{const page:{items:Review[],nextCursor:string|null}=await(await request('admin/reviews'+(next?'?cursor='+next:''),'GET')).json();items.value=next?[...items.value,...page.items]:page.items;cursor.value=page.nextCursor;loaded.value=true}catch{error.value=true}finally{busy.value=false}}
+async function decide(review:Review,decision:'approved'|'rejected'){busy.value=true;error.value=false;try{const r=await request('admin/reviews/'+review.id+'/decisions','POST',{decision,version:review.version});const updated:Review=await r.json();if(updated.id!==review.id||updated.status!==decision)throw new Error('Unexpected review response');items.value=items.value.filter(item=>item.id!==review.id)}catch{error.value=true}finally{busy.value=false}}
+</script>
+<template><section class="review-panel" aria-labelledby="moderation-title"><h2 id="moderation-title">{{ t('Review moderation') }}</h2><button type="button" :disabled="busy" @click="load()">{{ t('Load pending reviews') }}</button><p v-if="error" role="alert">{{ t('Could not load or moderate reviews. Refresh and try again.') }}</p><p v-if="loaded && !items.length" role="status">{{ t('No pending reviews.') }}</p><ul><li v-for="review in items" :key="review.id"><p><strong>{{ review.rating }} / 5</strong> · {{ review.productId }}</p><p>{{ review.comment }}</p><button type="button" :disabled="busy" @click="decide(review,'approved')">{{ t('Approve review') }}</button><button type="button" :disabled="busy" @click="decide(review,'rejected')">{{ t('Reject review') }}</button></li></ul><button v-if="cursor" type="button" :disabled="busy" @click="load(cursor)">{{ t('Load more') }}</button></section></template>

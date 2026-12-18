@@ -77,8 +77,11 @@ function fixtureOffers(product) {
 }
 
 async function addOfferFromPage(page, sellerName, offerId) {
+  const sellerId = sellerName === 'Atelier Deniz' ? 'deniz' : 'kiyi'
+  await page.goto('/products/' + slug + '?seller=' + sellerId)
+  await page.getByRole('radio', { name: 'M', exact: true }).click()
   const region = page.getByRole('region', { name: 'M', exact: true })
-  const offerRow = region.getByRole('listitem').filter({ hasText: sellerName })
+  const offerRow = region.locator('.product-offer').filter({ hasText: sellerName })
   const responsePromise = page.waitForResponse(response =>
     response.url().includes('/api/v1/cart/items/' + offerId) && response.request().method() === 'PUT',
   { timeout: 15000 })
@@ -217,7 +220,7 @@ try {
     await customer.keyboard.press('Space')
     assert.equal(await largeRadio.isChecked(), true, 'the authenticated customer can select a size by keyboard')
     const largeRegion = customer.getByRole('region', { name: 'L', exact: true })
-    await largeRegion.getByRole('status').filter({ hasText: 'This size is sold out across boutiques.' }).waitFor()
+    await largeRegion.getByRole('status').filter({ hasText: 'Out of stock' }).waitFor()
     const disabledAddButton = largeRegion.getByRole('button', { name: 'Add to cart', exact: true })
     assert.equal(await disabledAddButton.count(), 1)
     assert.equal(await disabledAddButton.isDisabled(), true, 'a signed-in customer cannot add an out-of-stock offer')

@@ -466,7 +466,7 @@ try {
   await workspace.getByLabel('From date', { exact: true }).fill(today)
   await workspace.getByLabel('Until date', { exact: true }).fill(today)
   await workspace.getByLabel('Actor user ID', { exact: true }).fill(guidCustomerActor)
-  await workspace.getByLabel('Action', { exact: true }).fill('order-timeline-read')
+  await workspace.getByLabel('Action', { exact: true }).fill('  order-timeline-read  ')
   await workspace.getByLabel('Target type', { exact: true }).fill('order')
   await serviceSelect.selectOption('payments')
   await ui.waitForFunction(() => {
@@ -477,7 +477,16 @@ try {
   assert.equal(await searchButton.isDisabled(), false,
     'switching to Payments clears loading from the canceled Identity and Catalog feeds when required filters are filled')
   await releaseHeldAdminAuditRoutes()
+  const normalizedPaymentRequest = ui.waitForRequest(request => request.url().includes(paymentRoute) && request.method() === 'GET')
   await searchButton.click()
+  const paymentRequest = await normalizedPaymentRequest
+  const paymentQuery = new URL(paymentRequest.url()).searchParams
+  assert.equal(paymentQuery.get('action'), 'order-timeline-read', 'audit filters trim surrounding whitespace')
+  assert.equal(paymentQuery.get('from'), `${today}T00:00:00.000Z`, 'bounded audit searches start at UTC midnight')
+  const nextDay = new Date(`${today}T00:00:00.000Z`)
+  nextDay.setUTCDate(nextDay.getUTCDate() + 1)
+  assert.equal(paymentQuery.get('until'), nextDay.toISOString(), 'bounded audit searches use an exclusive next-day end')
+  assert.equal(paymentQuery.get('limit'), '25', 'audit searches request one bounded page')
   await workspace.getByRole('heading', { name: 'Payments audit events', exact: true }).waitFor()
   await workspace.locator('.admin-audit-table').waitFor()
   const paymentAuditTable = workspace.locator('.admin-audit-table')

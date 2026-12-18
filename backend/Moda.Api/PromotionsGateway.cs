@@ -5,7 +5,7 @@ sealed class PromotionsGateway(HttpClient client)
 {
     public Task RelaySeller(HttpContext context, ClaimsPrincipal user) =>
         Send(context, new HttpRequestMessage(context.Request.Method == "GET" ? HttpMethod.Get : HttpMethod.Post,
-            SellerPath(user, "") + context.Request.QueryString.Value));
+            SellerPath(user, "") + context.Request.QueryString.Value), user.FindFirstValue("moda:seller-id"));
 
     public Task Create(HttpContext context, ClaimsPrincipal user, ShareLinkCreateRequest input)
     {
@@ -13,7 +13,7 @@ sealed class PromotionsGateway(HttpClient client)
         {
             Content = JsonContent.Create(input, options: JsonDefaults.Web),
         };
-        return Send(context, request);
+        return Send(context, request, user.FindFirstValue("moda:seller-id"));
     }
 
     public Task Revoke(HttpContext context, ClaimsPrincipal user, Guid id)
@@ -43,7 +43,7 @@ sealed class PromotionsGateway(HttpClient client)
         return Send(context, request);
     }
 
-    private async Task Send(HttpContext context, HttpRequestMessage request)
+    private async Task Send(HttpContext context, HttpRequestMessage request, string? sellerId = null)
     {
         using (request)
         {
@@ -62,8 +62,7 @@ sealed class PromotionsGateway(HttpClient client)
                 var result = await response.Content.ReadFromJsonAsync<ShareLinkListResponse>(JsonDefaults.Web, context.RequestAborted);
                 var items = result?.Items.Select(item => item with
                 {
-                    ShareUrl = item.Code is null ? null : "/products/" + item.ProductSlug + "?variant=" + item.VariantId.ToString("D") +
-                        "#campaign=" + Uri.EscapeDataString(item.Code),
+                    ShareUrl = item.Code is null ? null : SharePath(item, sellerId),
                 }).ToArray() ?? [];
                 await context.Response.WriteAsJsonAsync(new ShareLinkListResponse(items, result?.HasMore ?? false,
                     result?.NextCursor), JsonDefaults.Web, context.RequestAborted);
@@ -76,8 +75,7 @@ sealed class PromotionsGateway(HttpClient client)
                 {
                     created = created with
                     {
-                        ShareUrl = "/products/" + created.ProductSlug + "?variant=" + created.VariantId.ToString("D") +
-                            "#campaign=" + Uri.EscapeDataString(created.Code),
+                        ShareUrl = SharePath(created, sellerId),
                     };
                     await context.Response.WriteAsJsonAsync(created, JsonDefaults.Web, context.RequestAborted);
                     return;
@@ -86,6 +84,11 @@ sealed class PromotionsGateway(HttpClient client)
             await response.Content.CopyToAsync(context.Response.Body, context.RequestAborted);
         }
     }
+
+    private static string SharePath(ShareLinkView link, string? sellerId) =>
+        "/products/" + link.ProductSlug + "?variant=" + link.VariantId.ToString("D") +
+        (sellerId is null ? "" : "&seller=" + Uri.EscapeDataString(sellerId)) +
+        "#campaign=" + Uri.EscapeDataString(link.Code!);
 
     private static string SellerPath(ClaimsPrincipal user, string suffix)
     {

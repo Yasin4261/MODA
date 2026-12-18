@@ -41,6 +41,10 @@ interface ICatalog
     Task<List<Product>> Browse(string search, string language);
     Task<Product?> BySlug(string slug, string language);
     Task<bool> HasVariant(Guid id);
+    Task<Guid?> PublishedProductForVariant(Guid variant, CancellationToken ct);
+    Task<Dictionary<Guid, string>> PublishedSlugs(Guid[] ids);
+    Task<Dictionary<Guid, FavoriteItem>> PublishedFavorites(Guid[] ids, string language);
+    Task<RelatedProduct[]?> Related(Guid id, string language, CancellationToken ct);
     Task<Guid> Publish(PublishProduct product, AdminAuditContext audit);
     Task<List<AdminProduct>> AdminProducts(AdminAuditContext audit, Guid[]? allowedProductIds = null);
     Task<bool> UpdateTranslations(Guid id, Dictionary<string, ProductTextInput?> translations, AdminAuditContext audit);
@@ -128,6 +132,49 @@ sealed partial class PostgresCatalog(NpgsqlDataSource db) : ICatalog
             var variant = product.Variants[index];
             product.Variants[index] = variant with { Measurements = byVariant.GetValueOrDefault(variant.Id, []).ToArray() };
         }
+    }
+
+    public async Task<Dictionary<Guid, FavoriteItem>> PublishedFavorites(Guid[] ids, string language)
+    {
+        if (ids.Length == 0) return [];
+        await using var command = db.CreateCommand("""
+            SELECT p.id,p.slug,COALESCE(t.name,fallback.name,p.name)
+            FROM products p
+            LEFT JOIN product_translations t ON t.product_id=p.id AND t.language=$2
+            LEFT JOIN product_translations fallback ON fallback.product_id=p.id AND fallback.language='tr'
+            WHERE p.id=ANY($1) AND p.status='published'
+            """);
+        command.Parameters.AddWithValue(ids);
+        command.Parameters.AddWithValue(language);
+        var result = new Dictionary<Guid, FavoriteItem>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            var id = reader.GetGuid(0);
+            result.Add(id, new FavoriteItem(id, reader.GetString(1), reader.GetString(2)));
+        }
+        return result;
+    }
+
+    public async Task<Dictionary<Guid, string>> PublishedSlugs(Guid[] ids)
+    {
+        if (ids.Length == 0) return [];
+        await using var command = db.CreateCommand("SELECT id,slug FROM products WHERE id=ANY($1) AND status='published'");
+        command.Parameters.AddWithValue(ids);
+        var result = new Dictionary<Guid, string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync()) result.Add(reader.GetGuid(0), reader.GetString(1));
+        return result;
+    }
+
+    public async Task<Guid?> PublishedProductForVariant(Guid variant, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand("""
+            SELECT p.id FROM variants v JOIN products p ON p.id=v.product_id
+            WHERE v.id=$1 AND p.status='published'
+            """);
+        command.Parameters.AddWithValue(variant);
+        return await command.ExecuteScalarAsync(ct) is Guid id ? id : null;
     }
 
     public async Task<bool> HasVariant(Guid id)

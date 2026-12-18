@@ -20,6 +20,7 @@ Use the [project brief](project-brief.md) and [open decisions](decisions.md) to 
 | Implementation order and acceptance | [Roadmap](roadmap.md) |
 | Market position and social-boutique pilot | [Competitive position](competitive-position.md) |
 | Synthetic share-link contract and external pilot gates | [Social campaigns](social-campaigns.md) |
+| Boutique onboarding, rehearsal and evidence checklist | [Boutique pilot operations](boutique-pilot-runbook.md) |
 
 For each increment, confirm the decisions it depends on, describe its acceptance examples in the [task template](task-template.md), and consult the relevant skill in [AGENTS.md](../../AGENTS.md) before writing application code.
 
