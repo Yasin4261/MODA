@@ -30,7 +30,7 @@ The `rc.9` baseline (`b8afc817`, PR #37) passed full Compose run #69 and include
 
 ### Customer discovery integration
 
-[PR #105](https://github.com/Yasin4261/MODA/pull/105) combines customer favorites (#93), category-based related products (#95), verified reviews and moderation (#100), shareable search (#102), the dependency patches in #97 and #98, and separate boutique listings (#106). [Full CI](https://github.com/Yasin4261/MODA/actions/runs/50193678247) passed on the latest integration head. Review and merge remain pending. The source PRs remain available for focused review.
+[PR #105](https://github.com/Yasin4261/MODA/pull/105) combines customer favorites (#93), category-based related products (#95), verified reviews and moderation (#100), shareable search (#102), the dependency patches in #97 and #98, and separate boutique listings (#106). [Full CI](https://github.com/Yasin4261/MODA/actions/runs/50193678247) passed on `2b9ff44`. Review and merge remain pending. The source PRs remain available for focused review.
 
 Personalized recommendations and live campaign validation remain future work. Prioritize further changes using observed abandonment and support reasons. Record setup and business-rule evidence on the relevant PR. See the [UX plan](ui-ux.md), [decision register](decisions.md) and [delivery checks](delivery.md).
 
